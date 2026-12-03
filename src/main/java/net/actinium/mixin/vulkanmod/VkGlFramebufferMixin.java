@@ -49,13 +49,11 @@ public abstract class VkGlFramebufferMixin {
     private static void actinium$dropExtraColourAttachments(
             int target, int attachment, int texTarget, int texture, int level,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
-        if (attachment > GL_COLOR_ATTACHMENT0 && attachment <= GL_COLOR_ATTACHMENT15) {
+        if (attachment > GL_COLOR_ATTACHMENT0 + 7 && attachment <= GL_COLOR_ATTACHMENT15) {
             if (!actinium$reportedExtraColour) {
                 actinium$reportedExtraColour = true;
                 ACTINIUM$LOGGER.warn("Ignoring colour attachment {}: the emulated framebuffer "
-                                + "holds a single colour image, so multiple render targets are "
-                                + "not available. Anything the mod expected in that attachment "
-                                + "will be missing.",
+                                + "holds up to 8 colour images.",
                         attachment - GL_COLOR_ATTACHMENT0);
             }
             ci.cancel();
@@ -79,8 +77,8 @@ public abstract class VkGlFramebufferMixin {
     private static int actinium$flattenTextureTarget(int texTarget) {
         if (texTarget != GL_TEXTURE_2D && !actinium$reportedFace) {
             actinium$reportedFace = true;
-            ACTINIUM$LOGGER.info("Attaching texture target 0x{} as a plain 2D image; the backend "
-                    + "has no cube or array textures", Integer.toHexString(texTarget));
+            ACTINIUM$LOGGER.info("Attaching texture target 0x{} through GlStateManager as a plain 2D image; "
+                    + "faces and layers attach through the LWJGL entry points", Integer.toHexString(texTarget));
         }
         return GL_TEXTURE_2D;
     }
@@ -124,10 +122,10 @@ public abstract class VkGlFramebufferMixin {
     private static void actinium$refuseIncompleteRenderPass(
             @org.spongepowered.asm.mixin.injection.Coerce Object glFramebuffer,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
-        if (!net.actinium.compat.VulkanModTextures.hasColourAttachment(glFramebuffer)) {
+        if (glFramebuffer instanceof net.vulkanmod.gl.VkGlFramebuffer framebuffer && framebuffer.getFramebuffer() == null) {
             actinium$refusedPasses++;
             if (actinium$refusedPasses == 1 || actinium$refusedPasses % 100 == 0) {
-                ACTINIUM$LOGGER.warn("Refused render pass {} on a framebuffer with no colour "
+                ACTINIUM$LOGGER.warn("Refused render pass {} on a framebuffer with no usable "
                         + "attachment. Nothing drawn in that pass reaches a texture.",
                         actinium$refusedPasses);
             }

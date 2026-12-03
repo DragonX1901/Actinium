@@ -12,6 +12,7 @@
     "renderer.ShaderMixin",
     "renderer.FramebufferMixin",
     "renderer.BooleanStateRendererMixin",
+    "renderer.VertexFormatRendererMixin",
     "compat.ImmediatelyFastWindowOpenMixin",
     "compat.ImmediatelyFastWindowCloseMixin",
     "compat.FlywheelBackendMixin",

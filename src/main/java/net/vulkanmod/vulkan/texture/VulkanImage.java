@@ -42,6 +42,12 @@ public class VulkanImage {
    private final long[] levelImageViews;
    private long sampler;
    private int currentLayout;
+   private final java.util.List<VulkanImage> children = new java.util.ArrayList<>();
+   private int rangeLayer;
+   private int rangeLayerCount = 1;
+   private int rangeLevel = -1;
+   public int samples = 1;
+   public int viewLayers = 1;
    private long frameSegment;
 
    public VulkanImage(String name, long id, int format, int mipLevels, int width, int height, int formatSize, int usage, long imageView) {
@@ -296,8 +302,53 @@ public class VulkanImage {
       this.transitionImageLayout(stack, commandBuffer, 7);
    }
 
+   public int subresourceLevel() {
+      return Math.max(0, this.rangeLevel);
+   }
+
+   public int subresourceLayer() {
+      return this.rangeLevel >= 0 ? this.rangeLayer : 0;
+   }
+
+   public VulkanImage addLayerChild(VulkanImage child, int level, int layer) {
+      return this.addLayerChild(child, level, layer, 1);
+   }
+
+   public VulkanImage addLayerChild(VulkanImage child, int level, int layer, int layerCount) {
+      child.rangeLevel = level;
+      child.rangeLayer = layer;
+      child.rangeLayerCount = layerCount;
+      child.viewLayers = layerCount;
+      child.samples = this.samples;
+      child.currentLayout = this.currentLayout;
+      this.children.add(child);
+      return child;
+   }
+
+   public void clearLayerChildren() {
+      this.children.clear();
+   }
+
+   private boolean childrenInSync() {
+      for (VulkanImage child : this.children) {
+         if (child.currentLayout != this.currentLayout) {
+            return false;
+         }
+      }
+
+      return true;
+   }
+
+   private void syncChildren(MemoryStack stack, VkCommandBuffer commandBuffer) {
+      for (VulkanImage child : this.children) {
+         if (child.currentLayout != this.currentLayout) {
+            transitionImageLayout(stack, commandBuffer, child, this.currentLayout);
+         }
+      }
+   }
+
    public void readOnlyLayout() {
-      if (this.currentLayout != 5) {
+      if (this.currentLayout != 5 || !this.childrenInSync()) {
          boolean resume = Renderer.getInstance().getBoundRenderPass() != null && this.isUsedInFrameSegment()
             && Renderer.getInstance().flushFrame();
          MemoryStack stack = MemoryStack.stackPush();
@@ -332,6 +383,25 @@ public class VulkanImage {
       }
    }
 
+   public void generalLayout() {
+      if (this.currentLayout == 1 && this.childrenInSync()) {
+         return;
+      }
+
+      boolean resume = Renderer.getInstance().getBoundRenderPass() != null && this.isUsedInFrameSegment() && Renderer.getInstance().flushFrame();
+      try (MemoryStack stack = MemoryStack.stackPush()) {
+         if (Renderer.getInstance().getBoundRenderPass() != null) {
+            this.transitionImageLayout(stack, ImageUploadHelper.INSTANCE.getOrStartCommandBuffer().getHandle(), 1);
+         } else {
+            this.transitionImageLayout(stack, Renderer.getCommandBuffer(), 1);
+         }
+      }
+
+      if (resume) {
+         Renderer.getInstance().resumeAfterFlush();
+      }
+   }
+
    public void readOnlyLayout(MemoryStack stack, VkCommandBuffer commandBuffer) {
       this.transitionImageLayout(stack, commandBuffer, 5);
    }
@@ -345,6 +415,7 @@ public class VulkanImage {
    }
 
    public static void transitionImageLayout(MemoryStack stack, VkCommandBuffer commandBuffer, VulkanImage image, int newLayout) {
+      image.syncChildren(stack, commandBuffer);
       if (image.currentLayout != newLayout) {
          int dstAccessMask = 0;
          int sourceStage;
@@ -354,6 +425,10 @@ public class VulkanImage {
             case 1000001002:
                srcAccessMask = 0;
                sourceStage = 8192;
+               break;
+            case 1:
+               srcAccessMask = 96;
+               sourceStage = 2184;
                break;
             case 2:
                srcAccessMask = 256;
@@ -379,6 +454,10 @@ public class VulkanImage {
                throw new RuntimeException("Unexpected value:" + image.currentLayout);
          }
          transitionLayout(stack, commandBuffer, image, image.currentLayout, newLayout, sourceStage, srcAccessMask, switch (newLayout) {
+            case 1 -> {
+               dstAccessMask = 96;
+               yield 2184;
+            }
             case 2 -> {
                dstAccessMask = 384;
                yield 1024;
@@ -438,15 +517,27 @@ public class VulkanImage {
       barrier.srcQueueFamilyIndex(-1);
       barrier.dstQueueFamilyIndex(-1);
       barrier.image(image.getId());
-      barrier.subresourceRange().baseMipLevel(baseLevel);
-      barrier.subresourceRange().levelCount(-1);
-      barrier.subresourceRange().baseArrayLayer(0);
-      barrier.subresourceRange().layerCount(-1);
+      if (image.rangeLevel >= 0) {
+         barrier.subresourceRange().baseMipLevel(image.rangeLevel);
+         barrier.subresourceRange().levelCount(1);
+         barrier.subresourceRange().baseArrayLayer(image.rangeLayer);
+         barrier.subresourceRange().layerCount(image.rangeLayerCount);
+      } else {
+         barrier.subresourceRange().baseMipLevel(baseLevel);
+         barrier.subresourceRange().levelCount(-1);
+         barrier.subresourceRange().baseArrayLayer(0);
+         barrier.subresourceRange().layerCount(-1);
+      }
       barrier.subresourceRange().aspectMask(image.aspect);
       barrier.srcAccessMask(srcAccessMask);
       barrier.dstAccessMask(dstAccessMask);
       VK10.vkCmdPipelineBarrier(commandBuffer, sourceStage, destinationStage, 0, null, null, barrier);
       image.currentLayout = newLayout;
+      if (image.rangeLevel < 0) {
+         for (VulkanImage child : image.children) {
+            child.currentLayout = newLayout;
+         }
+      }
       image.markFrameUse(commandBuffer);
    }
 
@@ -467,6 +558,11 @@ public class VulkanImage {
 
          MemoryManager.freeImage(this.id, this.allocation);
          VK10.vkDestroyImageView(Vulkan.getVkDevice(), this.mainImageView, null);
+         if (this.sampledImageView != 0L) {
+            VK10.vkDestroyImageView(Vulkan.getVkDevice(), this.sampledImageView, null);
+            this.sampledImageView = 0L;
+         }
+
          if (this.levelImageViews != null) {
             Arrays.stream(this.levelImageViews).forEach(imageView -> {
                if (imageView != 0L) {
@@ -495,6 +591,11 @@ public class VulkanImage {
 
    public void setCurrentLayout(int currentLayout) {
       this.currentLayout = currentLayout;
+      if (this.rangeLevel < 0) {
+         for (VulkanImage child : this.children) {
+            child.currentLayout = currentLayout;
+         }
+      }
    }
 
    public long getId() {
@@ -507,6 +608,20 @@ public class VulkanImage {
 
    public long getImageView() {
       return this.mainImageView;
+   }
+
+   private long sampledImageView;
+
+   public long getSampledImageView() {
+      if (this.aspect != 6 || this.allocation == 0L) {
+         return this.mainImageView;
+      }
+
+      if (this.sampledImageView == 0L) {
+         this.sampledImageView = createImageView(this.id, this.viewType, this.format, 2, this.arrayLayers, 0, this.mipLevels);
+      }
+
+      return this.sampledImageView;
    }
 
    public long getImageView(int format) {

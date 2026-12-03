@@ -951,36 +951,28 @@ public class Renderer {
          colorValue.color().float32(VRenderSystem.clearColor);
          VkClearValue depthValue = VkClearValue.calloc(stack);
          depthValue.depthStencil().set(VRenderSystem.clearDepthValue, 0);
-         int attachmentsCount = attachments == 16640 ? 2 : 1;
+         Framebuffer bound = getInstance().boundFramebuffer;
+         boolean color = (attachments & 16384) != 0;
+         boolean depth = (attachments & 256) != 0;
+         int colorCount = color ? (bound != null ? bound.getColorSlots().length : 1) : 0;
+         int attachmentsCount = colorCount + (depth ? 1 : 0);
+         if (attachmentsCount == 0) {
+            return;
+         }
+
          Buffer pAttachments = VkClearAttachment.malloc(attachmentsCount, stack);
-         switch (attachments) {
-            case 256: {
-               VkClearAttachment clearDepth = (VkClearAttachment)pAttachments.get(0);
-               clearDepth.aspectMask(2);
-               clearDepth.colorAttachment(0);
-               clearDepth.clearValue(depthValue);
-               break;
-            }
-            case 16384: {
-               VkClearAttachment clearColor = (VkClearAttachment)pAttachments.get(0);
-               clearColor.aspectMask(1);
-               clearColor.colorAttachment(0);
-               clearColor.clearValue(colorValue);
-               break;
-            }
-            case 16640: {
-               VkClearAttachment clearColor = (VkClearAttachment)pAttachments.get(0);
-               clearColor.aspectMask(1);
-               clearColor.colorAttachment(0);
-               clearColor.clearValue(colorValue);
-               VkClearAttachment clearDepth = (VkClearAttachment)pAttachments.get(1);
-               clearDepth.aspectMask(2);
-               clearDepth.colorAttachment(0);
-               clearDepth.clearValue(depthValue);
-               break;
-            }
-            default:
-               throw new RuntimeException("unexpected value");
+         for (int c = 0; c < colorCount; c++) {
+            VkClearAttachment clearColor = (VkClearAttachment)pAttachments.get(c);
+            clearColor.aspectMask(1);
+            clearColor.colorAttachment(c);
+            clearColor.clearValue(colorValue);
+         }
+
+         if (depth) {
+            VkClearAttachment clearDepth = (VkClearAttachment)pAttachments.get(colorCount);
+            clearDepth.aspectMask(2);
+            clearDepth.colorAttachment(0);
+            clearDepth.clearValue(depthValue);
          }
 
          VkRect2D renderArea = VkRect2D.malloc(stack);
@@ -989,7 +981,7 @@ public class Renderer {
          org.lwjgl.vulkan.VkClearRect.Buffer pRect = VkClearRect.malloc(1, stack);
          pRect.rect(renderArea);
          pRect.baseArrayLayer(0);
-         pRect.layerCount(1);
+         pRect.layerCount(bound != null ? Math.max(1, bound.getLayers()) : 1);
          VK10.vkCmdClearAttachments(commandBuffer, pAttachments, pRect);
       } catch (Throwable var14) {
          if (stack != null) {

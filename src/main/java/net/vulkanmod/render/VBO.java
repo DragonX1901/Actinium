@@ -3,9 +3,12 @@ package net.vulkanmod.render;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.MeshData.DrawState;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat.Mode;
 import java.nio.ByteBuffer;
 import net.minecraft.client.renderer.ShaderInstance;
+import net.vulkanmod.gl.GlProgramConverter;
+import net.vulkanmod.gl.VkGlProgram;
 import net.vulkanmod.interfaces.ShaderMixed;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.VRenderSystem;
@@ -24,6 +27,7 @@ public class VBO {
    private VertexBuffer vertexBuffer;
    private IndexBuffer indexBuffer;
    private Mode mode;
+   private VertexFormat format;
    private boolean autoIndexed = false;
    private int indexCount;
    private int vertexCount;
@@ -37,6 +41,7 @@ public class VBO {
       this.indexCount = parameters.indexCount();
       this.vertexCount = parameters.vertexCount();
       this.mode = parameters.mode();
+      this.format = parameters.format();
       this.uploadVertexBuffer(parameters, meshData.vertexBuffer());
       this.uploadIndexBuffer(meshData.indexBuffer());
       meshData.close();
@@ -146,12 +151,19 @@ public class VBO {
    public void draw() {
       if (this.indexCount != 0) {
          Renderer renderer = Renderer.getInstance();
-         Pipeline pipeline = renderer.getDrawPipeline();
-         if (pipeline == null) {
-            return;
-         }
+         GlProgramConverter converter = VkGlProgram.getBoundConverter();
+         if (converter != null) {
+            if (this.format == null || !converter.bind(this.format, this.mode)) {
+               return;
+            }
+         } else {
+            Pipeline pipeline = renderer.getDrawPipeline();
+            if (pipeline == null) {
+               return;
+            }
 
-         renderer.uploadAndBindUBOs(pipeline);
+            renderer.uploadAndBindUBOs(pipeline);
+         }
          if (this.autoIndexed) {
             this.indexBuffer = this.getAutoIndexBuffer();
          }

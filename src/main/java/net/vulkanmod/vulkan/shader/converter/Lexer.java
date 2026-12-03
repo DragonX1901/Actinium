@@ -67,6 +67,10 @@ public class Lexer {
          }
       }
 
+      if (this.currentChar == '"') {
+         return this.string();
+      }
+
       label72:
       switch (this.currentChar) {
          case '!':

@@ -153,6 +153,13 @@ public final class ActiniumGLState {
         public int wrapT = GLConstants.GL_REPEAT;
 
         public int currentLayout;
+        public boolean storageCapable;
+        public boolean storageGeneral;
+        public boolean borrowed;
+        public int baseLayer;
+        public int baseLevel;
+        public int layers = 1;
+        public int samples = 1;
 
         GLTexture(int name) {
             this.name = name;
@@ -168,6 +175,7 @@ public final class ActiniumGLState {
         public ByteBuffer mapped;
 
         public boolean persistentlyMapped;
+        public boolean readable;
 
         GLBuffer(int name) {
             this.name = name;
@@ -177,6 +185,7 @@ public final class ActiniumGLState {
     public static final class GLVertexArray {
         public final int name;
         public final VertexAttrib[] attribs = new VertexAttrib[MAX_VERTEX_ATTRIBS];
+        public final String[] elementNames = new String[MAX_VERTEX_ATTRIBS];
         public int elementBuffer = 0;
 
         GLVertexArray(int name) {
@@ -213,6 +222,7 @@ public final class ActiniumGLState {
         public final int name;
         public long vertexModule;
         public long fragmentModule;
+        public long geometryModule;
         public long descriptorSetLayout;
         public long pipelineLayout;
 
@@ -224,6 +234,8 @@ public final class ActiniumGLState {
         long cachedSet;
         int cachedSetEpoch = -1;
         int cachedSetUniformOffset = -1;
+        long cachedSetUniformBuffer;
+        public int dynamicOffset = -1;
         long[] boundViews = new long[0];
         long[] boundSamplers = new long[0];
         int[] boundBindings = new int[0];
@@ -233,7 +245,21 @@ public final class ActiniumGLState {
         public final Map<String, Integer> boundAttributes = new LinkedHashMap<>();
         public final Map<String, Integer> attributeLocations = new LinkedHashMap<>();
         public final Map<String, Integer> samplerBindings = new LinkedHashMap<>();
+        public final Map<Integer, String> samplerTypes = new java.util.HashMap<>();
         public final Map<String, Integer> builtinUniforms = new LinkedHashMap<>();
+        public final Map<Integer, String> vertexInputKinds = new LinkedHashMap<>();
+        public final Map<Integer, String> vertexInputSemantics = new LinkedHashMap<>();
+        public final List<int[]> uniformLayout = new ArrayList<>();
+        public final Map<String, int[]> uniformArrays = new HashMap<>();
+        public final List<int[]> bufferDescriptors = new ArrayList<>();
+        public final List<int[]> imageDescriptors = new ArrayList<>();
+        public final Map<String, Integer> imageLocations = new HashMap<>();
+        public final List<String> uniformBlockNames = new ArrayList<>();
+        public final List<String> storageBlockNames = new ArrayList<>();
+        public final List<Integer> uniformBlockSizes = new ArrayList<>();
+        public int[] uniformBlockPoints = new int[0];
+        public int[] storageBlockPoints = new int[0];
+        public int[] imageUnits = new int[0];
         public int[] samplerUnits = new int[0];
         public boolean linked;
         public String infoLog = "";
@@ -246,6 +272,9 @@ public final class ActiniumGLState {
     public static final class GLFramebuffer {
         public final int name;
         public int colorTexture;
+        public final int[] extraColorTextures = new int[7];
+        public int[] drawBuffers = {GLConstants.GL_COLOR_ATTACHMENT0};
+        public int depthTexture;
         public long vkRenderPass;
         public long vkFramebuffer;
         public final long[] colorAttachments = new long[8];
@@ -292,6 +321,24 @@ public final class ActiniumGLState {
         int name = nextName.getAndIncrement();
         programs.put(name, new GLProgram(name));
         return name;
+    }
+
+    public GLTexture deleteTexture(int name) {
+        GLTexture texture = textures.remove(name);
+        if (texture == null) {
+            return null;
+        }
+        for (int unit = 0; unit < boundTexture2D.length; unit++) {
+            if (boundTexture2D[unit] == name) {
+                boundTexture2D[unit] = 0;
+            }
+        }
+        for (int unit = 0; unit < imageUnitTextures.length; unit++) {
+            if (imageUnitTextures[unit] == name) {
+                imageUnitTextures[unit] = 0;
+            }
+        }
+        return texture;
     }
 
     public GLTexture texture(int name) {
@@ -360,8 +407,46 @@ public final class ActiniumGLState {
                 }
             }
             case GLConstants.GL_UNIFORM_BUFFER -> boundUniformBuffer = name;
-            default -> LOGGER.debug("bindBuffer on unhandled target 0x{}", Integer.toHexString(target));
+            default -> boundOtherBuffers.put(target, name);
         }
+    }
+
+    private final Map<Integer, Integer> boundOtherBuffers = new HashMap<>();
+    private final Map<Integer, long[][]> indexedBuffers = new HashMap<>();
+    private final int[] imageUnitTextures = new int[16];
+    private final int[] imageUnitLevels = new int[16];
+
+    public int boundBuffer(int target) {
+        return switch (target) {
+            case GLConstants.GL_ARRAY_BUFFER -> boundArrayBuffer;
+            case GLConstants.GL_ELEMENT_ARRAY_BUFFER -> boundElementArrayBuffer;
+            case GLConstants.GL_UNIFORM_BUFFER -> boundUniformBuffer;
+            default -> boundOtherBuffers.getOrDefault(target, 0);
+        };
+    }
+
+    public void bindBufferRange(int target, int index, int name, long offset, long size) {
+        if (index < 0 || index >= 96) {
+            return;
+        }
+        bindBuffer(target, name);
+        indexedBuffers.computeIfAbsent(target, t -> new long[96][])[index] = name == 0 ? null : new long[]{name, offset, size};
+    }
+
+    public long[] indexedBuffer(int target, int index) {
+        long[][] bindings = indexedBuffers.get(target);
+        return bindings == null || index < 0 || index >= bindings.length ? null : bindings[index];
+    }
+
+    public void bindImageTexture(int unit, int texture, int level) {
+        if (unit >= 0 && unit < imageUnitTextures.length) {
+            imageUnitTextures[unit] = texture;
+            imageUnitLevels[unit] = level;
+        }
+    }
+
+    public int imageUnitTexture(int unit) {
+        return unit >= 0 && unit < imageUnitTextures.length ? imageUnitTextures[unit] : 0;
     }
 
     public void bindVertexArray(int name) {
@@ -493,6 +578,17 @@ public final class ActiniumGLState {
         clearDepth = d;
     }
 
+    public void recordElementNames(List<String> names) {
+        GLVertexArray vao = vertexArrays.get(boundVertexArray);
+        if (vao == null) {
+            return;
+        }
+        Arrays.fill(vao.elementNames, null);
+        for (int i = 0; i < Math.min(names.size(), vao.elementNames.length); i++) {
+            vao.elementNames[i] = names.get(i);
+        }
+    }
+
     public void vertexAttribPointer(int index, int size, int type, boolean normalized, int stride, long offset) {
         if (outOfRange(index, "glVertexAttribPointer")) {
             return;
@@ -541,6 +637,9 @@ public final class ActiniumGLState {
         shaders.clear();
 
         for (GLTexture texture : textures.values()) {
+            if (texture.borrowed) {
+                continue;
+            }
             if (texture.vkImageView != 0L) {
                 org.lwjgl.vulkan.VK10.vkDestroyImageView(backend.device(), texture.vkImageView, null);
             }
@@ -664,6 +763,10 @@ public final class ActiniumGLState {
         return boundProgram;
     }
 
+    public int boundReadFramebuffer() {
+        return boundReadFramebuffer;
+    }
+
     public int boundDrawFramebuffer() {
         return boundDrawFramebuffer;
     }
@@ -707,7 +810,7 @@ public final class ActiniumGLState {
     public PipelineKey pipelineKey(int glPrimitiveTopology) {
         return new PipelineKey(
                 boundProgram,
-                boundDrawFramebuffer,
+                FramebufferCache.signature(this, boundDrawFramebuffer),
                 glPrimitiveTopology,
                 blendEnabled, blendSrcRgb, blendDstRgb, blendSrcAlpha, blendDstAlpha, blendEquation,
                 depthTestEnabled, depthWriteEnabled, depthFunc,
@@ -726,13 +829,29 @@ public final class ActiniumGLState {
             return 0;
         }
         int hash = 1;
-        for (VertexAttrib a : vao.attribs) {
+        int[] buffers = new int[vao.attribs.length];
+        int distinct = 0;
+        for (int index = 0; index < vao.attribs.length; index++) {
+            VertexAttrib a = vao.attribs[index];
             if (a == null || !a.enabled) {
                 hash = hash * 31;
                 continue;
             }
 
-            hash = hash * 31 + a.buffer;
+            int binding = -1;
+            for (int i = 0; i < distinct; i++) {
+                if (buffers[i] == a.buffer) {
+                    binding = i;
+                    break;
+                }
+            }
+            if (binding < 0) {
+                binding = distinct;
+                buffers[distinct++] = a.buffer;
+            }
+
+            hash = hash * 31 + binding;
+            hash = hash * 31 + java.util.Objects.hashCode(vao.elementNames[index]);
             hash = hash * 31 + a.size;
             hash = hash * 31 + a.type;
             hash = hash * 31 + a.stride;

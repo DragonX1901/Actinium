@@ -561,7 +561,7 @@ public final class GlslPatcher {
         StringBuilder block = new StringBuilder("layout(std140, set = 0, binding = ")
                 .append(UNIFORM_BINDING).append(") uniform ActiniumUniforms {\n");
         for (UniformMember member : iface.uniformBlock()) {
-            block.append("    ").append(member.type()).append(' ').append(member.name())
+            block.append("    layout(offset = ").append(member.offsetBytes()).append(") ").append(member.type()).append(' ').append(member.name())
                     .append(member.arraySize() > 1 ? "[" + member.arraySize() + "]" : "").append(";\n");
         }
         return block.append("};\n").toString();

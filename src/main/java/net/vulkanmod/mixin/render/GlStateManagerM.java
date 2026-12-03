@@ -3,18 +3,24 @@ package net.vulkanmod.mixin.render;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import java.nio.ByteBuffer;
+import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
+import java.util.List;
+import net.vulkanmod.gl.GlProgramConverter;
 import net.vulkanmod.gl.VkGlBuffer;
 import net.vulkanmod.gl.VkGlFramebuffer;
 import net.vulkanmod.gl.VkGlProgram;
 import net.vulkanmod.gl.VkGlRenderbuffer;
+import net.vulkanmod.gl.VkGlShader;
 import net.vulkanmod.gl.VkGlTexture;
+import net.vulkanmod.gl.VkGlVertexArray;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.VRenderSystem;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.system.MemoryUtil;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
@@ -177,7 +183,7 @@ public class GlStateManagerM {
    @Overwrite(remap = false)
    public static void _polygonOffset(float f, float g) {
       RenderSystem.assertOnRenderThread();
-      VRenderSystem.polygonOffset(g, f);
+      VRenderSystem.polygonOffset(f, g);
    }
 
    @Overwrite(remap = false)
@@ -337,6 +343,38 @@ public class GlStateManagerM {
 
    @Overwrite(remap = false)
    public static void _disableVertexAttribArray(int i) {
+      VkGlVertexArray.enable(i, false);
+   }
+
+   @Overwrite(remap = false)
+   public static void _enableVertexAttribArray(int i) {
+      VkGlVertexArray.enable(i, true);
+   }
+
+   @Overwrite(remap = false)
+   public static void _vertexAttribPointer(int index, int size, int type, boolean normalized, int stride, long pointer) {
+      VkGlVertexArray.pointer(index, size, type, normalized, stride, pointer, false);
+   }
+
+   @Overwrite(remap = false)
+   public static void _vertexAttribIPointer(int index, int size, int type, int stride, long pointer) {
+      VkGlVertexArray.pointer(index, size, type, false, stride, pointer, true);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glBindVertexArray(int array) {
+      VkGlVertexArray.bind(array);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glDeleteVertexArrays(int array) {
+      VkGlVertexArray.delete(array);
+   }
+
+   @Overwrite(remap = false)
+   public static void _drawElements(int mode, int count, int type, long indices) {
+      RenderSystem.assertOnRenderThread();
+      VkGlVertexArray.drawElements(mode, count, type, indices);
    }
 
    @Overwrite(remap = false)
@@ -354,12 +392,182 @@ public class GlStateManagerM {
    @Overwrite(remap = false)
    public static void glDeleteProgram(int i) {
       RenderSystem.assertOnRenderThread();
+      VkGlProgram.glDeleteProgram(i);
+   }
+
+   @Overwrite(remap = false)
+   public static int glCreateShader(int type) {
+      RenderSystem.assertOnRenderThread();
+      return VkGlShader.glCreateShader(type);
+   }
+
+   @Overwrite(remap = false)
+   public static void glShaderSource(int shader, List<String> source) {
+      RenderSystem.assertOnRenderThread();
+      VkGlShader.glShaderSource(shader, String.join("", source));
+   }
+
+   @Overwrite(remap = false)
+   public static void glCompileShader(int shader) {
+      RenderSystem.assertOnRenderThread();
+      VkGlShader.glCompileShader(shader);
+   }
+
+   @Overwrite(remap = false)
+   public static int glGetShaderi(int shader, int pname) {
+      RenderSystem.assertOnRenderThread();
+      return VkGlShader.glGetShaderi(shader, pname);
+   }
+
+   @Overwrite(remap = false)
+   public static String glGetShaderInfoLog(int shader, int maxLength) {
+      RenderSystem.assertOnRenderThread();
+      return VkGlShader.glGetShaderInfoLog(shader, maxLength);
+   }
+
+   @Overwrite(remap = false)
+   public static void glDeleteShader(int shader) {
+      RenderSystem.assertOnRenderThread();
+      VkGlShader.glDeleteShader(shader);
+   }
+
+   @Overwrite(remap = false)
+   public static void glAttachShader(int program, int shader) {
+      RenderSystem.assertOnRenderThread();
+      VkGlProgram.glAttachShader(program, shader);
+   }
+
+   @Overwrite(remap = false)
+   public static void glLinkProgram(int program) {
+      RenderSystem.assertOnRenderThread();
+      VkGlProgram.glLinkProgram(program);
+   }
+
+   @Overwrite(remap = false)
+   public static int glGetProgrami(int program, int pname) {
+      RenderSystem.assertOnRenderThread();
+      return VkGlProgram.glGetProgrami(program, pname);
+   }
+
+   @Overwrite(remap = false)
+   public static String glGetProgramInfoLog(int program, int maxLength) {
+      RenderSystem.assertOnRenderThread();
+      return VkGlProgram.glGetProgramInfoLog(program, maxLength);
+   }
+
+   @Overwrite(remap = false)
+   public static int _glGetUniformLocation(int program, CharSequence name) {
+      RenderSystem.assertOnRenderThread();
+      return VkGlProgram.glGetUniformLocation(program, name);
+   }
+
+   @Overwrite(remap = false)
+   public static int _glGetAttribLocation(int program, CharSequence name) {
+      RenderSystem.assertOnRenderThread();
+      return VkGlProgram.glGetAttribLocation(program, name);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glBindAttribLocation(int program, int index, CharSequence name) {
+      RenderSystem.assertOnRenderThread();
+      VkGlProgram.glBindAttribLocation(program, index, name);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glUniform1i(int location, int value) {
+      RenderSystem.assertOnRenderThread();
+      GlProgramConverter converter = VkGlProgram.getBoundConverter();
+      if (converter != null) {
+         converter.uniformInt(location, value);
+      }
+   }
+
+   @Overwrite(remap = false)
+   public static void _glUniform1(int location, IntBuffer values) {
+      uniformInts(location, 1, values);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glUniform2(int location, IntBuffer values) {
+      uniformInts(location, 2, values);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glUniform3(int location, IntBuffer values) {
+      uniformInts(location, 3, values);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glUniform4(int location, IntBuffer values) {
+      uniformInts(location, 4, values);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glUniform1(int location, FloatBuffer values) {
+      uniformFloats(location, 1, values);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glUniform2(int location, FloatBuffer values) {
+      uniformFloats(location, 2, values);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glUniform3(int location, FloatBuffer values) {
+      uniformFloats(location, 3, values);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glUniform4(int location, FloatBuffer values) {
+      uniformFloats(location, 4, values);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glUniformMatrix2(int location, boolean transpose, FloatBuffer values) {
+      uniformMatrix(location, 2, transpose, values);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glUniformMatrix3(int location, boolean transpose, FloatBuffer values) {
+      uniformMatrix(location, 3, transpose, values);
+   }
+
+   @Overwrite(remap = false)
+   public static void _glUniformMatrix4(int location, boolean transpose, FloatBuffer values) {
+      uniformMatrix(location, 4, transpose, values);
+   }
+
+   @Unique
+   private static void uniformInts(int location, int components, IntBuffer values) {
+      RenderSystem.assertOnRenderThread();
+      GlProgramConverter converter = VkGlProgram.getBoundConverter();
+      if (converter != null) {
+         converter.uniformInts(location, components, values);
+      }
+   }
+
+   @Unique
+   private static void uniformFloats(int location, int components, FloatBuffer values) {
+      RenderSystem.assertOnRenderThread();
+      GlProgramConverter converter = VkGlProgram.getBoundConverter();
+      if (converter != null) {
+         converter.uniformFloats(location, components, values);
+      }
+   }
+
+   @Unique
+   private static void uniformMatrix(int location, int size, boolean transpose, FloatBuffer values) {
+      RenderSystem.assertOnRenderThread();
+      GlProgramConverter converter = VkGlProgram.getBoundConverter();
+      if (converter != null) {
+         converter.uniformMatrix(location, size, size, transpose, values);
+      }
    }
 
    @Overwrite(remap = false)
    public static int _glGenVertexArrays() {
       RenderSystem.assertOnRenderThreadOrInit();
-      return 0;
+      return VkGlVertexArray.gen();
    }
 
    @Redirect(method = "_getTexImage", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL11;glGetTexImage(IIIIJ)V"), remap = false)

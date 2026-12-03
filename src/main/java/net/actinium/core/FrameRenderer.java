@@ -62,6 +62,46 @@ public final class FrameRenderer {
         LOGGER.info("Frame renderer ready ({} frames in flight)", FRAMES_IN_FLIGHT);
     }
 
+    private long flushFence = VK_NULL_HANDLE;
+    private boolean acquireWaited;
+
+    public boolean flushMidFrame() {
+        if (!frameActive) {
+            return false;
+        }
+        endPass();
+        VkCommandBuffer cmd = commandBuffers[frameIndex];
+        vkEndCommandBuffer(cmd);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            if (flushFence == VK_NULL_HANDLE) {
+                java.nio.LongBuffer pFence = stack.mallocLong(1);
+                VkContext.check(vkCreateFence(ctx.device(), org.lwjgl.vulkan.VkFenceCreateInfo.calloc(stack).sType$Default(), null, pFence), "vkCreateFence");
+                flushFence = pFence.get(0);
+            }
+            boolean waitAcquire = swapchainTouched && !acquireWaited;
+            VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
+                    .sType$Default()
+                    .pCommandBuffers(stack.pointers(cmd));
+            if (waitAcquire) {
+                submit.waitSemaphoreCount(1)
+                        .pWaitSemaphores(stack.longs(imageAvailable[frameIndex]))
+                        .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT));
+                acquireWaited = true;
+            }
+            vkResetFences(ctx.device(), flushFence);
+            int result = vkQueueSubmit(ctx.graphicsQueue(), submit, flushFence);
+            if (result != VK_SUCCESS) {
+                throw new IllegalStateException("vkQueueSubmit: " + VkResults.describe(result));
+            }
+            vkWaitForFences(ctx.device(), flushFence, true, Long.MAX_VALUE);
+            vkResetCommandBuffer(cmd, 0);
+            vkBeginCommandBuffer(cmd, VkCommandBufferBeginInfo.calloc(stack)
+                    .sType$Default()
+                    .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT));
+        }
+        return true;
+    }
+
     public VkCommandBuffer beginFrame(float r, float g, float b, float a) {
         if (needsRecreate) {
             return null;
@@ -87,6 +127,7 @@ public final class FrameRenderer {
             clearColour[2] = b;
             clearColour[3] = a;
             swapchainTouched = false;
+            acquireWaited = false;
             passOpen = false;
             frameActive = true;
             return cmd;
@@ -165,12 +206,13 @@ public final class FrameRenderer {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
                     .sType$Default()
-                    .waitSemaphoreCount(1)
-                    .pWaitSemaphores(stack.longs(imageAvailable[frameIndex]))
-
-                    .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
                     .pCommandBuffers(stack.pointers(cmd))
                     .pSignalSemaphores(stack.longs(renderFinished[frameIndex]));
+            if (!acquireWaited) {
+                submit.waitSemaphoreCount(1)
+                        .pWaitSemaphores(stack.longs(imageAvailable[frameIndex]))
+                        .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT));
+            }
 
             int result = vkQueueSubmit(ctx.graphicsQueue(), submit, inFlightFences[frameIndex]);
             if (result != VK_SUCCESS) {

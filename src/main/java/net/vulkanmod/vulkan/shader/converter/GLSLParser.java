@@ -555,9 +555,11 @@ public class GLSLParser {
                Attribute vertAttribute = this.getVertAttribute(attribute);
                if (vertAttribute != null) {
                   attribute.setLocation(vertAttribute.location);
-               } else {
+               } else if (this.vertOutAttributes.isEmpty() && this.vertInAttributes.isEmpty()) {
                   attribute.setLocation(this.nextVaryingLocation);
                   this.nextVaryingLocation += attribute.slotCount();
+               } else {
+                  attribute.markUnmatched();
                }
 
                this.fragInAttributes.add(attribute);

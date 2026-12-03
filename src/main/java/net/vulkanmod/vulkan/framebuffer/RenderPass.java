@@ -20,11 +20,15 @@ import org.lwjgl.vulkan.VkRenderingInfo;
 import org.lwjgl.vulkan.VkSubpassDependency;
 import org.lwjgl.vulkan.VkSubpassDescription;
 import org.lwjgl.vulkan.VkAttachmentDescription.Buffer;
+import net.vulkanmod.vulkan.texture.VulkanImage;
 
 public class RenderPass {
    Framebuffer framebuffer;
    long id;
    final int attachmentCount;
+   final int colorCount;
+   final int usedColorCount;
+   final int samples;
    RenderPass.AttachmentInfo colorAttachmentInfo;
    RenderPass.AttachmentInfo depthAttachmentInfo;
 
@@ -32,16 +36,19 @@ public class RenderPass {
       this.framebuffer = framebuffer;
       this.colorAttachmentInfo = colorAttachmentInfo;
       this.depthAttachmentInfo = depthAttachmentInfo;
-      int count = 0;
+      this.colorCount = colorAttachmentInfo != null ? framebuffer.getColorSlots().length : 0;
+      int used = 0;
       if (colorAttachmentInfo != null) {
-         count++;
+         for (VulkanImage slot : framebuffer.getColorSlots()) {
+            if (slot != null) {
+               used++;
+            }
+         }
       }
 
-      if (depthAttachmentInfo != null) {
-         count++;
-      }
-
-      this.attachmentCount = count;
+      this.usedColorCount = used;
+      this.samples = framebuffer.getSamples();
+      this.attachmentCount = used + (depthAttachmentInfo != null ? 1 : 0);
       this.createRenderPass();
    }
 
@@ -55,38 +62,48 @@ public class RenderPass {
          subpass.pipelineBindPoint(0);
          int i = 0;
          if (this.colorAttachmentInfo != null) {
-            VkAttachmentDescription colorAttachment = (VkAttachmentDescription)attachments.get(i);
-            colorAttachment.format(this.colorAttachmentInfo.format)
-               .samples(1)
-               .loadOp(this.colorAttachmentInfo.loadOp)
-               .storeOp(this.colorAttachmentInfo.storeOp)
-               .stencilLoadOp(2)
-               .stencilStoreOp(1)
-               .initialLayout(2)
-               .finalLayout(this.colorAttachmentInfo.finalLayout);
-            VkAttachmentReference colorAttachmentRef = ((VkAttachmentReference)attachmentRefs.get(0)).attachment(0).layout(2);
-            subpass.colorAttachmentCount(1);
-            subpass.pColorAttachments((org.lwjgl.vulkan.VkAttachmentReference.Buffer)VkAttachmentReference.calloc(1, stack).put(0, colorAttachmentRef));
-            i++;
+            org.lwjgl.vulkan.VkAttachmentReference.Buffer colorRefs = VkAttachmentReference.calloc(this.colorCount, stack);
+            VulkanImage[] slots = this.framebuffer.getColorSlots();
+            for (int c = 0; c < this.colorCount; c++) {
+               if (slots[c] == null) {
+                  colorRefs.get(c).attachment(-1).layout(0);
+                  continue;
+               }
+
+               VkAttachmentDescription colorAttachment = (VkAttachmentDescription)attachments.get(i);
+               colorAttachment.format(c == 0 ? this.colorAttachmentInfo.format : slots[c].format)
+                  .samples(this.samples)
+                  .loadOp(this.colorAttachmentInfo.loadOp)
+                  .storeOp(this.colorAttachmentInfo.storeOp)
+                  .stencilLoadOp(2)
+                  .stencilStoreOp(1)
+                  .initialLayout(2)
+                  .finalLayout(this.colorAttachmentInfo.finalLayout);
+               colorRefs.get(c).attachment(i).layout(2);
+               i++;
+            }
+
+            subpass.colorAttachmentCount(this.colorCount);
+            subpass.pColorAttachments(colorRefs);
          }
 
          if (this.depthAttachmentInfo != null) {
             VkAttachmentDescription depthAttachment = (VkAttachmentDescription)attachments.get(i);
             depthAttachment.format(this.depthAttachmentInfo.format)
-               .samples(1)
+               .samples(this.samples)
                .loadOp(this.depthAttachmentInfo.loadOp)
                .storeOp(this.depthAttachmentInfo.storeOp)
                .stencilLoadOp(2)
                .stencilStoreOp(1)
                .initialLayout(3)
                .finalLayout(this.depthAttachmentInfo.finalLayout);
-            VkAttachmentReference depthAttachmentRef = ((VkAttachmentReference)attachmentRefs.get(1)).attachment(1).layout(3);
+            VkAttachmentReference depthAttachmentRef = ((VkAttachmentReference)attachmentRefs.get(i)).attachment(i).layout(3);
             subpass.pDepthStencilAttachment(depthAttachmentRef);
          }
 
          VkRenderPassCreateInfo renderPassInfo = VkRenderPassCreateInfo.calloc(stack);
          renderPassInfo.sType$Default().pAttachments(attachments).pSubpasses(subpass);
-         switch (this.colorAttachmentInfo.finalLayout) {
+         switch (this.colorAttachmentInfo != null ? this.colorAttachmentInfo.finalLayout : 3) {
             case 5: {
                org.lwjgl.vulkan.VkSubpassDependency.Buffer subpassDependencies = VkSubpassDependency.calloc(1, stack);
                ((VkSubpassDependency)subpassDependencies.get(0))
@@ -146,6 +163,18 @@ public class RenderPass {
 
       if (this.colorAttachmentInfo != null) {
          this.framebuffer.getColorAttachment().markFrameUse(commandBuffer);
+         VulkanImage[] slots = this.framebuffer.getColorSlots();
+         for (int c = 0; c < slots.length; c++) {
+            if (slots[c] == null || slots[c] == this.framebuffer.getColorAttachment()) {
+               continue;
+            }
+
+            if (slots[c].getCurrentLayout() != 2) {
+               slots[c].transitionImageLayout(stack, commandBuffer, 2);
+            }
+
+            slots[c].markFrameUse(commandBuffer);
+         }
       }
 
       if (this.depthAttachmentInfo != null) {
@@ -160,9 +189,13 @@ public class RenderPass {
       renderArea.offset().set(0, 0);
       renderArea.extent().set(this.framebuffer.getWidth(), this.framebuffer.getHeight());
       renderPassInfo.renderArea(renderArea);
-      org.lwjgl.vulkan.VkClearValue.Buffer clearValues = VkClearValue.malloc(2, stack);
-      ((VkClearValue)clearValues.get(0)).color().float32(VRenderSystem.clearColor);
-      ((VkClearValue)clearValues.get(1)).depthStencil().set(1.0F, 0);
+      org.lwjgl.vulkan.VkClearValue.Buffer clearValues = VkClearValue.malloc(this.usedColorCount + 1, stack);
+      for (int c = 0; c < this.usedColorCount; c++) {
+         ((VkClearValue)clearValues.get(c)).color().float32(VRenderSystem.clearColor);
+      }
+
+      ((VkClearValue)clearValues.get(this.usedColorCount)).depthStencil().set(1.0F, 0);
+
       renderPassInfo.pClearValues(clearValues);
       VK10.vkCmdBeginRenderPass(commandBuffer, renderPassInfo, 0);
       Renderer.getInstance().setBoundRenderPass(this);
@@ -172,6 +205,11 @@ public class RenderPass {
       VK10.vkCmdEndRenderPass(commandBuffer);
       if (this.colorAttachmentInfo != null) {
          this.framebuffer.getColorAttachment().setCurrentLayout(this.colorAttachmentInfo.finalLayout);
+         for (VulkanImage slot : this.framebuffer.getColorSlots()) {
+            if (slot != null) {
+               slot.setCurrentLayout(this.colorAttachmentInfo.finalLayout);
+            }
+         }
       }
 
       if (this.depthAttachmentInfo != null) {
@@ -231,6 +269,14 @@ public class RenderPass {
       }
 
       KHRDynamicRendering.vkCmdBeginRenderingKHR(commandBuffer, renderingInfo);
+   }
+
+   public int colorAttachmentCount() {
+      return this.colorCount;
+   }
+
+   public int samples() {
+      return this.samples;
    }
 
    public Framebuffer getFramebuffer() {

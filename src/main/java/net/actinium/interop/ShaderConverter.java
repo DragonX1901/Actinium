@@ -3,6 +3,9 @@ package net.actinium.interop;
 import net.actinium.backend.VulkanBackend;
 import net.actinium.core.GlslPatcher;
 import net.actinium.core.ShaderCompiler;
+import net.vulkanmod.gl.shader.GlslTranslator;
+import net.vulkanmod.gl.shader.InputLayout;
+import net.vulkanmod.gl.shader.LegacyUniform;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding;
@@ -16,7 +19,10 @@ import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
+import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -88,13 +94,37 @@ public final class ShaderConverter {
             return fail(program, "no Vulkan backend is available to hold the converted shaders");
         }
 
+        String patcherError = null;
+        if (!sources.containsKey(ShaderCompiler.Stage.GEOMETRY)) {
+            try {
+                linkPatched(program, sources, backend);
+                return true;
+            } catch (RuntimeException e) {
+                patcherError = e.getMessage();
+            }
+        }
+
+        try {
+            linkTranslated(program, sources, backend);
+            if (patcherError != null) {
+                LOGGER.info("Program {} needed the fallback GL converter: {}", program.name, patcherError);
+            }
+            return true;
+        } catch (RuntimeException e) {
+            return fail(program, patcherError == null ? e.getMessage()
+                    : patcherError + "; the fallback converter also failed: " + e.getMessage());
+        }
+    }
+
+    private static void linkPatched(ActiniumGLState.GLProgram program, Map<ShaderCompiler.Stage, String> sources,
+                                    VulkanBackend backend) {
         long vertexModule = VK_NULL_HANDLE;
         long fragmentModule = VK_NULL_HANDLE;
         try {
             GlslPatcher.ProgramInterface iface = GlslPatcher.inspect(sources, program.boundAttributes);
             for (GlslPatcher.Sampler sampler : iface.samplers()) {
                 if (sampler.storage()) {
-                    return fail(program, "declares the storage image '" + sampler.name()
+                    throw new IllegalStateException("declares the storage image '" + sampler.name()
                             + "', which needs glBindImageTexture; this layer has no image units");
                 }
             }
@@ -104,6 +134,10 @@ public final class ShaderConverter {
                 ShaderCompiler.Stage stage = entry.getKey();
                 String label = "program" + program.name + '.' + stage.name().toLowerCase();
                 String patched = GlslPatcher.patch(label, entry.getValue(), stage, iface);
+                if (stage == ShaderCompiler.Stage.VERTEX) {
+                    recordInputs(program, patched);
+                    recordPatchedSemantics(program, entry.getValue(), iface.attributes());
+                }
                 ByteBuffer spirv = shaderc.compile(label, patched, stage);
                 long module = shaderc.createModule(backend.device(), spirv);
                 if (stage == ShaderCompiler.Stage.VERTEX) {
@@ -121,6 +155,7 @@ public final class ShaderConverter {
             program.attributeLocations.putAll(iface.attributes());
             program.uniformOffsets.clear();
             program.builtinUniforms.clear();
+            recordLayout(program, iface.uniformBlock());
             for (GlslPatcher.UniformMember member : iface.uniformBlock()) {
                 program.uniformOffsets.put(member.name(), member.offsetBytes());
                 if (member.name().startsWith(BUILTIN_PREFIX)) {
@@ -129,8 +164,10 @@ public final class ShaderConverter {
                 }
             }
             program.samplerBindings.clear();
+            program.samplerTypes.clear();
             for (GlslPatcher.Sampler sampler : iface.samplers()) {
                 program.samplerBindings.put(sampler.name(), sampler.binding());
+                program.samplerTypes.put(sampler.binding(), sampler.type());
             }
             program.samplerUnits = new int[GlslPatcher.FIRST_SAMPLER_BINDING + iface.samplers().size()];
 
@@ -138,16 +175,10 @@ public final class ShaderConverter {
                 program.uniformStaging = MemoryUtil.memCalloc(iface.uniformBlockSize());
                 applyDefaults(program, iface);
             }
-            createLayouts(backend.device(), program, iface);
-
-            program.linked = true;
-            program.infoLog = "";
-            ActiniumTranslator.get().invalidateProgram(program.name);
-
-            LOGGER.info("Converted program {} to SPIR-V: {} uniform(s) in {} bytes, {} sampler(s), {} attribute(s)",
-                    program.name, iface.uniformBlock().size(), iface.uniformBlockSize(),
-                    iface.samplers().size(), iface.attributes().size());
-            return true;
+            resetResources(program);
+            createLayouts(backend.device(), program, iface, SHADER_STAGES);
+            finishLink(program, iface.uniformBlock().size(), iface.uniformBlockSize(), iface.samplers().size(),
+                    iface.attributes().size());
         } catch (RuntimeException e) {
             if (vertexModule != VK_NULL_HANDLE) {
                 vkDestroyShaderModule(backend.device(), vertexModule, null);
@@ -155,8 +186,211 @@ public final class ShaderConverter {
             if (fragmentModule != VK_NULL_HANDLE) {
                 vkDestroyShaderModule(backend.device(), fragmentModule, null);
             }
-            return fail(program, e.getMessage());
+            throw e;
         }
+    }
+
+    private static final Map<String, Integer> RENDERER_LEGACY_LOCATIONS = Map.ofEntries(
+            Map.entry("vk_Vertex", 0), Map.entry("vk_Color", 1), Map.entry("vk_Normal", 2),
+            Map.entry("vk_MultiTexCoord0", 3), Map.entry("vk_MultiTexCoord1", 4), Map.entry("vk_MultiTexCoord2", 5),
+            Map.entry("vk_MultiTexCoord3", 6), Map.entry("vk_MultiTexCoord4", 7), Map.entry("vk_MultiTexCoord5", 8),
+            Map.entry("vk_MultiTexCoord6", 9), Map.entry("vk_MultiTexCoord7", 10), Map.entry("vk_SecondaryColor", 11),
+            Map.entry("vk_FogCoord", 12));
+
+    private static void linkTranslated(ActiniumGLState.GLProgram program, Map<ShaderCompiler.Stage, String> sources,
+                                       VulkanBackend backend) {
+        GlslTranslator translation = GlslTranslator.translate(sources.get(ShaderCompiler.Stage.VERTEX),
+                sources.get(ShaderCompiler.Stage.GEOMETRY), sources.get(ShaderCompiler.Stage.FRAGMENT),
+                program.boundAttributes, new GlslTranslator.Options(true, RENDERER_LEGACY_LOCATIONS));
+        ShaderCompiler shaderc = compiler();
+        String label = "program" + program.name;
+        long vertexModule = VK_NULL_HANDLE;
+        long fragmentModule = VK_NULL_HANDLE;
+        long geometryModule = VK_NULL_HANDLE;
+        try {
+            String vertexSource = translation.vertexSource((InputLayout) null);
+            vertexModule = shaderc.createModule(backend.device(),
+                    shaderc.compile(label + ".vertex", vertexSource, ShaderCompiler.Stage.VERTEX));
+            recordInputs(program, vertexSource);
+            recordTranslatedSemantics(program, translation);
+            fragmentModule = shaderc.createModule(backend.device(),
+                    shaderc.compile(label + ".fragment", translation.fragmentSource(), ShaderCompiler.Stage.FRAGMENT));
+            if (translation.hasGeometry()) {
+                geometryModule = shaderc.createModule(backend.device(),
+                        shaderc.compile(label + ".geometry", translation.geometrySource(), ShaderCompiler.Stage.GEOMETRY));
+            }
+
+            List<GlslPatcher.UniformMember> members = new ArrayList<>();
+            Map<String, Double> defaults = new LinkedHashMap<>();
+            for (GlslTranslator.UniformInfo uniform : translation.uniforms()) {
+                members.add(new GlslPatcher.UniformMember(uniform.type, uniform.name, Math.max(1, uniform.arraySize),
+                        uniform.offset, uniform.layout.size()));
+                if (uniform.defaults != null && uniform.defaults.length == 1) {
+                    defaults.put(uniform.name, uniform.defaults[0]);
+                }
+            }
+
+            for (LegacyUniform legacy : translation.legacyUniforms()) {
+                members.add(new GlslPatcher.UniformMember(legacy.type, legacy.glslName, Math.max(1, legacy.arraySize),
+                        translation.legacyOffset(legacy), legacy.layout().size()));
+            }
+
+            List<GlslPatcher.Sampler> samplers = new ArrayList<>();
+            for (GlslTranslator.SamplerInfo sampler : translation.samplers()) {
+                for (int i = 0; i < Math.max(1, sampler.arraySize); i++) {
+                    samplers.add(new GlslPatcher.Sampler(sampler.type, sampler.arraySize > 0 ? sampler.name + "[" + i + "]" : sampler.name,
+                            sampler.binding + i, 1, false));
+                }
+            }
+
+            Map<String, Integer> attributes = new LinkedHashMap<>();
+            for (String name : translation.attributeNames()) {
+                attributes.put(name, translation.attributeLocation(name));
+            }
+
+            GlslPatcher.ProgramInterface iface = new GlslPatcher.ProgramInterface(List.copyOf(members),
+                    Math.max(translation.uniformBlockSize(), members.isEmpty() ? 0 : 16), List.copyOf(samplers),
+                    attributes, Map.of(), Map.of(), defaults);
+
+            release(backend.device(), program);
+            program.vertexModule = vertexModule;
+            program.fragmentModule = fragmentModule;
+            program.geometryModule = geometryModule;
+            program.attributeLocations.clear();
+            program.attributeLocations.putAll(attributes);
+            program.uniformOffsets.clear();
+            program.builtinUniforms.clear();
+            recordLayout(program, members);
+            for (GlslTranslator.UniformInfo uniform : translation.uniforms()) {
+                program.uniformOffsets.put(uniform.name, uniform.offset);
+            }
+            for (LegacyUniform legacy : translation.legacyUniforms()) {
+                String builtin = rendererBuiltin(legacy);
+                if (builtin != null) {
+                    program.builtinUniforms.put(builtin, translation.legacyOffset(legacy));
+                }
+            }
+            program.samplerBindings.clear();
+            program.samplerTypes.clear();
+            for (GlslTranslator.SamplerInfo sampler : translation.samplers()) {
+                for (int i = 0; i < Math.max(1, sampler.arraySize); i++) {
+                    program.samplerTypes.put(sampler.binding + i, sampler.type);
+                }
+                program.samplerBindings.put(sampler.name, sampler.binding);
+                for (int i = 0; i < sampler.arraySize; i++) {
+                    program.samplerBindings.put(sampler.name + "[" + i + "]", sampler.binding + i);
+                }
+            }
+            program.samplerUnits = new int[translation.firstSamplerBinding() + translation.samplerBindingCount()];
+            if (!members.isEmpty()) {
+                program.uniformStaging = MemoryUtil.memCalloc(iface.uniformBlockSize());
+                applyDefaults(program, iface);
+            }
+
+            int stages = SHADER_STAGES | (geometryModule != VK_NULL_HANDLE ? VK_SHADER_STAGE_GEOMETRY_BIT : 0);
+            resetResources(program);
+            recordResources(program, translation);
+            createLayouts(backend.device(), program, iface, stages);
+            for (String warning : translation.warnings()) {
+                report(program, warning);
+            }
+            finishLink(program, members.size(), iface.uniformBlockSize(), samplers.size(), attributes.size());
+        } catch (RuntimeException e) {
+            for (long module : new long[]{vertexModule, fragmentModule, geometryModule}) {
+                if (module != VK_NULL_HANDLE && module != program.vertexModule && module != program.fragmentModule
+                        && module != program.geometryModule) {
+                    vkDestroyShaderModule(backend.device(), module, null);
+                }
+            }
+            throw e;
+        }
+    }
+
+    private static final java.util.regex.Pattern VERTEX_INPUT = java.util.regex.Pattern.compile(
+            "layout\\s*\\([^)]*\\blocation\\s*=\\s*(\\d+)[^)]*\\)\\s*(?:flat\\s+|smooth\\s+|noperspective\\s+)*in\\s+(\\w+)");
+
+    private static void recordInputs(ActiniumGLState.GLProgram program, String vertexSource) {
+        program.vertexInputKinds.clear();
+        java.util.regex.Matcher matcher = VERTEX_INPUT.matcher(vertexSource);
+        while (matcher.find()) {
+            String type = matcher.group(2);
+            String kind = type.startsWith("i") ? "i" : type.startsWith("u") ? "u" : "f";
+            int slots = type.startsWith("mat") ? Character.getNumericValue(type.charAt(3)) : 1;
+            for (int i = 0; i < Math.max(1, slots); i++) {
+                program.vertexInputKinds.put(Integer.parseInt(matcher.group(1)) + i, kind);
+            }
+        }
+    }
+
+    private static final java.util.Set<String> ELEMENT_NAMES = java.util.Set.of("Position", "Color", "UV0", "UV1", "UV2", "Normal");
+    private static final Map<String, String> LEGACY_SEMANTICS = Map.of(
+            "vk_Vertex", "Position", "vk_Color", "Color", "vk_Normal", "Normal",
+            "vk_MultiTexCoord0", "UV0", "vk_MultiTexCoord1", "UV1", "vk_MultiTexCoord2", "UV2");
+
+    private static void recordPatchedSemantics(ActiniumGLState.GLProgram program, String source, Map<String, Integer> attributes) {
+        program.vertexInputSemantics.clear();
+        for (Map.Entry<String, Integer> attribute : attributes.entrySet()) {
+            if (ELEMENT_NAMES.contains(attribute.getKey())) {
+                program.vertexInputSemantics.put(attribute.getValue(), attribute.getKey());
+            }
+        }
+        String[][] legacy = {{"gl_Vertex", "0", "Position"}, {"gl_Color", "1", "Color"}, {"gl_Normal", "2", "Normal"},
+                {"gl_MultiTexCoord0", "3", "UV0"}, {"gl_MultiTexCoord1", "4", "UV1"}, {"gl_MultiTexCoord2", "5", "UV2"}};
+        for (String[] entry : legacy) {
+            if (java.util.regex.Pattern.compile("\\b" + entry[0] + "\\b").matcher(source).find()
+                    || entry[0].equals("gl_Vertex") && source.contains("ftransform")) {
+                program.vertexInputSemantics.putIfAbsent(Integer.parseInt(entry[1]), entry[2]);
+            }
+        }
+    }
+
+    private static void recordTranslatedSemantics(ActiniumGLState.GLProgram program, GlslTranslator translation) {
+        program.vertexInputSemantics.clear();
+        for (String name : translation.attributeNames()) {
+            if (ELEMENT_NAMES.contains(name)) {
+                program.vertexInputSemantics.put(translation.attributeLocation(name), name);
+            }
+        }
+        for (Map.Entry<String, String> legacy : LEGACY_SEMANTICS.entrySet()) {
+            Integer location = RENDERER_LEGACY_LOCATIONS.get(legacy.getKey());
+            if (location != null && program.vertexInputKinds.containsKey(location)) {
+                program.vertexInputSemantics.putIfAbsent(location, legacy.getValue());
+            }
+        }
+    }
+
+    private static String rendererBuiltin(LegacyUniform legacy) {
+        return switch (legacy) {
+            case MODEL_VIEW -> "ModelViewMatrix";
+            case PROJECTION -> "ProjectionMatrix";
+            case MVP -> "ModelViewProjectionMatrix";
+            case NORMAL -> "NormalMatrix";
+            case MODEL_VIEW_INVERSE -> "ModelViewMatrixInverse";
+            case PROJECTION_INVERSE -> "ProjectionMatrixInverse";
+            case MVP_INVERSE -> "ModelViewProjectionMatrixInverse";
+            case MODEL_VIEW_TRANSPOSE -> "ModelViewMatrixTranspose";
+            case PROJECTION_TRANSPOSE -> "ProjectionMatrixTranspose";
+            case MVP_TRANSPOSE -> "ModelViewProjectionMatrixTranspose";
+            case MODEL_VIEW_INVERSE_TRANSPOSE -> "ModelViewMatrixInverseTranspose";
+            case PROJECTION_INVERSE_TRANSPOSE -> "ProjectionMatrixInverseTranspose";
+            case MVP_INVERSE_TRANSPOSE -> "ModelViewProjectionMatrixInverseTranspose";
+            case TEXTURE -> "TextureMatrix";
+            case FOG_COLOR -> "FogColor";
+            case FOG_START -> "FogStart";
+            case FOG_END -> "FogEnd";
+            case FOG_DENSITY -> "FogDensity";
+            case FOG_SCALE -> "FogScale";
+            case LIGHT0_DIRECTION -> "Light0Direction";
+            case LIGHT1_DIRECTION -> "Light1Direction";
+        };
+    }
+
+    private static void finishLink(ActiniumGLState.GLProgram program, int uniforms, int bytes, int samplers, int attributes) {
+        program.linked = true;
+        program.infoLog = "";
+        ActiniumTranslator.get().invalidateProgram(program.name);
+        LOGGER.info("Converted program {} to SPIR-V: {} uniform(s) in {} bytes, {} sampler(s), {} attribute(s)",
+                program.name, uniforms, bytes, samplers, attributes);
     }
 
     static void destroy(ActiniumGLState.GLProgram program) {
@@ -173,8 +407,10 @@ public final class ShaderConverter {
             return;
         }
         ActiniumGLState state = ActiniumGLState.get();
-        float[] modelView = state.modelViewMatrix().current();
-        float[] projection = state.projectionMatrix().current();
+        float[] modelView = ActiniumGLState.MatrixStack.multiply(minecraftMatrix(true), state.modelViewMatrix().current());
+        float[] stackProjection = state.projectionMatrix().current();
+        float[] projection = java.util.Arrays.equals(stackProjection, ActiniumGLState.MatrixStack.identity())
+                ? minecraftMatrix(false) : stackProjection;
 
         writeMatrix4(program, "ModelViewMatrix", modelView);
         writeMatrix4(program, "ProjectionMatrix", projection);
@@ -196,6 +432,20 @@ public final class ShaderConverter {
         }
         writeMatrix4(program, "ModelViewMatrixTranspose", transpose(modelView));
         writeMatrix4(program, "ProjectionMatrixTranspose", transpose(projection));
+        if (program.builtinUniforms.containsKey("ModelViewProjectionMatrixTranspose")
+                || program.builtinUniforms.containsKey("ModelViewProjectionMatrixInverseTranspose")) {
+            float[] mvp = ActiniumGLState.MatrixStack.multiply(projection, modelView);
+            writeMatrix4(program, "ModelViewProjectionMatrixTranspose", transpose(mvp));
+            writeMatrix4(program, "ModelViewProjectionMatrixInverseTranspose", transpose(invert(mvp)));
+        }
+        if (program.builtinUniforms.containsKey("ModelViewMatrixInverseTranspose")) {
+            writeMatrix4(program, "ModelViewMatrixInverseTranspose", transpose(invert(modelView)));
+        }
+        if (program.builtinUniforms.containsKey("ProjectionMatrixInverseTranspose")) {
+            writeMatrix4(program, "ProjectionMatrixInverseTranspose", transpose(invert(projection)));
+        }
+        writeVector3(program, "Light0Direction", LIGHT0_DIRECTION);
+        writeVector3(program, "Light1Direction", LIGHT1_DIRECTION);
 
         Integer textureMatrix = program.builtinUniforms.get("TextureMatrix");
         if (textureMatrix != null) {
@@ -220,6 +470,17 @@ public final class ShaderConverter {
         program.uniformsDirty = true;
     }
 
+    private static float[] minecraftMatrix(boolean modelView) {
+        float[] out = new float[16];
+        try {
+            (modelView ? com.mojang.blaze3d.systems.RenderSystem.getModelViewMatrix()
+                    : com.mojang.blaze3d.systems.RenderSystem.getProjectionMatrix()).get(out);
+        } catch (RuntimeException | LinkageError e) {
+            return ActiniumGLState.MatrixStack.identity();
+        }
+        return out;
+    }
+
     private static void writeMatrix4(ActiniumGLState.GLProgram program, String name, float[] matrix) {
         Integer offset = program.builtinUniforms.get(name);
         if (offset != null) {
@@ -236,6 +497,23 @@ public final class ShaderConverter {
             for (int row = 0; row < 3; row++) {
                 program.uniformStaging.putFloat(offset + column * 16 + row * Float.BYTES,
                         matrix[column * 3 + row]);
+            }
+        }
+    }
+
+    private static final float[] LIGHT0_DIRECTION = normalize(0.2F, 1.0F, -0.7F);
+    private static final float[] LIGHT1_DIRECTION = normalize(-0.2F, 1.0F, 0.7F);
+
+    private static float[] normalize(float x, float y, float z) {
+        float length = (float) Math.sqrt(x * x + y * y + z * z);
+        return new float[]{x / length, y / length, z / length};
+    }
+
+    private static void writeVector3(ActiniumGLState.GLProgram program, String name, float[] value) {
+        Integer offset = program.builtinUniforms.get(name);
+        if (offset != null) {
+            for (int i = 0; i < 3; i++) {
+                program.uniformStaging.putFloat(offset + i * Float.BYTES, value[i]);
             }
         }
     }
@@ -320,12 +598,90 @@ public final class ShaderConverter {
     }
 
     static int uniformLocation(ActiniumGLState.GLProgram program, String name) {
+        Integer image = program.imageLocations.get(name);
+        if (image != null) {
+            return image;
+        }
         Integer binding = program.samplerBindings.get(name);
         if (binding != null) {
             return SAMPLER_LOCATION_BASE + binding;
         }
         Integer offset = program.uniformOffsets.get(name);
-        return offset == null ? -1 : offset;
+        if (offset != null) {
+            return offset;
+        }
+        if (name.endsWith("]") && name.indexOf('[') > 0) {
+            String base = name.substring(0, name.indexOf('['));
+            int[] array = program.uniformArrays.get(base);
+            try {
+                int element = Integer.parseInt(name.substring(name.indexOf('[') + 1, name.length() - 1).trim());
+                if (array != null && element >= 0 && element < array[1]) {
+                    return array[0] + element * array[2];
+                }
+                if (element == 0 && program.uniformOffsets.containsKey(base)) {
+                    return program.uniformOffsets.get(base);
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return -1;
+    }
+
+    private static void recordLayout(ActiniumGLState.GLProgram program, List<GlslPatcher.UniformMember> members) {
+        program.uniformLayout.clear();
+        program.uniformArrays.clear();
+        for (GlslPatcher.UniformMember member : members) {
+            int rows = rows(member.type());
+            int columns = columns(member.type());
+            int count = Math.max(1, member.arraySize());
+            program.uniformLayout.add(new int[]{member.offsetBytes(), rows, columns * count, member.sizeBytes()});
+            if (member.arraySize() > 1) {
+                program.uniformArrays.put(member.name(), new int[]{member.offsetBytes(), member.arraySize(), columns * 16});
+            }
+        }
+    }
+
+    private static int rows(String type) {
+        if (type.startsWith("mat") || type.startsWith("dmat")) {
+            String dims = type.substring(type.indexOf("mat") + 3);
+            return Character.getNumericValue(dims.charAt(dims.length() - 1));
+        }
+        if (type.contains("vec")) {
+            return Character.getNumericValue(type.charAt(type.length() - 1));
+        }
+        return 1;
+    }
+
+    private static int columns(String type) {
+        if (type.startsWith("mat") || type.startsWith("dmat")) {
+            return Character.getNumericValue(type.substring(type.indexOf("mat") + 3).charAt(0));
+        }
+        return 1;
+    }
+
+    private static int[] memberAt(ActiniumGLState.GLProgram program, int location) {
+        for (int[] member : program.uniformLayout) {
+            if (location >= member[0] && location < member[0] + member[3]) {
+                return member;
+            }
+        }
+        return null;
+    }
+
+    private static int address(int[] member, int location, int index) {
+        if (member == null) {
+            return location + index * 4;
+        }
+        int rows = member[1];
+        if (member[2] == 1) {
+            return index < rows ? location + index * 4 : -1;
+        }
+        int startSlot = (location - member[0]) / 16;
+        int slot = startSlot + index / rows;
+        if (slot >= member[2]) {
+            return -1;
+        }
+        return member[0] + slot * 16 + (index % rows) * 4;
     }
 
     static int attributeLocation(ActiniumGLState.GLProgram program, String name) {
@@ -350,47 +706,41 @@ public final class ShaderConverter {
     }
 
     static void writeInts(ActiniumGLState.GLProgram program, int location, int... values) {
-        ByteBuffer staging = staging(program, location, values.length * Integer.BYTES);
-        if (staging == null) {
-            return;
-        }
-        for (int i = 0; i < values.length; i++) {
-            staging.putInt(location + i * Integer.BYTES, values[i]);
-        }
-        program.uniformsDirty = true;
+        writeInts(program, location, IntBuffer.wrap(values));
     }
 
     static void writeFloats(ActiniumGLState.GLProgram program, int location, float... values) {
-        ByteBuffer staging = staging(program, location, values.length * Float.BYTES);
-        if (staging == null) {
-            return;
-        }
-        for (int i = 0; i < values.length; i++) {
-            staging.putFloat(location + i * Float.BYTES, values[i]);
-        }
-        program.uniformsDirty = true;
+        writeFloats(program, location, FloatBuffer.wrap(values));
     }
 
     static void writeFloats(ActiniumGLState.GLProgram program, int location, FloatBuffer values) {
-        int count = values.remaining();
-        ByteBuffer staging = staging(program, location, count * Float.BYTES);
+        ByteBuffer staging = staging(program, location, Float.BYTES);
         if (staging == null) {
             return;
         }
-        for (int i = 0; i < count; i++) {
-            staging.putFloat(location + i * Float.BYTES, values.get(values.position() + i));
+        int[] member = memberAt(program, location);
+        for (int i = 0; i < values.remaining(); i++) {
+            int address = address(member, location, i);
+            if (address < 0 || address + Float.BYTES > staging.capacity()) {
+                break;
+            }
+            staging.putFloat(address, values.get(values.position() + i));
         }
         program.uniformsDirty = true;
     }
 
     static void writeInts(ActiniumGLState.GLProgram program, int location, IntBuffer values) {
-        int count = values.remaining();
-        ByteBuffer staging = staging(program, location, count * Integer.BYTES);
+        ByteBuffer staging = staging(program, location, Integer.BYTES);
         if (staging == null) {
             return;
         }
-        for (int i = 0; i < count; i++) {
-            staging.putInt(location + i * Integer.BYTES, values.get(values.position() + i));
+        int[] member = memberAt(program, location);
+        for (int i = 0; i < values.remaining(); i++) {
+            int address = address(member, location, i);
+            if (address < 0 || address + Integer.BYTES > staging.capacity()) {
+                break;
+            }
+            staging.putInt(address, values.get(values.position() + i));
         }
         program.uniformsDirty = true;
     }
@@ -427,29 +777,107 @@ public final class ShaderConverter {
         }
     }
 
+    private static final int IMAGE_LOCATION_BASE = 1 << 23;
+
+    private static void resetResources(ActiniumGLState.GLProgram program) {
+        program.bufferDescriptors.clear();
+        program.imageDescriptors.clear();
+        program.imageLocations.clear();
+        program.uniformBlockNames.clear();
+        program.storageBlockNames.clear();
+        program.uniformBlockSizes.clear();
+        program.uniformBlockPoints = new int[0];
+        program.storageBlockPoints = new int[0];
+        program.imageUnits = new int[0];
+    }
+
+    private static void recordResources(ActiniumGLState.GLProgram program, GlslTranslator translation) {
+        List<GlslTranslator.BufferBlock> uniformBlocks = new ArrayList<>();
+        List<GlslTranslator.BufferBlock> storageBlocks = new ArrayList<>();
+        for (GlslTranslator.BufferBlock block : translation.blocks()) {
+            (block.storage ? storageBlocks : uniformBlocks).add(block);
+        }
+        program.uniformBlockPoints = new int[uniformBlocks.size()];
+        for (int i = 0; i < uniformBlocks.size(); i++) {
+            GlslTranslator.BufferBlock block = uniformBlocks.get(i);
+            program.uniformBlockNames.add(block.name);
+            program.uniformBlockSizes.add(block.dataSize);
+            program.uniformBlockPoints[i] = Math.max(0, block.explicitBinding);
+            program.bufferDescriptors.add(new int[]{block.binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, GLConstants.GL_UNIFORM_BUFFER, i, 0});
+        }
+        program.storageBlockPoints = new int[storageBlocks.size()];
+        for (int i = 0; i < storageBlocks.size(); i++) {
+            GlslTranslator.BufferBlock block = storageBlocks.get(i);
+            program.storageBlockNames.add(block.name);
+            program.storageBlockPoints[i] = Math.max(0, block.explicitBinding);
+            program.bufferDescriptors.add(new int[]{block.binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0x90D2, i, 0});
+        }
+        for (GlslTranslator.BufferBlock block : translation.atomicBlocks()) {
+            program.bufferDescriptors.add(new int[]{block.binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0x92C0, block.explicitBinding, 1});
+        }
+        int elements = 0;
+        for (GlslTranslator.ImageInfo image : translation.images()) {
+            elements += Math.max(1, image.arraySize);
+        }
+        program.imageUnits = new int[elements];
+        int element = 0;
+        for (GlslTranslator.ImageInfo image : translation.images()) {
+            for (int e = 0; e < Math.max(1, image.arraySize); e++) {
+                program.imageUnits[element] = image.explicitUnit >= 0 ? image.explicitUnit + e : 0;
+                program.imageDescriptors.add(new int[]{image.binding + e, element, net.vulkanmod.gl.TypedImage.targetOf(image.type),
+                        net.vulkanmod.gl.TypedImage.componentOf(image.type)});
+                program.imageLocations.put(image.arraySize > 0 ? image.name + "[" + e + "]" : image.name, IMAGE_LOCATION_BASE + element);
+                if (e == 0) {
+                    program.imageLocations.putIfAbsent(image.name, IMAGE_LOCATION_BASE + element);
+                }
+                element++;
+            }
+        }
+    }
+
+    static boolean isImageLocation(int location) {
+        return location >= IMAGE_LOCATION_BASE && location < SAMPLER_LOCATION_BASE;
+    }
+
+    static void setImageUnit(ActiniumGLState.GLProgram program, int location, int unit) {
+        int element = location - IMAGE_LOCATION_BASE;
+        if (element >= 0 && element < program.imageUnits.length && unit >= 0 && unit < 16) {
+            program.imageUnits[element] = unit;
+        }
+    }
+
     private static void createLayouts(VkDevice device, ActiniumGLState.GLProgram program,
-                                      GlslPatcher.ProgramInterface iface) {
+                                      GlslPatcher.ProgramInterface iface, int shaderStages) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             boolean hasUniforms = !iface.uniformBlock().isEmpty();
-            int count = (hasUniforms ? 1 : 0) + iface.samplers().size();
+            int count = (hasUniforms ? 1 : 0) + iface.samplers().size() + program.bufferDescriptors.size() + program.imageDescriptors.size();
 
             VkDescriptorSetLayoutBinding.Buffer bindings = VkDescriptorSetLayoutBinding.calloc(count, stack);
             int index = 0;
             if (hasUniforms) {
                 bindings.get(index++)
                         .binding(GlslPatcher.UNIFORM_BINDING)
-                        .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+                        .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
                         .descriptorCount(1)
-                        .stageFlags(SHADER_STAGES);
+                        .stageFlags(shaderStages);
             }
             for (GlslPatcher.Sampler sampler : iface.samplers()) {
                 bindings.get(index++)
                         .binding(sampler.binding())
                         .descriptorType(sampler.storage()
                                 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                                : net.vulkanmod.gl.TypedImage.targetOf(sampler.type()) == net.vulkanmod.gl.TypedImage.GL_TEXTURE_BUFFER
+                                ? VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER
                                 : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                         .descriptorCount(sampler.count())
-                        .stageFlags(SHADER_STAGES);
+                        .stageFlags(shaderStages);
+            }
+            for (int[] buffer : program.bufferDescriptors) {
+                bindings.get(index++).binding(buffer[0]).descriptorType(buffer[1]).descriptorCount(1).stageFlags(shaderStages);
+            }
+            for (int[] image : program.imageDescriptors) {
+                bindings.get(index++).binding(image[0]).descriptorType(image[2] == net.vulkanmod.gl.TypedImage.GL_TEXTURE_BUFFER
+                        ? VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1).stageFlags(shaderStages);
             }
 
             VkDescriptorSetLayoutCreateInfo setInfo = VkDescriptorSetLayoutCreateInfo.calloc(stack)
@@ -479,6 +907,11 @@ public final class ShaderConverter {
     }
 
     private static void release(VkDevice device, ActiniumGLState.GLProgram program) {
+        if (program.geometryModule != VK_NULL_HANDLE) {
+            vkDeviceWaitIdle(device);
+            vkDestroyShaderModule(device, program.geometryModule, null);
+            program.geometryModule = VK_NULL_HANDLE;
+        }
         if (program.vertexModule == VK_NULL_HANDLE && program.fragmentModule == VK_NULL_HANDLE
                 && program.pipelineLayout == VK_NULL_HANDLE && program.uniformStaging == null) {
             return;
@@ -533,6 +966,7 @@ public final class ShaderConverter {
             case GLConstants.GL_VERTEX_SHADER -> ShaderCompiler.Stage.VERTEX;
             case GLConstants.GL_FRAGMENT_SHADER -> ShaderCompiler.Stage.FRAGMENT;
             case GLConstants.GL_COMPUTE_SHADER -> ShaderCompiler.Stage.COMPUTE;
+            case GLConstants.GL_GEOMETRY_SHADER -> ShaderCompiler.Stage.GEOMETRY;
             default -> null;
         };
     }

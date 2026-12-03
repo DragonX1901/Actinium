@@ -25,7 +25,7 @@ public class ImageDescriptor implements Descriptor {
 
       this.descriptorType = descriptorType;
       boolean isStorageImage = this.isStorageImage();
-      this.useSampler = !isStorageImage;
+      this.useSampler = !isStorageImage && descriptorType != 4 && descriptorType != 5;
       this.setLayout(isStorageImage ? 1 : 5);
    }
 
@@ -76,12 +76,16 @@ public class ImageDescriptor implements Descriptor {
    public long getImageView(VulkanImage image) {
       long view;
       if (this.mipLevel == -1) {
-         view = image.getImageView();
+         view = this.useSampler ? image.getSampledImageView() : image.getImageView();
       } else {
          view = image.getLevelImageView(this.mipLevel);
       }
 
       return view;
+   }
+
+   public boolean isTexelBuffer() {
+      return false;
    }
 
    public boolean isStorageImage() {

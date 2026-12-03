@@ -29,6 +29,9 @@ public class Framebuffer {
    boolean hasColorAttachment;
    boolean hasDepthAttachment;
    private VulkanImage colorAttachment;
+   protected VulkanImage[] colorSlots;
+   protected int layers = 1;
+   protected int samples = 1;
    protected VulkanImage depthAttachment;
    private int level;
    private final Reference2LongArrayMap<RenderPass> renderpassToFramebufferMap = new Reference2LongArrayMap();
@@ -55,6 +58,40 @@ public class Framebuffer {
       }
 
       this.level = builder.level;
+      this.colorSlots = builder.colorSlots;
+      if (!builder.createImages) {
+         VulkanImage reference = builder.colorAttachment != null ? builder.colorAttachment : builder.depthAttachment;
+         this.samples = reference.samples;
+         int viewLayers = reference.viewLayers;
+         for (VulkanImage slot : this.getColorSlots()) {
+            if (slot != null) {
+               viewLayers = Math.min(viewLayers, slot.viewLayers);
+            }
+         }
+
+         if (builder.depthAttachment != null) {
+            viewLayers = Math.min(viewLayers, builder.depthAttachment.viewLayers);
+         }
+
+         this.layers = Math.max(1, viewLayers);
+      }
+   }
+
+   public VulkanImage[] getColorSlots() {
+      if (this.colorSlots != null) {
+         return this.colorSlots;
+      }
+
+      VulkanImage color = this.getColorAttachment();
+      return color != null ? new VulkanImage[]{color} : new VulkanImage[0];
+   }
+
+   public int getSamples() {
+      return this.samples;
+   }
+
+   public int getLayers() {
+      return this.layers;
    }
 
    public void createImages() {
@@ -92,16 +129,30 @@ public class Framebuffer {
 
       long var6;
       try {
-         LongBuffer attachments;
-         if (this.colorAttachment != null && this.depthAttachment != null) {
-            attachments = stack.longs(this.colorAttachment.getImageView(), this.depthAttachment.getImageView());
-         } else {
-            if (this.colorAttachment == null) {
-               throw new IllegalStateException();
+         VulkanImage[] slots = this.getColorSlots();
+         int count = this.depthAttachment != null ? 1 : 0;
+         for (VulkanImage slot : slots) {
+            if (slot != null) {
+               count++;
             }
-
-            attachments = stack.longs(this.colorAttachment.getImageView());
          }
+
+         if (count == 0) {
+            throw new IllegalStateException();
+         }
+
+         LongBuffer attachments = stack.mallocLong(count);
+         for (VulkanImage slot : slots) {
+            if (slot != null) {
+               attachments.put(slot.getImageView());
+            }
+         }
+
+         if (this.depthAttachment != null) {
+            attachments.put(this.depthAttachment.getImageView());
+         }
+
+         attachments.flip();
 
          LongBuffer pFramebuffer = stack.mallocLong(1);
          VkFramebufferCreateInfo framebufferInfo = VkFramebufferCreateInfo.calloc(stack);
@@ -109,7 +160,7 @@ public class Framebuffer {
          framebufferInfo.renderPass(renderPass.getId());
          framebufferInfo.width(this.width);
          framebufferInfo.height(this.height);
-         framebufferInfo.layers(1);
+         framebufferInfo.layers(this.layers);
          framebufferInfo.pAttachments(attachments);
          if (VK10.vkCreateFramebuffer(Vulkan.getVkDevice(), framebufferInfo, null, pFramebuffer) != 0) {
             throw new RuntimeException("Failed to create framebuffer");
@@ -246,6 +297,7 @@ public class Framebuffer {
       boolean hasDepthAttachment;
       boolean linearFiltering;
       boolean depthLinearFiltering;
+      VulkanImage[] colorSlots;
       int level = 0;
 
       public Builder(int width, int height, int colorAttachments, boolean hasDepthAttachment) {
@@ -272,10 +324,11 @@ public class Framebuffer {
          this.createImages = false;
          this.colorAttachment = colorAttachment;
          this.depthAttachment = depthAttachment;
-         this.format = colorAttachment.format;
-         this.width = colorAttachment.width;
-         this.height = colorAttachment.height;
-         this.hasColorAttachment = true;
+         VulkanImage reference = colorAttachment != null ? colorAttachment : depthAttachment;
+         this.format = colorAttachment != null ? colorAttachment.format : 0;
+         this.width = reference.width;
+         this.height = reference.height;
+         this.hasColorAttachment = colorAttachment != null;
          this.hasDepthAttachment = depthAttachment != null;
          this.depthFormat = this.hasDepthAttachment ? depthAttachment.format : 0;
          this.linearFiltering = true;
@@ -284,6 +337,11 @@ public class Framebuffer {
 
       public Framebuffer build() {
          return new Framebuffer(this);
+      }
+
+      public Framebuffer.Builder setColorSlots(VulkanImage[] colorSlots) {
+         this.colorSlots = colorSlots;
+         return this;
       }
 
       public Framebuffer.Builder setLevel(int level) {

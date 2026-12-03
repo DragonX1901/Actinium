@@ -48,6 +48,7 @@ public class VkGlTexture {
    }
 
    public static void bindTexture(int id) {
+      GlTypedTexture.bind(GlTypedTexture.GL_TEXTURE_2D, id);
       boundTextureId = id;
       boundTexture = (VkGlTexture)map.get(id);
       if (id > 0) {
@@ -69,6 +70,7 @@ public class VkGlTexture {
    }
 
    public static void glDeleteTextures(int i) {
+      GlTypedTexture.delete(i);
       VkGlTexture glTexture = (VkGlTexture)map.remove(i);
       VulkanImage image = glTexture != null ? glTexture.vulkanImage : null;
       if (image != null) {
@@ -343,7 +345,7 @@ public class VkGlTexture {
             .setName(String.format("GlTexture %d", this.id))
             .setMipLevels(this.maxLevel + 1)
             .setFormat(vkFormat)
-            .addUsage(16)
+            .addUsage(16 | (StorageFormats.supports(vkFormat) ? 8 : 0))
             .createVulkanImage();
       }
    }
@@ -452,6 +454,16 @@ public class VkGlTexture {
             return;
          default:
             throw new IllegalArgumentException("illegal min filter value: " + v);
+      }
+   }
+
+   public boolean isClamp() {
+      return this.clamp;
+   }
+
+   public static void setBoundClamp(VulkanImage image, boolean clamp) {
+      if (boundTexture != null && boundTexture.vulkanImage == image) {
+         boundTexture.clamp = clamp;
       }
    }
 

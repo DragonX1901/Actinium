@@ -172,6 +172,7 @@ public abstract class VRenderSystem {
 
    public static void setPrimitiveTopologyGL(int mode) {
       topology = switch (mode) {
+         case 0 -> 0;
          case 1, 3 -> 1;
          default -> throw new RuntimeException(String.format("Unknown GL primitive topology: %s", mode));
          case 4, 5, 6 -> 3;

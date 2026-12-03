@@ -16,6 +16,7 @@ public class VkGlBuffer {
    int id;
    int target;
    ByteBuffer data;
+   net.vulkanmod.vulkan.memory.buffer.Buffer vulkan;
 
    public static int glGenBuffers() {
       int id = ID_COUNTER;
@@ -92,6 +93,32 @@ public class VkGlBuffer {
       }
    }
 
+   public static java.nio.ByteBuffer boundData(int target) {
+      Object bound = switch (target) {
+         case 35051 -> pixelPackBufferBound;
+         case 35052 -> pixelUnpackBufferBound;
+         default -> net.actinium.gl.VkBuffers.bound(target);
+      };
+      return bound instanceof VkGlBuffer buffer ? buffer.data : null;
+   }
+
+   public static int boundId(int target) {
+      Object bound = switch (target) {
+         case 35051 -> pixelPackBufferBound;
+         case 35052 -> pixelUnpackBufferBound;
+         default -> net.actinium.gl.VkBuffers.bound(target);
+      };
+      return bound instanceof VkGlBuffer buffer ? buffer.id : 0;
+   }
+
+   public static VkGlBuffer getBuffer(int id) {
+      return map.get(id);
+   }
+
+   public static boolean exists(int id) {
+      return map.containsKey(id);
+   }
+
    public static VkGlBuffer getPixelUnpackBufferBound() {
       return pixelUnpackBufferBound;
    }
@@ -111,11 +138,60 @@ public class VkGlBuffer {
    }
 
    private void allocate(int size) {
+      boolean backed = this.vulkan != null;
       if (this.data != null) {
          this.freeData();
       }
 
-      this.data = MemoryUtil.memAlloc(size);
+      if (backed) {
+         this.createVulkanStorage(size, null);
+      } else {
+         this.data = MemoryUtil.memAlloc(size);
+      }
+   }
+
+   public net.vulkanmod.vulkan.memory.buffer.Buffer vulkanStorage() {
+      if (this.data == null) {
+         return null;
+      }
+
+      if (this.vulkan == null) {
+         ByteBuffer previous = this.data;
+         this.createVulkanStorage(previous.capacity(), previous);
+         MemoryUtil.memFree(previous);
+      }
+
+      return this.vulkan;
+   }
+
+   public boolean isVulkanBacked() {
+      return this.vulkan != null;
+   }
+
+   public int getId() {
+      return this.id;
+   }
+
+   public long address() {
+      return this.data == null ? 0L : MemoryUtil.memAddress0(this.data);
+   }
+
+   public int size() {
+      return this.data == null ? 0 : this.data.capacity();
+   }
+
+   private void createVulkanStorage(int size, ByteBuffer contents) {
+      net.vulkanmod.vulkan.memory.buffer.Buffer buffer = new net.vulkanmod.vulkan.memory.buffer.Buffer("GlBuffer " + this.id, 0x4 | 0x8 | 0x10 | 0x20, net.vulkanmod.vulkan.memory.MemoryTypes.HOST_MEM);
+      buffer.createBuffer(Math.max(size, 16));
+      ByteBuffer mapped = MemoryUtil.memByteBuffer(buffer.getDataPtr(), size);
+      if (contents != null) {
+         MemoryUtil.memCopy(MemoryUtil.memAddress0(contents), buffer.getDataPtr(), Math.min(size, contents.capacity()));
+      } else {
+         MemoryUtil.memSet(buffer.getDataPtr(), 0, size);
+      }
+
+      this.vulkan = buffer;
+      this.data = mapped;
    }
 
    private ByteBuffer getData() {
@@ -123,6 +199,13 @@ public class VkGlBuffer {
    }
 
    private void freeData() {
-      MemoryUtil.memFree(this.data);
+      if (this.vulkan != null) {
+         this.vulkan.scheduleFree();
+         this.vulkan = null;
+      } else if (this.data != null) {
+         MemoryUtil.memFree(this.data);
+      }
+
+      this.data = null;
    }
 }

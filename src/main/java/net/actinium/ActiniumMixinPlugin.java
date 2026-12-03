@@ -16,6 +16,14 @@ public class ActiniumMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public void onLoad(String mixinPackage) {
+        if (!shadersMode() && (modLoaded("sodium") || modLoaded("iris"))) {
+            throw new IllegalStateException("Sodium and Iris need the Actinium Shaders add-on to run with Actinium. "
+                    + "Install Actinium Shaders, or remove Sodium and Iris.");
+        }
+        if (rendererMode() && shadersMode()) {
+            LOGGER.info("Actinium Shaders is installed: using Actinium's own renderer so Sodium and Iris "
+                    + "can draw through its OpenGL layer, and leaving terrain, entity and quality patches to them");
+        }
         if (System.getProperty(STACK_SIZE_PROPERTY) == null) {
             System.setProperty(STACK_SIZE_PROPERTY, STACK_SIZE_KB);
         }
@@ -63,19 +71,47 @@ public class ActiniumMixinPlugin implements IMixinConfigPlugin {
             "net.actinium.mixin.renderer.GeometryMixin",
             "net.actinium.mixin.renderer.ShaderMixin",
             "net.actinium.mixin.renderer.FramebufferMixin",
-            "net.actinium.mixin.renderer.BooleanStateRendererMixin");
+            "net.actinium.mixin.renderer.BooleanStateRendererMixin",
+            "net.actinium.mixin.renderer.VertexFormatRendererMixin");
 
     private static final java.util.Set<String> COMPATIBILITY_ONLY = java.util.Set.of(
             "net.actinium.mixin.GlStateManagerSafetyNet",
             "net.actinium.mixin.GlBridgeMixin",
             "net.actinium.mixin.GlBridgeFrameMixin");
 
+    public static final String SHADERS_ADDON = "actinium_shaders";
+
+    private static Boolean shaders;
+
+    public static boolean shadersMode() {
+        if (shaders == null) {
+            shaders = modLoaded(SHADERS_ADDON);
+        }
+        return shaders;
+    }
+
     public static boolean rendererMode() {
+        if (!Boolean.getBoolean("actinium.renderer") && shadersMode()) {
+            System.setProperty("actinium.renderer", "true");
+        }
         return Boolean.getBoolean("actinium.renderer");
     }
 
+    private static final java.util.Set<String> SHADERS_YIELD_PREFIXES = java.util.Set.of(
+            "net.actinium.mixin.perf.",
+            "net.actinium.mixin.quality.",
+            "net.actinium.mixin.compat.ModelBlockRendererProbeMixin",
+            "net.actinium.mixin.compat.LiquidBlockRendererProbeMixin");
+
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (shadersMode()) {
+            for (String prefix : SHADERS_YIELD_PREFIXES) {
+                if (mixinClassName.startsWith(prefix)) {
+                    return false;
+                }
+            }
+        }
         if (mixinClassName.startsWith("net.actinium.mixin.compat.ImmediatelyFast")) {
             return modLoaded("immediatelyfast");
         }

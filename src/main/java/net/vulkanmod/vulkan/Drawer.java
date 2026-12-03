@@ -94,6 +94,14 @@ public class Drawer {
       }
    }
 
+   public void drawRaw(ByteBuffer vertexData, int vertexBytes, ByteBuffer indexData, int indexCount, boolean wideIndices) {
+      VertexBuffer vertexBuffer = this.vertexBuffers[this.currentFrame];
+      vertexBuffer.copyBuffer(vertexData, vertexBytes, (int)((vertexBuffer.getUsedBytes() + 15L) & ~15L));
+      IndexBuffer indexBuffer = this.indexBuffers[this.currentFrame];
+      indexBuffer.copyBuffer(indexData, indexCount * (wideIndices ? 4 : 2), (int)((indexBuffer.getUsedBytes() + 3L) & ~3L));
+      this.drawIndexed(vertexBuffer, indexBuffer, indexCount, wideIndices ? 1 : 0);
+   }
+
    public void drawIndexed(Buffer vertexBuffer, IndexBuffer indexBuffer, int indexCount) {
       this.drawIndexed(vertexBuffer, indexBuffer, indexCount, indexBuffer.indexType.value);
    }

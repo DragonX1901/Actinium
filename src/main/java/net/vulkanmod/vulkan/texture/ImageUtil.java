@@ -13,6 +13,7 @@ import org.lwjgl.vulkan.VkBufferImageCopy;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkExtent3D;
 import org.lwjgl.vulkan.VkImageBlit;
+import org.lwjgl.vulkan.VkImageResolve;
 import org.lwjgl.vulkan.VkImageMemoryBarrier;
 import org.lwjgl.vulkan.VkOffset3D;
 import org.lwjgl.vulkan.VkBufferImageCopy.Buffer;
@@ -186,10 +187,10 @@ public abstract class ImageUtil {
          org.lwjgl.vulkan.VkImageBlit.Buffer blit = VkImageBlit.calloc(1, stack);
          blit.srcOffsets(0, VkOffset3D.calloc(stack).set(0, 0, 0));
          blit.srcOffsets(1, VkOffset3D.calloc(stack).set(srcImage.width, srcImage.height, 1));
-         blit.srcSubresource().aspectMask(srcImage.aspect).mipLevel(0).baseArrayLayer(0).layerCount(1);
+         blit.srcSubresource().aspectMask(srcImage.aspect).mipLevel(srcImage.subresourceLevel()).baseArrayLayer(srcImage.subresourceLayer()).layerCount(1);
          blit.dstOffsets(0, VkOffset3D.calloc(stack).set(0, 0, 0));
          blit.dstOffsets(1, VkOffset3D.calloc(stack).set(dstImage.width, dstImage.height, 1));
-         blit.dstSubresource().aspectMask(dstImage.aspect).mipLevel(0).baseArrayLayer(0).layerCount(1);
+         blit.dstSubresource().aspectMask(dstImage.aspect).mipLevel(dstImage.subresourceLevel()).baseArrayLayer(dstImage.subresourceLayer()).layerCount(1);
          VK10.vkCmdBlitImage(commandBuffer, srcImage.getId(), 6, dstImage.getId(), 7, blit, filtering);
          srcImage.markFrameUse(commandBuffer);
          dstImage.markFrameUse(commandBuffer);
@@ -218,6 +219,32 @@ public abstract class ImageUtil {
          Renderer.getInstance().endRenderPass(commandBuffer);
          srcImage.transitionImageLayout(stack, commandBuffer, 6);
          dstImage.transitionImageLayout(stack, commandBuffer, 7);
+         if (srcImage.samples > 1 || dstImage.samples > 1) {
+            if (srcImage.samples > 1 && dstImage.samples == 1 && srcImage.format == dstImage.format) {
+               int srcX = clamp(Math.min(srcX0, srcX1), srcImage.width);
+               int srcY = clamp(srcImage.height - Math.max(srcY0, srcY1), srcImage.height);
+               int dstX = clamp(Math.min(dstX0, dstX1), dstImage.width);
+               int dstY = clamp(dstImage.height - Math.max(dstY0, dstY1), dstImage.height);
+               int width = Math.min(Math.min(Math.abs(srcX1 - srcX0), srcImage.width - srcX), Math.min(Math.abs(dstX1 - dstX0), dstImage.width - dstX));
+               int height = Math.min(Math.min(Math.abs(srcY1 - srcY0), srcImage.height - srcY), Math.min(Math.abs(dstY1 - dstY0), dstImage.height - dstY));
+               if (width > 0 && height > 0) {
+                  VkImageResolve.Buffer resolve = VkImageResolve.calloc(1, stack);
+                  resolve.srcSubresource().aspectMask(srcImage.aspect).mipLevel(srcImage.subresourceLevel()).baseArrayLayer(srcImage.subresourceLayer()).layerCount(1);
+                  resolve.srcOffset().set(srcX, srcY, 0);
+                  resolve.dstSubresource().aspectMask(dstImage.aspect).mipLevel(dstImage.subresourceLevel()).baseArrayLayer(dstImage.subresourceLayer()).layerCount(1);
+                  resolve.dstOffset().set(dstX, dstY, 0);
+                  resolve.extent().set(width, height, 1);
+                  VK10.vkCmdResolveImage(commandBuffer, srcImage.getId(), 6, dstImage.getId(), 7, resolve);
+               }
+            }
+
+            srcImage.markFrameUse(commandBuffer);
+            dstImage.markFrameUse(commandBuffer);
+            srcImage.transitionImageLayout(stack, commandBuffer, 5);
+            dstImage.transitionImageLayout(stack, commandBuffer, 5);
+            return;
+         }
+
          VkImageBlit.Buffer blit = VkImageBlit.calloc(1, stack);
          blit.srcOffsets(0, VkOffset3D.calloc(stack).set(clamp(srcX0, srcImage.width), clamp(srcImage.height - srcY0, srcImage.height), 0));
          blit.srcOffsets(1, VkOffset3D.calloc(stack).set(clamp(srcX1, srcImage.width), clamp(srcImage.height - srcY1, srcImage.height), 1));

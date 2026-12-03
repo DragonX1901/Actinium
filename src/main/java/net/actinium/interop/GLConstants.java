@@ -102,6 +102,7 @@ public final class GLConstants {
     public static final int GL_FRAGMENT_SHADER = 0x8B30;
     public static final int GL_VERTEX_SHADER = 0x8B31;
     public static final int GL_COMPUTE_SHADER = 0x91B9;
+    public static final int GL_GEOMETRY_SHADER = 0x8DD9;
     public static final int GL_DELETE_STATUS = 0x8B80;
     public static final int GL_COMPILE_STATUS = 0x8B81;
     public static final int GL_LINK_STATUS = 0x8B82;

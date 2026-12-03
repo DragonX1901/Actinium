@@ -228,6 +228,13 @@ public abstract class DeviceManager {
          deviceFeatures.sType$Default();
          deviceFeatures.features().samplerAnisotropy(device.availableFeatures.features().samplerAnisotropy());
          deviceFeatures.features().logicOp(device.availableFeatures.features().logicOp());
+         deviceFeatures.features().geometryShader(device.availableFeatures.features().geometryShader());
+         deviceFeatures.features().fragmentStoresAndAtomics(device.availableFeatures.features().fragmentStoresAndAtomics());
+         deviceFeatures.features().imageCubeArray(device.availableFeatures.features().imageCubeArray());
+         deviceFeatures.features().shaderStorageImageMultisample(device.availableFeatures.features().shaderStorageImageMultisample());
+         deviceFeatures.features().vertexPipelineStoresAndAtomics(device.availableFeatures.features().vertexPipelineStoresAndAtomics());
+         deviceFeatures.features().shaderStorageImageWriteWithoutFormat(device.availableFeatures.features().shaderStorageImageWriteWithoutFormat());
+         deviceFeatures.features().shaderStorageImageReadWithoutFormat(device.availableFeatures.features().shaderStorageImageReadWithoutFormat());
          deviceFeatures.features().multiDrawIndirect(device.isDrawIndirectSupported());
          if (device.availableFeatures.features().wideLines()) {
             deviceFeatures.features().wideLines(true);

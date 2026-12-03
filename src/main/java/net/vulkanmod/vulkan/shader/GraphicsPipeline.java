@@ -38,6 +38,7 @@ public class GraphicsPipeline extends Pipeline {
    private final GraphicsPipeline.VertexInputDescription vertexInputDescription;
    private long vertShaderModule = 0L;
    private long fragShaderModule = 0L;
+   private long geomShaderModule = 0L;
 
    GraphicsPipeline(Pipeline.Builder builder) {
       super(builder.name);
@@ -45,7 +46,9 @@ public class GraphicsPipeline extends Pipeline {
       this.imageDescriptors = builder.imageDescriptors;
       this.pushConstants = builder.pushConstants;
       this.vertexFormat = builder.vertexFormat;
-      this.vertexInputDescription = new GraphicsPipeline.VertexInputDescription(this.vertexFormat);
+      this.vertexInputDescription = builder.rawVertexLocations != null
+         ? new GraphicsPipeline.VertexInputDescription(builder.rawVertexStride, builder.rawVertexLocations, builder.rawVertexFormats, builder.rawVertexOffsets)
+         : new GraphicsPipeline.VertexInputDescription(this.vertexFormat);
       this.createDescriptorSetLayout();
       this.createPipelineLayout();
       this.createShaderModules(builder);
@@ -67,7 +70,7 @@ public class GraphicsPipeline extends Pipeline {
       long var21;
       try {
          ByteBuffer entryPoint = stack.UTF8("main");
-         Buffer shaderStages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
+         Buffer shaderStages = VkPipelineShaderStageCreateInfo.calloc(this.geomShaderModule != 0L ? 3 : 2, stack);
          VkPipelineShaderStageCreateInfo vertShaderStageInfo = (VkPipelineShaderStageCreateInfo)shaderStages.get(0);
          vertShaderStageInfo.sType(18);
          vertShaderStageInfo.stage(1);
@@ -78,6 +81,13 @@ public class GraphicsPipeline extends Pipeline {
          fragShaderStageInfo.stage(16);
          fragShaderStageInfo.module(this.fragShaderModule);
          fragShaderStageInfo.pName(entryPoint);
+         if (this.geomShaderModule != 0L) {
+            VkPipelineShaderStageCreateInfo geomShaderStageInfo = (VkPipelineShaderStageCreateInfo)shaderStages.get(2);
+            geomShaderStageInfo.sType(18);
+            geomShaderStageInfo.stage(8);
+            geomShaderStageInfo.module(this.geomShaderModule);
+            geomShaderStageInfo.pName(entryPoint);
+         }
          VkPipelineVertexInputStateCreateInfo vertexInputInfo = VkPipelineVertexInputStateCreateInfo.calloc(stack);
          vertexInputInfo.sType(19);
          if (this.vertexInputDescription != null) {
@@ -108,7 +118,7 @@ public class GraphicsPipeline extends Pipeline {
          VkPipelineMultisampleStateCreateInfo multisampling = VkPipelineMultisampleStateCreateInfo.calloc(stack);
          multisampling.sType(24);
          multisampling.sampleShadingEnable(false);
-         multisampling.rasterizationSamples(1);
+         multisampling.rasterizationSamples(state.renderPass != null ? Math.max(1, state.renderPass.samples()) : 1);
          VkPipelineDepthStencilStateCreateInfo depthStencil = VkPipelineDepthStencilStateCreateInfo.calloc(stack);
          depthStencil.sType(25);
          depthStencil.depthTestEnable(PipelineState.DepthState.depthTest(state.depthState_i));
@@ -118,18 +128,22 @@ public class GraphicsPipeline extends Pipeline {
          depthStencil.minDepthBounds(0.0F);
          depthStencil.maxDepthBounds(1.0F);
          depthStencil.stencilTestEnable(false);
-         org.lwjgl.vulkan.VkPipelineColorBlendAttachmentState.Buffer colorBlendAttachment = VkPipelineColorBlendAttachmentState.calloc(1, stack);
-         colorBlendAttachment.colorWriteMask(state.colorMask_i);
-         if (PipelineState.BlendState.enable(state.blendState_i)) {
-            colorBlendAttachment.blendEnable(true);
-            colorBlendAttachment.srcColorBlendFactor(PipelineState.BlendState.getSrcRgbFactor(state.blendState_i));
-            colorBlendAttachment.dstColorBlendFactor(PipelineState.BlendState.getDstRgbFactor(state.blendState_i));
-            colorBlendAttachment.colorBlendOp(PipelineState.BlendState.blendOp(state.blendState_i));
-            colorBlendAttachment.srcAlphaBlendFactor(PipelineState.BlendState.getSrcAlphaFactor(state.blendState_i));
-            colorBlendAttachment.dstAlphaBlendFactor(PipelineState.BlendState.getDstAlphaFactor(state.blendState_i));
-            colorBlendAttachment.alphaBlendOp(PipelineState.BlendState.blendOp(state.blendState_i));
-         } else {
-            colorBlendAttachment.blendEnable(false);
+         int colorCount = state.renderPass != null ? state.renderPass.colorAttachmentCount() : 1;
+         org.lwjgl.vulkan.VkPipelineColorBlendAttachmentState.Buffer colorBlendAttachment = VkPipelineColorBlendAttachmentState.calloc(colorCount, stack);
+         for (int attachmentIndex = 0; attachmentIndex < colorCount; attachmentIndex++) {
+            VkPipelineColorBlendAttachmentState attachment = colorBlendAttachment.get(attachmentIndex);
+            attachment.colorWriteMask(state.colorMask_i);
+            if (PipelineState.BlendState.enable(state.blendState_i)) {
+               attachment.blendEnable(true);
+               attachment.srcColorBlendFactor(PipelineState.BlendState.getSrcRgbFactor(state.blendState_i));
+               attachment.dstColorBlendFactor(PipelineState.BlendState.getDstRgbFactor(state.blendState_i));
+               attachment.colorBlendOp(PipelineState.BlendState.blendOp(state.blendState_i));
+               attachment.srcAlphaBlendFactor(PipelineState.BlendState.getSrcAlphaFactor(state.blendState_i));
+               attachment.dstAlphaBlendFactor(PipelineState.BlendState.getDstAlphaFactor(state.blendState_i));
+               attachment.alphaBlendOp(PipelineState.BlendState.blendOp(state.blendState_i));
+            } else {
+               attachment.blendEnable(false);
+            }
          }
 
          VkPipelineColorBlendStateCreateInfo colorBlending = VkPipelineColorBlendStateCreateInfo.calloc(stack);
@@ -191,12 +205,21 @@ public class GraphicsPipeline extends Pipeline {
       this.fragShaderModule = createShaderModule(fragShaderSPIRV.bytecode());
       vertShaderSPIRV.free();
       fragShaderSPIRV.free();
+      String gsh = builder.shadersSrc.get(SPIRVUtils.ShaderKind.GEOMETRY_SHADER);
+      if (gsh != null) {
+         SPIRVUtils.SPIRV geomShaderSPIRV = SPIRVUtils.compileShader(String.format("%s.gsh", this.name), gsh, SPIRVUtils.ShaderKind.GEOMETRY_SHADER);
+         this.geomShaderModule = createShaderModule(geomShaderSPIRV.bytecode());
+         geomShaderSPIRV.free();
+      }
    }
 
    @Override
    public void cleanUp() {
       VK10.vkDestroyShaderModule(DeviceManager.vkDevice, this.vertShaderModule, null);
       VK10.vkDestroyShaderModule(DeviceManager.vkDevice, this.fragShaderModule, null);
+      if (this.geomShaderModule != 0L) {
+         VK10.vkDestroyShaderModule(DeviceManager.vkDevice, this.geomShaderModule, null);
+      }
       this.vertexInputDescription.cleanUp();
       this.destroyDescriptorSets();
       this.graphicsPipelines.forEach((state, pipeline) -> VK10.vkDestroyPipeline(DeviceManager.vkDevice, pipeline, null));
@@ -339,6 +362,15 @@ public class GraphicsPipeline extends Pipeline {
          } else {
             this.bindingDescriptions = null;
             this.attributeDescriptions = null;
+         }
+      }
+
+      VertexInputDescription(int stride, int[] locations, int[] formats, int[] offsets) {
+         this.bindingDescriptions = VkVertexInputBindingDescription.calloc(1);
+         this.bindingDescriptions.get(0).binding(0).stride(stride).inputRate(0);
+         this.attributeDescriptions = VkVertexInputAttributeDescription.calloc(locations.length);
+         for (int i = 0; i < locations.length; i++) {
+            this.attributeDescriptions.get(i).binding(0).location(locations[i]).format(formats[i]).offset(offsets[i]);
          }
       }
 

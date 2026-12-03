@@ -87,7 +87,7 @@ public abstract class SamplerManager {
          samplerInfo.minFilter(sampler.getMinFilter());
          samplerInfo.addressModeU(sampler.getAddressModeU());
          samplerInfo.addressModeV(sampler.getAddressModeV());
-         samplerInfo.addressModeW(0);
+         samplerInfo.addressModeW(sampler.getAddressModeV());
          samplerInfo.anisotropyEnable(sampler.getAnisotropy());
          samplerInfo.maxAnisotropy(sampler.getMaxAnisotropy());
          samplerInfo.borderColor(5);

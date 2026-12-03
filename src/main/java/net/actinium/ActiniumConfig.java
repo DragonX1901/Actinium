@@ -53,6 +53,13 @@ public final class ActiniumConfig {
                     "Read when that context is created, so a change needs a restart.")
             .define("compat.glTextureRouting", true);
 
+    public static final ModConfigSpec.BooleanValue glShaderRouting = BUILDER
+            .comment("Send the shader, program, uniform, buffer, vertex array and draw calls that mods make",
+                    "straight to LWJGL's OpenGL bindings to the GL program converter, so their GLSL is turned",
+                    "into Vulkan pipelines and their draws reach the screen instead of the hidden context.",
+                    "Needs compat.glContextBridge. Read when that context is created, so a change needs a restart.")
+            .define("compat.glShaderRouting", true);
+
     public static final ModConfigSpec.BooleanValue validationLayers = BUILDER
             .comment("Enable Vulkan validation layers. Catches API misuse; costs roughly 30% CPU frame time.",
                     "Read at window creation: set -Dactinium.validation to change it for the current launch.")

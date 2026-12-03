@@ -318,6 +318,10 @@ public abstract class Pipeline {
       Map<SPIRVUtils.ShaderKind, String> shadersSrc = new EnumMap<>(SPIRVUtils.ShaderKind.class);
       RenderPass renderPass;
       Function<Uniform.Info, Supplier<MappedBuffer>> uniformSupplierGetter;
+      int rawVertexStride;
+      int[] rawVertexLocations;
+      int[] rawVertexFormats;
+      int[] rawVertexOffsets;
 
       public Builder(VertexFormat vertexFormat, String name) {
          this.vertexFormat = vertexFormat;
@@ -343,6 +347,13 @@ public abstract class Pipeline {
 
       public void setShaderSrc(SPIRVUtils.ShaderKind kind, String src) {
          this.shadersSrc.put(kind, src);
+      }
+
+      public void setRawVertexInput(int stride, int[] locations, int[] formats, int[] offsets) {
+         this.rawVertexStride = stride;
+         this.rawVertexLocations = locations;
+         this.rawVertexFormats = formats;
+         this.rawVertexOffsets = offsets;
       }
 
       public void addUBO(UBO ubo) {

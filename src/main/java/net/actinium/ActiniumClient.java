@@ -65,6 +65,10 @@ public final class ActiniumClient {
         LOGGER.info("Actinium online — {} on {}", interopMode, ctx.deviceName());
     }
 
+    public static boolean flushMidFrame() {
+        return renderer != null && renderer.flushMidFrame();
+    }
+
     public static GLCapabilities stubCapabilities() {
         return null;
     }

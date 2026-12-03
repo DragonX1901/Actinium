@@ -19,6 +19,11 @@ final class DeferredDestroy {
 
     private static final Deque<PendingImage> IMAGES = new ArrayDeque<>();
 
+    private record PendingTask(Runnable task, long frame) {
+    }
+
+    private static final Deque<PendingTask> TASKS = new ArrayDeque<>();
+
     private static long frame;
 
     private DeferredDestroy() {
@@ -33,6 +38,13 @@ final class DeferredDestroy {
         while (!IMAGES.isEmpty() && frame - IMAGES.peek().frame() > FRAMES_HELD) {
             free(ctx, IMAGES.poll());
         }
+        while (!TASKS.isEmpty() && frame - TASKS.peek().frame() > FRAMES_HELD) {
+            TASKS.poll().task().run();
+        }
+    }
+
+    static void run(Runnable task) {
+        TASKS.add(new PendingTask(task, frame));
     }
 
     static void image(long image, long allocation, long view) {
@@ -63,6 +75,9 @@ final class DeferredDestroy {
         }
         while (!IMAGES.isEmpty()) {
             free(ctx, IMAGES.poll());
+        }
+        while (!TASKS.isEmpty()) {
+            TASKS.poll().task().run();
         }
     }
 }

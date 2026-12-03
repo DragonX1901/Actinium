@@ -5,6 +5,9 @@ import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import net.actinium.interop.GLPixelConverter;
 import net.vulkanmod.gl.VkGlBuffer;
 import net.vulkanmod.gl.VkGlFramebuffer;
+import net.vulkanmod.gl.VkGlProgram;
+import net.vulkanmod.gl.VkGlShader;
+import net.vulkanmod.gl.VkGlVertexArray;
 import net.vulkanmod.gl.VkGlTexture;
 import net.vulkanmod.vulkan.VRenderSystem;
 import org.lwjgl.PointerBuffer;
@@ -41,6 +44,7 @@ public final class GLRouter {
 
     private static final int GL_VIEWPORT = 0x0BA2;
     private static final int GL_TEXTURE_2D = 0x0DE1;
+    private static final int GL_TEXTURE_RECTANGLE = 0x84F5;
     private static final int GL_RGBA = 0x1908;
     private static final int GL_UNSIGNED_BYTE = 0x1401;
     private static final int GL_RGBA8 = 0x8058;
@@ -103,6 +107,8 @@ public final class GLRouter {
     private static boolean drawRouted = true;
 
     private static boolean installed;
+    private static boolean shaderRouting;
+    private static boolean typedTargets;
     private static int stagedUploads;
     private static boolean reportedCompressed;
 
@@ -138,7 +144,32 @@ public final class GLRouter {
             return true;
         }
 
+        if (net.actinium.ActiniumMixinPlugin.rendererMode()) {
+            try {
+                installRendererRoutes(capabilities);
+                PointerBuffer table = capabilities.getAddressBuffer();
+                for (Route route : ROUTES) {
+                    route.field().setAccessible(true);
+                    route.field().setLong(capabilities, route.stub());
+                    for (int i = 0; i < table.capacity(); i++) {
+                        if (table.get(i) == route.driver()) {
+                            table.put(i, route.stub());
+                        }
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                LOGGER.warn("Could not route OpenGL calls into Actinium's renderer; they stay in the hidden context", e);
+                restore(capabilities);
+                return false;
+            }
+            installed = true;
+            LOGGER.info("Routing {} OpenGL entry points into Actinium's renderer: textures, buffers, vertex arrays, state, "
+                    + "shaders, programs, uniforms, framebuffers and draws that mods make through LWJGL directly", ROUTES.size());
+            return true;
+        }
+
         try {
+            typedTargets = GLContextBridge.setting("glShaderRouting", true);
             genTextures = prepare(capabilities, "glGenTextures", (ret, args) -> genTextures(i(args, 0), p(args, 1)),
                     ffi_type_void, ffi_type_sint32, ffi_type_pointer);
             deleteTextures = prepare(capabilities, "glDeleteTextures", (ret, args) -> deleteTextures(i(args, 0), p(args, 1)),
@@ -202,6 +233,15 @@ public final class GLRouter {
             prepare(capabilities, "glClearDepth", (ret, args) -> VRenderSystem.clearDepth(d(args, 0)),
                     ffi_type_void, ffi_type_double);
 
+            if (typedTargets) {
+                installTypedTextureRoutes(capabilities);
+            }
+
+            if (GLContextBridge.setting("glShaderRouting", true)) {
+                installShaderRoutes(capabilities);
+                shaderRouting = true;
+            }
+
             PointerBuffer table = capabilities.getAddressBuffer();
             for (Route route : ROUTES) {
                 route.field().setAccessible(true);
@@ -220,10 +260,352 @@ public final class GLRouter {
 
         installed = true;
         LOGGER.info("Routing {} OpenGL entry points into the Vulkan renderer: 2D textures, readback, clears and error "
-                + "queries, scissor and blend/depth/cull switches, framebuffer binds and blits that mods make through "
+                + "queries, scissor and blend/depth/cull switches, framebuffer binds and blits{} that mods make through "
                 + "LWJGL directly now reach the same objects as GlStateManager's. "
-                + "Other texture targets stay in the hidden context.", ROUTES.size());
+                + "Other texture targets stay in the hidden context.", ROUTES.size(),
+                shaderRouting ? ", plus shaders, programs, uniforms, buffers, vertex arrays, image units and draws" : "");
         return true;
+    }
+
+    private static void installTypedTextureRoutes(GLCapabilities c) throws ReflectiveOperationException {
+        FFIType v = ffi_type_void;
+        FFIType u = ffi_type_uint32;
+        FFIType s = ffi_type_sint32;
+        FFIType ptr = ffi_type_pointer;
+        prepare(c, "glTexImage1D", (ret, a) -> GLTextureTargets.texImage1D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 5), i(a, 6), p(a, 7)),
+                v, u, s, s, s, s, u, u, ptr);
+        prepare(c, "glTexSubImage1D", (ret, a) -> GLTextureTargets.texSubImage1D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), p(a, 6)),
+                v, u, s, s, s, u, u, ptr);
+        prepare(c, "glTexImage3D", (ret, a) -> GLTextureTargets.texImage3D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), i(a, 7), i(a, 8), p(a, 9)),
+                v, u, s, s, s, s, s, s, u, u, ptr);
+        prepare(c, "glTexSubImage3D", (ret, a) -> GLTextureTargets.texSubImage3D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), i(a, 6), i(a, 7),
+                i(a, 8), i(a, 9), p(a, 10)), v, u, s, s, s, s, s, s, s, u, u, ptr);
+        prepare(c, "glTexStorage1D", (ret, a) -> texStorage(i(a, 0), i(a, 1), i(a, 2), i(a, 3), 1, 1), v, u, s, u, s);
+        prepare(c, "glTexStorage2D", (ret, a) -> texStorage(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), 1), v, u, s, u, s, s);
+        prepare(c, "glTexStorage3D", (ret, a) -> texStorage(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5)), v, u, s, u, s, s, s);
+        prepare(c, "glTexImage2DMultisample", (ret, a) -> GLTextureTargets.texStorageMultisample(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), 1),
+                v, u, s, s, s, s, ffi_type_uint8);
+        prepare(c, "glTexStorage2DMultisample", (ret, a) -> GLTextureTargets.texStorageMultisample(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), 1),
+                v, u, s, u, s, s, ffi_type_uint8);
+        prepare(c, "glTexImage3DMultisample", (ret, a) -> GLTextureTargets.texStorageMultisample(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5)),
+                v, u, s, s, s, s, s, ffi_type_uint8);
+        prepare(c, "glTexStorage3DMultisample", (ret, a) -> GLTextureTargets.texStorageMultisample(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5)),
+                v, u, s, u, s, s, s, ffi_type_uint8);
+        prepare(c, "glDrawBuffers", (ret, a) -> GLTextureTargets.drawBuffers(i(a, 0), p(a, 1)), v, s, ptr);
+        prepare(c, "glDrawBuffer", (ret, a) -> GLTextureTargets.drawBuffer(i(a, 0)), v, u);
+        prepare(c, "glFramebufferTexture2D", (ret, a) -> GLTextureTargets.attach(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), -1), v, u, u, u, u, s);
+        prepare(c, "glFramebufferTexture1D", (ret, a) -> GLTextureTargets.attach(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), 0), v, u, u, u, u, s);
+        prepare(c, "glFramebufferTexture3D", (ret, a) -> GLTextureTargets.attach(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5)), v, u, u, u, u, s, s);
+        prepare(c, "glFramebufferTexture", (ret, a) -> GLTextureTargets.attach(i(a, 0), i(a, 1), 0, i(a, 2), i(a, 3), net.vulkanmod.gl.TypedImage.LAYERED), v, u, u, u, s);
+        prepare(c, "glFramebufferTextureLayer", (ret, a) -> GLTextureTargets.attach(i(a, 0), i(a, 1), 0, i(a, 2), i(a, 3), i(a, 4)), v, u, u, u, s, s);
+        prepare(c, "glTexBuffer", (ret, a) -> GLTextureTargets.texBuffer(i(a, 1), i(a, 2), 0L, 0L), v, u, u, u);
+        prepare(c, "glTexBufferRange", (ret, a) -> GLTextureTargets.texBuffer(i(a, 1), i(a, 2), p(a, 3), p(a, 4)), v, u, u, u, ptr, ptr);
+    }
+
+    private static void texStorage(int target, int levels, int internalFormat, int width, int height, int depth) {
+        if (target == GL_TEXTURE_RECTANGLE) {
+            target = GL_TEXTURE_2D;
+        }
+
+        if (GLTextureTargets.handles(target)) {
+            GLTextureTargets.texStorage(target, levels, internalFormat, width, height, depth);
+            return;
+        }
+
+        if (target == GL_TEXTURE_2D) {
+            int w = width;
+            int h = height;
+            for (int level = 0; level < Math.max(1, levels); level++) {
+                texImage2D(target, level, internalFormat, w, h, 0, GLTextureTargets.isInteger(internalFormat) ? 0x8D99 : 0x1908,
+                        GLTextureTargets.isInteger(internalFormat) ? 0x1404 : 0x1401, 0L);
+                w = Math.max(1, w / 2);
+                h = Math.max(1, h / 2);
+            }
+        }
+    }
+
+    private static int pixelBytes(int width, int height, int format, int type) {
+        int components = switch (format) {
+            case 0x1903, 0x8D94, 0x1902, 0x1906 -> 1;
+            case 0x8227, 0x8228 -> 2;
+            case 0x1907, 0x80E0, 0x8D98 -> 3;
+            default -> 4;
+        };
+        int size = switch (type) {
+            case 0x1400, 0x1401 -> components;
+            case 0x1402, 0x1403, 0x140B -> components * 2;
+            case 0x8035, 0x8367, 0x8368, 0x8D9F, 0x8C3B, 0x84FA -> 4;
+            default -> components * 4;
+        };
+        return Math.max(0, width) * Math.max(0, height) * size;
+    }
+
+    private static void installRendererRoutes(GLCapabilities c) throws ReflectiveOperationException {
+        FFIType v = ffi_type_void;
+        FFIType u = ffi_type_uint32;
+        FFIType s = ffi_type_sint32;
+        FFIType p = ffi_type_pointer;
+        FFIType fl = ffi_type_float;
+        FFIType b = ffi_type_uint8;
+        prepare(c, "glGenTextures", (ret, a) -> {
+            for (int n = 0; n < i(a, 0); n++) {
+                MemoryUtil.memPutInt(p(a, 1) + n * 4L, net.actinium.interop.ActiniumGL.glGenTextures());
+            }
+        }, v, s, p);
+        prepare(c, "glDeleteTextures", (ret, a) -> {
+            for (int n = 0; n < i(a, 0); n++) {
+                net.actinium.interop.ActiniumGL.glDeleteTexture(MemoryUtil.memGetInt(p(a, 1) + n * 4L));
+            }
+        }, v, s, p);
+        prepare(c, "glBindTexture", (ret, a) -> net.actinium.interop.ActiniumGL.glBindTexture(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glActiveTexture", (ret, a) -> net.actinium.interop.ActiniumGL.glActiveTexture(i(a, 0)), v, u);
+        prepare(c, "glTexParameteri", (ret, a) -> net.actinium.interop.ActiniumGL.glTexParameteri(i(a, 0), i(a, 1), i(a, 2)), v, u, u, s);
+        prepare(c, "glTexImage2D", (ret, a) -> net.actinium.interop.ActiniumGL.glTexImage2D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), i(a, 6), i(a, 7),
+                p(a, 8) == 0L ? null : MemoryUtil.memByteBuffer(p(a, 8), pixelBytes(i(a, 3), i(a, 4), i(a, 6), i(a, 7)))),
+                v, u, s, s, s, s, s, u, u, p);
+        prepare(c, "glTexSubImage2D", (ret, a) -> {
+            if (p(a, 8) != 0L) {
+                net.actinium.interop.ActiniumGL.glTexSubImage2D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), i(a, 6), i(a, 7),
+                        MemoryUtil.memByteBuffer(p(a, 8), pixelBytes(i(a, 4), i(a, 5), i(a, 6), i(a, 7))));
+            }
+        }, v, u, s, s, s, s, s, u, u, p);
+        prepare(c, "glTexParameterf", (ret, a) -> net.actinium.interop.ActiniumGL.glTexParameteri(i(a, 0), i(a, 1), (int) f(a, 2)), v, u, u, fl);
+        prepare(c, "glGenerateMipmap", (ret, a) -> net.actinium.interop.ActiniumGL.glGenerateMipmap(i(a, 0)), v, u);
+        prepare(c, "glPixelStorei", (ret, a) -> net.actinium.interop.GLPixelConverter.pixelStore(i(a, 0), i(a, 1)), v, u, s);
+        prepare(c, "glTexImage1D", (ret, a) -> net.actinium.interop.ActiniumGL.glTexImage1D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 5), i(a, 6), p(a, 7)),
+                v, u, s, s, s, s, u, u, p);
+        prepare(c, "glTexSubImage1D", (ret, a) -> net.actinium.interop.ActiniumGL.glTexSubImage1D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), p(a, 6)),
+                v, u, s, s, s, u, u, p);
+        prepare(c, "glTexImage3D", (ret, a) -> net.actinium.interop.ActiniumGL.glTexImage3D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), i(a, 7), i(a, 8), p(a, 9)),
+                v, u, s, s, s, s, s, s, u, u, p);
+        prepare(c, "glTexSubImage3D", (ret, a) -> net.actinium.interop.ActiniumGL.glTexSubImage3D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), i(a, 6), i(a, 7),
+                i(a, 8), i(a, 9), p(a, 10)), v, u, s, s, s, s, s, s, s, u, u, p);
+        prepare(c, "glTexStorage1D", (ret, a) -> net.actinium.interop.ActiniumGL.glTexStorage(i(a, 0), i(a, 1), i(a, 2), i(a, 3), 1, 1), v, u, s, u, s);
+        prepare(c, "glTexStorage2D", (ret, a) -> net.actinium.interop.ActiniumGL.glTexStorage(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), 1), v, u, s, u, s, s);
+        prepare(c, "glTexStorage3D", (ret, a) -> net.actinium.interop.ActiniumGL.glTexStorage(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5)), v, u, s, u, s, s, s);
+        prepare(c, "glTexImage2DMultisample", (ret, a) -> net.actinium.interop.ActiniumGL.glTexStorageMultisample(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), 1),
+                v, u, s, s, s, s, b);
+        prepare(c, "glTexStorage2DMultisample", (ret, a) -> net.actinium.interop.ActiniumGL.glTexStorageMultisample(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), 1),
+                v, u, s, u, s, s, b);
+        prepare(c, "glTexImage3DMultisample", (ret, a) -> net.actinium.interop.ActiniumGL.glTexStorageMultisample(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5)),
+                v, u, s, s, s, s, s, b);
+        prepare(c, "glTexStorage3DMultisample", (ret, a) -> net.actinium.interop.ActiniumGL.glTexStorageMultisample(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5)),
+                v, u, s, u, s, s, s, b);
+        prepare(c, "glTexBuffer", (ret, a) -> net.actinium.interop.ActiniumGL.glTexBuffer(i(a, 1), i(a, 2), 0L, 0L), v, u, u, u);
+        prepare(c, "glTexBufferRange", (ret, a) -> net.actinium.interop.ActiniumGL.glTexBuffer(i(a, 1), i(a, 2), p(a, 3), p(a, 4)), v, u, u, u, p, p);
+        prepare(c, "glGenBuffers", (ret, a) -> {
+            for (int n = 0; n < i(a, 0); n++) {
+                MemoryUtil.memPutInt(p(a, 1) + n * 4L, net.actinium.interop.ActiniumGL.glGenBuffers());
+            }
+        }, v, s, p);
+        prepare(c, "glBindBuffer", (ret, a) -> net.actinium.interop.ActiniumGL.glBindBuffer(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glBufferData", (ret, a) -> {
+            if (p(a, 2) != 0L) {
+                net.actinium.interop.ActiniumGL.glBufferData(i(a, 0), MemoryUtil.memByteBuffer(p(a, 2), (int) p(a, 1)), i(a, 3));
+                return;
+            }
+            java.nio.ByteBuffer zeros = MemoryUtil.memCalloc(Math.max(1, (int) p(a, 1)));
+            try {
+                net.actinium.interop.ActiniumGL.glBufferData(i(a, 0), zeros, i(a, 3));
+            } finally {
+                MemoryUtil.memFree(zeros);
+            }
+        }, v, u, p, p, u);
+        prepare(c, "glBufferSubData", (ret, a) -> net.actinium.interop.ActiniumGL.glBufferSubData(i(a, 0), p(a, 1), MemoryUtil.memByteBuffer(p(a, 3), (int) p(a, 2))), v, u, p, p, p);
+        prepare(c, "glGenVertexArrays", (ret, a) -> {
+            for (int n = 0; n < i(a, 0); n++) {
+                MemoryUtil.memPutInt(p(a, 1) + n * 4L, net.actinium.interop.ActiniumGL.glGenVertexArrays());
+            }
+        }, v, s, p);
+        prepare(c, "glBindVertexArray", (ret, a) -> net.actinium.interop.ActiniumGL.glBindVertexArray(i(a, 0)), v, u);
+        prepare(c, "glVertexAttribPointer", (ret, a) -> net.actinium.interop.ActiniumGL.glVertexAttribPointer(i(a, 0), i(a, 1), i(a, 2), (i(a, 3) & 0xFF) != 0, i(a, 4), p(a, 5)), v, u, s, u, b, s, p);
+        prepare(c, "glEnableVertexAttribArray", (ret, a) -> net.actinium.interop.ActiniumGL.glEnableVertexAttribArray(i(a, 0)), v, u);
+        prepare(c, "glDisableVertexAttribArray", (ret, a) -> net.actinium.interop.ActiniumGL.glDisableVertexAttribArray(i(a, 0)), v, u);
+        prepare(c, "glEnable", (ret, a) -> net.actinium.interop.ActiniumGL.glEnable(i(a, 0)), v, u);
+        prepare(c, "glDisable", (ret, a) -> net.actinium.interop.ActiniumGL.glDisable(i(a, 0)), v, u);
+        prepare(c, "glBlendFunc", (ret, a) -> net.actinium.interop.ActiniumGL.glBlendFunc(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glBlendFuncSeparate", (ret, a) -> net.actinium.interop.ActiniumGL.glBlendFuncSeparate(i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, u, u, u, u);
+        prepare(c, "glDepthFunc", (ret, a) -> net.actinium.interop.ActiniumGL.glDepthFunc(i(a, 0)), v, u);
+        prepare(c, "glDepthMask", (ret, a) -> net.actinium.interop.ActiniumGL.glDepthMask((i(a, 0) & 0xFF) != 0), v, b);
+        prepare(c, "glColorMask", (ret, a) -> net.actinium.interop.ActiniumGL.glColorMask((i(a, 0) & 0xFF) != 0, (i(a, 1) & 0xFF) != 0, (i(a, 2) & 0xFF) != 0, (i(a, 3) & 0xFF) != 0), v, b, b, b, b);
+        prepare(c, "glCullFace", (ret, a) -> net.actinium.interop.ActiniumGL.glCullFace(i(a, 0)), v, u);
+        prepare(c, "glViewport", (ret, a) -> net.actinium.interop.ActiniumGL.glViewport(i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, s, s, s, s);
+        prepare(c, "glScissor", (ret, a) -> net.actinium.interop.ActiniumGL.glScissor(i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, s, s, s, s);
+        prepare(c, "glCreateShader", (ret, a) -> APIUtil.apiClosureRet(ret, net.actinium.interop.ActiniumGL.glCreateShader(i(a, 0))), u, u);
+        prepare(c, "glShaderSource", (ret, a) -> {
+            StringBuilder source = new StringBuilder();
+            for (int n = 0; n < i(a, 1); n++) {
+                long text = MemoryUtil.memGetAddress(p(a, 2) + (long) n * Pointer.POINTER_SIZE);
+                int length = p(a, 3) == 0L ? -1 : MemoryUtil.memGetInt(p(a, 3) + n * 4L);
+                if (text != 0L) {
+                    source.append(length < 0 ? MemoryUtil.memUTF8(text) : MemoryUtil.memUTF8(text, length));
+                }
+            }
+            net.actinium.interop.ActiniumGL.glShaderSource(i(a, 0), source);
+        }, v, u, s, p, p);
+        prepare(c, "glCompileShader", (ret, a) -> net.actinium.interop.ActiniumGL.glCompileShader(i(a, 0)), v, u);
+        prepare(c, "glGetShaderiv", (ret, a) -> MemoryUtil.memPutInt(p(a, 2), net.actinium.interop.ActiniumGL.glGetShaderi(i(a, 0), i(a, 1))), v, u, u, p);
+        prepare(c, "glGetShaderInfoLog", (ret, a) -> GLShaderRoutes.writeLog(net.actinium.interop.ActiniumGL.glGetShaderInfoLog(i(a, 0)), i(a, 1), p(a, 2), p(a, 3)), v, u, s, p, p);
+        prepare(c, "glDeleteShader", (ret, a) -> net.actinium.interop.ActiniumGL.glDeleteShader(i(a, 0)), v, u);
+        prepare(c, "glCreateProgram", (ret, a) -> APIUtil.apiClosureRet(ret, net.actinium.interop.ActiniumGL.glCreateProgram()), u);
+        prepare(c, "glAttachShader", (ret, a) -> net.actinium.interop.ActiniumGL.glAttachShader(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glDetachShader", (ret, a) -> net.actinium.interop.ActiniumGL.glDetachShader(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glBindAttribLocation", (ret, a) -> net.actinium.interop.ActiniumGL.glBindAttribLocation(i(a, 0), i(a, 1), MemoryUtil.memUTF8(p(a, 2))), v, u, u, p);
+        prepare(c, "glLinkProgram", (ret, a) -> net.actinium.interop.ActiniumGL.glLinkProgram(i(a, 0)), v, u);
+        prepare(c, "glValidateProgram", (ret, a) -> net.actinium.interop.ActiniumGL.glValidateProgram(i(a, 0)), v, u);
+        prepare(c, "glGetProgramiv", (ret, a) -> MemoryUtil.memPutInt(p(a, 2), net.actinium.interop.ActiniumGL.glGetProgrami(i(a, 0), i(a, 1))), v, u, u, p);
+        prepare(c, "glGetProgramInfoLog", (ret, a) -> GLShaderRoutes.writeLog(net.actinium.interop.ActiniumGL.glGetProgramInfoLog(i(a, 0)), i(a, 1), p(a, 2), p(a, 3)), v, u, s, p, p);
+        prepare(c, "glDeleteProgram", (ret, a) -> net.actinium.interop.ActiniumGL.glDeleteProgram(i(a, 0)), v, u);
+        prepare(c, "glGetUniformLocation", (ret, a) -> APIUtil.apiClosureRet(ret, net.actinium.interop.ActiniumGL.glGetUniformLocation(i(a, 0), MemoryUtil.memUTF8(p(a, 1)))), s, u, p);
+        prepare(c, "glGetAttribLocation", (ret, a) -> APIUtil.apiClosureRet(ret, net.actinium.interop.ActiniumGL.glGetAttribLocation(i(a, 0), MemoryUtil.memUTF8(p(a, 1)))), s, u, p);
+        prepare(c, "glUseProgram", (ret, a) -> net.actinium.interop.ActiniumGL.glUseProgram(i(a, 0)), v, u);
+        prepare(c, "glUniform1i", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1i(i(a, 0), i(a, 1)), v, s, s);
+        prepare(c, "glUniform1f", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1f(i(a, 0), f(a, 1)), v, s, fl);
+        prepare(c, "glUniform2f", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform2f(i(a, 0), f(a, 1), f(a, 2)), v, s, fl, fl);
+        prepare(c, "glUniform3f", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform3f(i(a, 0), f(a, 1), f(a, 2), f(a, 3)), v, s, fl, fl, fl);
+        prepare(c, "glUniform4f", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform4f(i(a, 0), f(a, 1), f(a, 2), f(a, 3), f(a, 4)), v, s, fl, fl, fl, fl);
+        prepare(c, "glUniform2i", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1iv(i(a, 0), java.nio.IntBuffer.wrap(new int[]{i(a, 1), i(a, 2)})), v, s, s, s);
+        prepare(c, "glUniform3i", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1iv(i(a, 0), java.nio.IntBuffer.wrap(new int[]{i(a, 1), i(a, 2), i(a, 3)})), v, s, s, s, s);
+        prepare(c, "glUniform4i", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1iv(i(a, 0), java.nio.IntBuffer.wrap(new int[]{i(a, 1), i(a, 2), i(a, 3), i(a, 4)})), v, s, s, s, s, s);
+        for (int n = 1; n <= 4; n++) {
+            int components = n;
+            prepare(c, "glUniform" + n + "fv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1fv(i(a, 0), MemoryUtil.memFloatBuffer(p(a, 2), i(a, 1) * components)), v, s, s, p);
+            prepare(c, "glUniform" + n + "iv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1iv(i(a, 0), MemoryUtil.memIntBuffer(p(a, 2), i(a, 1) * components)), v, s, s, p);
+        }
+        prepare(c, "glUniformMatrix2fv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniformMatrix2fv(i(a, 0), (i(a, 2) & 0xFF) != 0, MemoryUtil.memFloatBuffer(p(a, 3), i(a, 1) * 4)), v, s, s, b, p);
+        prepare(c, "glUniformMatrix3fv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniformMatrix3fv(i(a, 0), (i(a, 2) & 0xFF) != 0, MemoryUtil.memFloatBuffer(p(a, 3), i(a, 1) * 9)), v, s, s, b, p);
+        prepare(c, "glUniformMatrix4fv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniformMatrix4fv(i(a, 0), (i(a, 2) & 0xFF) != 0, MemoryUtil.memFloatBuffer(p(a, 3), i(a, 1) * 16)), v, s, s, b, p);
+        prepare(c, "glBindFramebuffer", (ret, a) -> net.actinium.interop.ActiniumGL.glBindFramebuffer(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glFramebufferTexture2D", (ret, a) -> net.actinium.interop.ActiniumGL.glFramebufferTexture2D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, u, u, u, u, s);
+        prepare(c, "glDrawBuffers", (ret, a) -> net.actinium.interop.ActiniumGL.glDrawBuffers(GLTextureTargets.readBuffers(i(a, 0), p(a, 1))), v, s, p);
+        prepare(c, "glDrawBuffer", (ret, a) -> {
+            int buffer = i(a, 0);
+            if (buffer == 0 || buffer >= 0x8CE0 && buffer <= 0x8CE7) {
+                net.actinium.interop.ActiniumGL.glDrawBuffers(buffer == 0 ? new int[0] : new int[]{buffer});
+            }
+        }, v, u);
+        prepare(c, "glBlitFramebuffer", (ret, a) -> net.actinium.interop.ActiniumGL.glBlitFramebuffer(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5),
+                i(a, 6), i(a, 7), i(a, 8), i(a, 9)), v, s, s, s, s, s, s, s, s, u, u);
+        prepare(c, "glFramebufferTexture1D", (ret, a) -> net.actinium.interop.ActiniumGL.glFramebufferTextureLayer(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), 0), v, u, u, u, u, s);
+        prepare(c, "glFramebufferTexture3D", (ret, a) -> net.actinium.interop.ActiniumGL.glFramebufferTextureLayer(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5)), v, u, u, u, u, s, s);
+        prepare(c, "glFramebufferTexture", (ret, a) -> net.actinium.interop.ActiniumGL.glFramebufferTextureLayer(i(a, 0), i(a, 1), 0, i(a, 2), i(a, 3), net.vulkanmod.gl.TypedImage.LAYERED), v, u, u, u, s);
+        prepare(c, "glFramebufferTextureLayer", (ret, a) -> net.actinium.interop.ActiniumGL.glFramebufferTextureLayer(i(a, 0), i(a, 1), 0, i(a, 2), i(a, 3), i(a, 4)), v, u, u, u, s, s);
+        prepare(c, "glDrawArrays", (ret, a) -> net.actinium.interop.ActiniumGL.glDrawArrays(i(a, 0), i(a, 1), i(a, 2)), v, u, s, s);
+        prepare(c, "glDrawElements", (ret, a) -> net.actinium.interop.ActiniumGL.glDrawElements(i(a, 0), i(a, 1), i(a, 2), p(a, 3)), v, u, s, u, p);
+        prepare(c, "glDrawElementsInstanced", (ret, a) -> net.actinium.interop.ActiniumGL.glDrawElementsInstanced(i(a, 0), i(a, 1), i(a, 2), p(a, 3), i(a, 4)), v, u, s, u, p, s);
+        prepare(c, "glBindBufferBase", (ret, a) -> net.actinium.interop.ActiniumGL.glBindBufferRange(i(a, 0), i(a, 1), i(a, 2), 0L, 0L), v, u, u, u);
+        prepare(c, "glBindBufferRange", (ret, a) -> net.actinium.interop.ActiniumGL.glBindBufferRange(i(a, 0), i(a, 1), i(a, 2), p(a, 3), p(a, 4)), v, u, u, u, p, p);
+        prepare(c, "glBindImageTexture", (ret, a) -> net.actinium.interop.ActiniumGL.glBindImageTexture(i(a, 0), i(a, 1), i(a, 2)), v, u, u, s, b, s, u, u);
+        prepare(c, "glGetBufferSubData", (ret, a) -> net.actinium.interop.ActiniumGL.glGetBufferSubData(i(a, 0), p(a, 1), MemoryUtil.memByteBuffer(p(a, 3), (int) p(a, 2))), v, u, p, p, p);
+        prepare(c, "glGetUniformBlockIndex", (ret, a) -> {
+            int index = net.actinium.interop.ActiniumGL.glGetBlockIndex(i(a, 0), MemoryUtil.memUTF8(p(a, 1)), false);
+            APIUtil.apiClosureRet(ret, index < 0 ? 0xFFFFFFFF : index);
+        }, u, u, p);
+        prepare(c, "glUniformBlockBinding", (ret, a) -> net.actinium.interop.ActiniumGL.glBlockBinding(i(a, 0), i(a, 1), i(a, 2), false), v, u, u, u);
+        prepare(c, "glShaderStorageBlockBinding", (ret, a) -> net.actinium.interop.ActiniumGL.glBlockBinding(i(a, 0), i(a, 1), i(a, 2), true), v, u, u, u);
+        prepare(c, "glGetActiveUniformBlockiv", (ret, a) -> {
+            if (i(a, 2) == 0x8A40) {
+                MemoryUtil.memPutInt(p(a, 3), net.actinium.interop.ActiniumGL.glUniformBlockSize(i(a, 0), i(a, 1)));
+            } else {
+                MemoryUtil.memPutInt(p(a, 3), 0);
+            }
+        }, v, u, u, u, p);
+        prepare(c, "glGetProgramResourceIndex", (ret, a) -> {
+            int index = i(a, 1) == 0x92E6 || i(a, 1) == 0x92E2
+                    ? net.actinium.interop.ActiniumGL.glGetBlockIndex(i(a, 0), MemoryUtil.memUTF8(p(a, 2)), i(a, 1) == 0x92E6) : -1;
+            APIUtil.apiClosureRet(ret, index < 0 ? 0xFFFFFFFF : index);
+        }, u, u, u, p);
+        prepare(c, "glMemoryBarrier", (ret, a) -> { }, v, u);
+        prepare(c, "glGetError", (ret, a) -> APIUtil.apiClosureRet(ret, 0), u);
+    }
+
+    private static void installShaderRoutes(GLCapabilities c) throws ReflectiveOperationException {
+        FFIType v = ffi_type_void;
+        FFIType u = ffi_type_uint32;
+        FFIType s = ffi_type_sint32;
+        FFIType p = ffi_type_pointer;
+        FFIType fl = ffi_type_float;
+        FFIType b = ffi_type_uint8;
+        prepare(c, "glCreateShader", (ret, a) -> APIUtil.apiClosureRet(ret, GLShaderRoutes.createShader(i(a, 0))), u, u);
+        prepare(c, "glShaderSource", (ret, a) -> GLShaderRoutes.shaderSource(i(a, 0), i(a, 1), p(a, 2), p(a, 3)), v, u, s, p, p);
+        prepare(c, "glCompileShader", (ret, a) -> VkGlShader.glCompileShader(i(a, 0)), v, u);
+        prepare(c, "glDeleteShader", (ret, a) -> VkGlShader.glDeleteShader(i(a, 0)), v, u);
+        prepare(c, "glIsShader", (ret, a) -> APIUtil.apiClosureRetP(ret, VkGlShader.exists(i(a, 0)) ? 1L : 0L), b, u);
+        prepare(c, "glGetShaderiv", (ret, a) -> GLShaderRoutes.getShaderiv(i(a, 0), i(a, 1), p(a, 2)), v, u, u, p);
+        prepare(c, "glGetShaderInfoLog", (ret, a) -> GLShaderRoutes.writeLog(VkGlShader.glGetShaderInfoLog(i(a, 0), 0), i(a, 1), p(a, 2), p(a, 3)), v, u, s, p, p);
+        prepare(c, "glCreateProgram", (ret, a) -> APIUtil.apiClosureRet(ret, VkGlProgram.genProgramId()), u);
+        prepare(c, "glDeleteProgram", (ret, a) -> VkGlProgram.glDeleteProgram(i(a, 0)), v, u);
+        prepare(c, "glIsProgram", (ret, a) -> APIUtil.apiClosureRetP(ret, VkGlProgram.exists(i(a, 0)) ? 1L : 0L), b, u);
+        prepare(c, "glAttachShader", (ret, a) -> VkGlProgram.glAttachShader(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glDetachShader", (ret, a) -> VkGlProgram.glDetachShader(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glLinkProgram", (ret, a) -> VkGlProgram.glLinkProgram(i(a, 0)), v, u);
+        prepare(c, "glValidateProgram", (ret, a) -> { }, v, u);
+        prepare(c, "glUseProgram", (ret, a) -> GlStateManager._glUseProgram(i(a, 0)), v, u);
+        prepare(c, "glGetProgramiv", (ret, a) -> GLShaderRoutes.getProgramiv(i(a, 0), i(a, 1), p(a, 2)), v, u, u, p);
+        prepare(c, "glGetProgramInfoLog", (ret, a) -> GLShaderRoutes.writeLog(VkGlProgram.glGetProgramInfoLog(i(a, 0), 0), i(a, 1), p(a, 2), p(a, 3)), v, u, s, p, p);
+        prepare(c, "glGetUniformLocation", (ret, a) -> APIUtil.apiClosureRet(ret, GLShaderRoutes.location(i(a, 0), p(a, 1), true)), s, u, p);
+        prepare(c, "glGetAttribLocation", (ret, a) -> APIUtil.apiClosureRet(ret, GLShaderRoutes.location(i(a, 0), p(a, 1), false)), s, u, p);
+        prepare(c, "glBindAttribLocation", (ret, a) -> GLShaderRoutes.bindAttribLocation(i(a, 0), i(a, 1), p(a, 2)), v, u, u, p);
+        prepare(c, "glGetActiveUniform", (ret, a) -> GLShaderRoutes.activeVariable(i(a, 0), i(a, 1), i(a, 2), p(a, 3), p(a, 4), p(a, 5), p(a, 6), true), v, u, u, s, p, p, p, p);
+        prepare(c, "glGetActiveAttrib", (ret, a) -> GLShaderRoutes.activeVariable(i(a, 0), i(a, 1), i(a, 2), p(a, 3), p(a, 4), p(a, 5), p(a, 6), false), v, u, u, s, p, p, p, p);
+        prepare(c, "glGetUniformfv", (ret, a) -> GLShaderRoutes.getUniform(i(a, 0), i(a, 1), p(a, 2), true), v, u, s, p);
+        prepare(c, "glGetUniformiv", (ret, a) -> GLShaderRoutes.getUniform(i(a, 0), i(a, 1), p(a, 2), false), v, u, s, p);
+        prepare(c, "glUniform1f", (ret, a) -> GLShaderRoutes.uniformScalars(i(a, 0), f(a, 1)), v, s, fl);
+        prepare(c, "glUniform2f", (ret, a) -> GLShaderRoutes.uniformScalars(i(a, 0), f(a, 1), f(a, 2)), v, s, fl, fl);
+        prepare(c, "glUniform3f", (ret, a) -> GLShaderRoutes.uniformScalars(i(a, 0), f(a, 1), f(a, 2), f(a, 3)), v, s, fl, fl, fl);
+        prepare(c, "glUniform4f", (ret, a) -> GLShaderRoutes.uniformScalars(i(a, 0), f(a, 1), f(a, 2), f(a, 3), f(a, 4)), v, s, fl, fl, fl, fl);
+        prepare(c, "glUniform1i", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1)), v, s, s);
+        prepare(c, "glUniform2i", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1), i(a, 2)), v, s, s, s);
+        prepare(c, "glUniform3i", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, s, s, s, s);
+        prepare(c, "glUniform4i", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, s, s, s, s, s);
+        prepare(c, "glUniform1ui", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1)), v, s, u);
+        prepare(c, "glUniform2ui", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1), i(a, 2)), v, s, u, u);
+        prepare(c, "glUniform3ui", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, s, u, u, u);
+        prepare(c, "glUniform4ui", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, s, u, u, u, u);
+        for (int n = 1; n <= 4; n++) {
+            int components = n;
+            prepare(c, "glUniform" + n + "fv", (ret, a) -> GLShaderRoutes.uniformFloats(i(a, 0), i(a, 1), components, p(a, 2)), v, s, s, p);
+            prepare(c, "glUniform" + n + "iv", (ret, a) -> GLShaderRoutes.uniformInts(i(a, 0), i(a, 1), components, p(a, 2)), v, s, s, p);
+            prepare(c, "glUniform" + n + "uiv", (ret, a) -> GLShaderRoutes.uniformInts(i(a, 0), i(a, 1), components, p(a, 2)), v, s, s, p);
+        }
+        int[][] matrices = {{2, 2}, {3, 3}, {4, 4}, {2, 3}, {3, 2}, {2, 4}, {4, 2}, {3, 4}, {4, 3}};
+        for (int[] m : matrices) {
+            String suffix = m[0] == m[1] ? Integer.toString(m[0]) : m[0] + "x" + m[1];
+            int columns = m[0];
+            int rows = m[1];
+            prepare(c, "glUniformMatrix" + suffix + "fv", (ret, a) -> GLShaderRoutes.uniformMatrix(i(a, 0), i(a, 1), columns, rows, (i(a, 2) & 0xFF) != 0, p(a, 3)), v, s, s, b, p);
+        }
+        prepare(c, "glGenVertexArrays", (ret, a) -> GLShaderRoutes.genVertexArrays(i(a, 0), p(a, 1)), v, s, p);
+        prepare(c, "glDeleteVertexArrays", (ret, a) -> GLShaderRoutes.deleteVertexArrays(i(a, 0), p(a, 1)), v, s, p);
+        prepare(c, "glBindVertexArray", (ret, a) -> VkGlVertexArray.bind(i(a, 0)), v, u);
+        prepare(c, "glIsVertexArray", (ret, a) -> APIUtil.apiClosureRetP(ret, VkGlVertexArray.exists(i(a, 0)) ? 1L : 0L), b, u);
+        prepare(c, "glEnableVertexAttribArray", (ret, a) -> VkGlVertexArray.enable(i(a, 0), true), v, u);
+        prepare(c, "glDisableVertexAttribArray", (ret, a) -> VkGlVertexArray.enable(i(a, 0), false), v, u);
+        prepare(c, "glVertexAttribPointer", (ret, a) -> VkGlVertexArray.pointer(i(a, 0), i(a, 1), i(a, 2), (i(a, 3) & 0xFF) != 0, i(a, 4), p(a, 5), false), v, u, s, u, b, s, p);
+        prepare(c, "glVertexAttribIPointer", (ret, a) -> VkGlVertexArray.pointer(i(a, 0), i(a, 1), i(a, 2), false, i(a, 3), p(a, 4), true), v, u, s, u, s, p);
+        prepare(c, "glGenBuffers", (ret, a) -> GLShaderRoutes.genBuffers(i(a, 0), p(a, 1)), v, s, p);
+        prepare(c, "glDeleteBuffers", (ret, a) -> GLShaderRoutes.deleteBuffers(i(a, 0), p(a, 1)), v, s, p);
+        prepare(c, "glIsBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, VkGlBuffer.exists(i(a, 0)) ? 1L : 0L), b, u);
+        prepare(c, "glBindBuffer", (ret, a) -> GlStateManager._glBindBuffer(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glBufferData", (ret, a) -> GLShaderRoutes.bufferData(i(a, 0), p(a, 1), p(a, 2), i(a, 3)), v, u, p, p, u);
+        prepare(c, "glBufferSubData", (ret, a) -> GLShaderRoutes.bufferSubData(i(a, 0), p(a, 1), p(a, 2), p(a, 3)), v, u, p, p, p);
+        prepare(c, "glGetBufferSubData", (ret, a) -> GLShaderRoutes.getBufferSubData(i(a, 0), p(a, 1), p(a, 2), p(a, 3)), v, u, p, p, p);
+        prepare(c, "glMapBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(i(a, 0), 0L)), p, u, u);
+        prepare(c, "glMapBufferRange", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(i(a, 0), p(a, 1))), p, u, p, p, u);
+        prepare(c, "glFlushMappedBufferRange", (ret, a) -> { }, v, u, p, p);
+        prepare(c, "glUnmapBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, 1L), b, u);
+        prepare(c, "glBindBufferBase", (ret, a) -> GLShaderRoutes.bindBufferRange(i(a, 0), i(a, 1), i(a, 2), 0L, 0L), v, u, u, u);
+        prepare(c, "glBindBufferRange", (ret, a) -> GLShaderRoutes.bindBufferRange(i(a, 0), i(a, 1), i(a, 2), p(a, 3), p(a, 4)), v, u, u, u, p, p);
+        prepare(c, "glGetUniformBlockIndex", (ret, a) -> APIUtil.apiClosureRet(ret, GLShaderRoutes.blockIndex(i(a, 0), p(a, 1), false)), u, u, p);
+        prepare(c, "glUniformBlockBinding", (ret, a) -> GLShaderRoutes.blockBinding(i(a, 0), i(a, 1), i(a, 2), false), v, u, u, u);
+        prepare(c, "glGetActiveUniformBlockiv", (ret, a) -> GLShaderRoutes.activeBlockiv(i(a, 0), i(a, 1), i(a, 2), p(a, 3)), v, u, u, u, p);
+        prepare(c, "glGetActiveUniformBlockName", (ret, a) -> GLShaderRoutes.activeBlockName(i(a, 0), i(a, 1), i(a, 2), p(a, 3), p(a, 4)), v, u, u, s, p, p);
+        prepare(c, "glGetProgramResourceIndex", (ret, a) -> APIUtil.apiClosureRet(ret, GLShaderRoutes.resourceIndex(i(a, 0), i(a, 1), p(a, 2))), u, u, u, p);
+        prepare(c, "glShaderStorageBlockBinding", (ret, a) -> GLShaderRoutes.blockBinding(i(a, 0), i(a, 1), i(a, 2), true), v, u, u, u);
+        prepare(c, "glBindImageTexture", (ret, a) -> net.vulkanmod.gl.GlImageUnits.bind(i(a, 0), i(a, 1), i(a, 2)), v, u, u, s, b, s, u, u);
+        prepare(c, "glMemoryBarrier", (ret, a) -> { }, v, u);
+        prepare(c, "glDrawArrays", (ret, a) -> VkGlVertexArray.drawArrays(i(a, 0), i(a, 1), i(a, 2)), v, u, s, s);
+        prepare(c, "glDrawElements", (ret, a) -> VkGlVertexArray.drawElements(i(a, 0), i(a, 1), i(a, 2), p(a, 3)), v, u, s, u, p);
     }
 
     private static void restore(GLCapabilities capabilities) {
@@ -407,8 +789,10 @@ public final class GLRouter {
     }
 
     private static void bindTexture(int target, int name) {
-        if (target == GL_TEXTURE_2D) {
+        if (target == GL_TEXTURE_2D || typedTargets && target == GL_TEXTURE_RECTANGLE) {
             VkGlTexture.bindTexture(name);
+        } else if (typedTargets && GLTextureTargets.handles(target)) {
+            GLTextureTargets.bind(target, name);
         } else {
             JNI.callV(target, driverName(name), bindTexture);
         }
@@ -421,9 +805,26 @@ public final class GLRouter {
 
     private static void texImage2D(int target, int level, int internalFormat, int width, int height, int border,
                                    int format, int type, long pixels) {
+        if (typedTargets && target == GL_TEXTURE_RECTANGLE) {
+            target = GL_TEXTURE_2D;
+        }
+
+        if (typedTargets && GLTextureTargets.handles(target)) {
+            GLTextureTargets.texImage2D(target, level, internalFormat, width, height, format, type, pixels);
+            return;
+        }
+
         if (target != GL_TEXTURE_2D) {
             JNI.callPV(target, level, internalFormat, width, height, border, format, type, pixels, texImage2D);
             return;
+        }
+
+        if (typedTargets) {
+            net.vulkanmod.gl.GlTypedTexture integer = GLTextureTargets.integer2D(internalFormat);
+            if (integer != null) {
+                GLTextureTargets.texImage2D(integer, target, level, internalFormat, width, height, format, type, pixels);
+                return;
+            }
         }
 
         if (DEPTH_FORMATS.contains(internalFormat)) {
@@ -437,9 +838,26 @@ public final class GLRouter {
 
     private static void texSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height,
                                       int format, int type, long pixels) {
+        if (typedTargets && target == GL_TEXTURE_RECTANGLE) {
+            target = GL_TEXTURE_2D;
+        }
+
+        if (typedTargets && GLTextureTargets.handles(target)) {
+            GLTextureTargets.texSubImage2D(target, level, xOffset, yOffset, width, height, format, type, pixels);
+            return;
+        }
+
         if (target != GL_TEXTURE_2D) {
             JNI.callPV(target, level, xOffset, yOffset, width, height, format, type, pixels, texSubImage2D);
             return;
+        }
+
+        if (typedTargets) {
+            net.vulkanmod.gl.GlTypedTexture integer = GLTextureTargets.existing2D();
+            if (integer != null) {
+                GLTextureTargets.texSubImage2D(integer, target, level, xOffset, yOffset, width, height, format, type, pixels);
+                return;
+            }
         }
 
         upload(level, xOffset, yOffset, width, height, format, type, pixels);
@@ -483,14 +901,35 @@ public final class GLRouter {
     }
 
     private static void texParameteri(int target, int name, int value) {
+        if (typedTargets && target == GL_TEXTURE_RECTANGLE) {
+            target = GL_TEXTURE_2D;
+        }
+
+        if (typedTargets && (target == GL_TEXTURE_2D || GLTextureTargets.handles(target))) {
+            GLTextureTargets.parameter(target, name, value);
+        }
+
         if (target == GL_TEXTURE_2D) {
             VkGlTexture.texParameteri(target, name, value);
+        } else if (typedTargets && GLTextureTargets.handles(target)) {
+            return;
         } else {
             JNI.callV(target, name, value, texParameteri);
         }
     }
 
     private static void texParameterf(int target, int name, float value) {
+        if (typedTargets && target == GL_TEXTURE_RECTANGLE) {
+            target = GL_TEXTURE_2D;
+        }
+
+        if (typedTargets && (target == GL_TEXTURE_2D || GLTextureTargets.handles(target))) {
+            GLTextureTargets.parameter(target, name, (int) value);
+            if (target != GL_TEXTURE_2D) {
+                return;
+            }
+        }
+
         if (target != GL_TEXTURE_2D) {
             JNI.callV(target, name, value, texParameterf);
             return;
@@ -504,6 +943,13 @@ public final class GLRouter {
     }
 
     private static void generateMipmap(int target) {
+        if (typedTargets && (target == GL_TEXTURE_2D || GLTextureTargets.handles(target))) {
+            GLTextureTargets.generateMipmap(target);
+            if (target != GL_TEXTURE_2D) {
+                return;
+            }
+        }
+
         if (target == GL_TEXTURE_2D) {
             VkGlTexture.generateMipmap(target);
         } else {
@@ -525,6 +971,11 @@ public final class GLRouter {
     }
 
     private static void getIntegerv(int name, long out) {
+        if (shaderRouting && GLShaderRoutes.handlesQuery(name)) {
+            MemoryUtil.memPutInt(out, GLShaderRoutes.query(name));
+            return;
+        }
+
         switch (name) {
             case GL_TEXTURE_BINDING_2D -> MemoryUtil.memPutInt(out, VkGlTexture.getBoundTextureId());
             case GL_ACTIVE_TEXTURE -> MemoryUtil.memPutInt(out, GL_TEXTURE0 + VkGlTexture.getActiveTexture());

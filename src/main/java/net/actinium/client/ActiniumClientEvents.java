@@ -31,6 +31,13 @@ public final class ActiniumClientEvents {
     }
 
     @SubscribeEvent
+    public static void onRenderGui(net.neoforged.neoforge.client.event.RenderGuiEvent.Post event) {
+        if (net.actinium.dev.GlProgramSelfTest.enabled()) {
+            net.actinium.dev.GlProgramSelfTest.render();
+        }
+    }
+
+    @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
         if (!InteropSelfTest.hasRun()) {
             if (net.actinium.ActiniumConfig.glContextBridge.get()) {

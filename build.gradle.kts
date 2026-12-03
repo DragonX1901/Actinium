@@ -112,6 +112,9 @@ neoForge {
             if (project.hasProperty("glSelfTest")) {
                 systemProperty("actinium.glSelfTest", "true")
             }
+            if (project.hasProperty("glProgramTest")) {
+                systemProperty("actinium.glProgramTest", "true")
+            }
 
             // Run Actinium as the renderer instead of as a layer over VulkanMod:
             //   ./gradlew runClient -Prenderer
@@ -401,6 +404,22 @@ tasks.register<JavaExec>("checkShaders") {
     systemProperty("org.lwjgl.system.stackSize", "1024")
     (project.findProperty("shaderDump") as String?)?.let { systemProperty("actinium.shaderDump", it) }
     args((project.findProperty("shaderJars") as String? ?: "").split(",").filter { it.isNotBlank() })
+}
+
+tasks.register<JavaExec>("checkGlPrograms") {
+    group = "verification"
+    description = "Converts raw OpenGL shader programs to Vulkan GLSL and compiles them for common vertex formats."
+    mainClass = "net.actinium.dev.GlProgramConverterCheck"
+    classpath = sourceSets.main.get().runtimeClasspath + smokeTestRuntime
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    systemProperty("org.lwjgl.system.stackSize", "1024")
+    (project.findProperty("dumpFailures") as String?)?.let { systemProperty("actinium.dumpFailures", it) }
+    (project.findProperty("dumpCase") as String?)?.let { systemProperty("actinium.dumpCase", it) }
+    (project.findProperty("includeJars") as String?)?.let { systemProperty("actinium.includeJars", it) }
+    if (project.hasProperty("includeCore")) {
+        systemProperty("actinium.includeCore", "true")
+    }
+    args = (project.findProperty("jars") as String? ?: "").split(",").filter { it.isNotBlank() }
 }
 
 tasks.register<JavaExec>("shaderCorpus") {

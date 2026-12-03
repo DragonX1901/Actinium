@@ -46,16 +46,16 @@ side = "CLIENT"
 
 [[dependencies."${mod_id}"]]
 modId = "iris"
-type = "incompatible"
-reason = "Iris renders through OpenGL; Actinium renders through Vulkan."
+type = "optional"
+reason = "Iris needs the Actinium Shaders add-on to run on Actinium."
 versionRange = "*"
 ordering = "NONE"
 side = "CLIENT"
 
 [[dependencies."${mod_id}"]]
 modId = "sodium"
-type = "incompatible"
-reason = "Sodium replaces the chunk renderer that Actinium's Vulkan renderer also replaces."
+type = "optional"
+reason = "Sodium replaces the chunk renderer Actinium also replaces; install the Actinium Shaders add-on to run them together."
 versionRange = "*"
 ordering = "NONE"
 side = "CLIENT"

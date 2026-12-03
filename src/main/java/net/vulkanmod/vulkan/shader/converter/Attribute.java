@@ -10,6 +10,7 @@ public class Attribute implements GLSLParser.Node {
    int explicitLocation = -1;
    int arraySize;
    String qualifiers = "";
+   boolean unmatched;
 
    public Attribute(String ioType, String type, String id) {
       switch (ioType) {
@@ -50,9 +51,17 @@ public class Attribute implements GLSLParser.Node {
       return columns * Math.max(arraySize, 1);
    }
 
+   public void markUnmatched() {
+      this.unmatched = true;
+   }
+
    @Override
    public String getStringValue() {
       String array = this.arraySize > 0 ? "[%d]".formatted(this.arraySize) : "";
+      if (this.unmatched) {
+         return this.arraySize > 0 ? "%s %s%s;\n".formatted(this.type, this.id, array) : "%s %s = %s(0);\n".formatted(this.type, this.id, this.type);
+      }
+
       return "layout(location = %d) %s%s %s %s%s;\n".formatted(this.location, this.qualifiers, this.ioType, this.type, this.id, array);
    }
 }

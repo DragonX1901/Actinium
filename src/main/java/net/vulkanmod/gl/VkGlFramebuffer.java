@@ -17,6 +17,8 @@ public class VkGlFramebuffer {
    Framebuffer framebuffer;
    RenderPass renderPass;
    VulkanImage colorAttachment;
+   final VulkanImage[] extraColorAttachments = new VulkanImage[7];
+   int[] drawBuffers = {36064};
    VulkanImage depthAttachment;
    boolean needsUpdate;
 
@@ -102,7 +104,7 @@ public class VkGlFramebuffer {
    }
 
    public static void framebufferTexture2D(int target, int attachment, int texTarget, int texture, int level) {
-      if (attachment != 36064 && attachment != 36096) {
+      if ((attachment < 36064 || attachment > 36071) && attachment != 36096) {
          throw new UnsupportedOperationException();
       }
 
@@ -116,14 +118,18 @@ public class VkGlFramebuffer {
 
       boundFramebuffer.setAttachmentTexture(attachment, texture);
       boundFramebuffer.create();
-      beginRendering(boundFramebuffer);
+      if (boundFramebuffer.framebuffer != null) {
+         beginRendering(boundFramebuffer);
+      }
    }
 
    public static void framebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) {
       if (boundFramebuffer != null) {
          boundFramebuffer.setAttachmentRenderbuffer(attachment, renderbuffer);
          boundFramebuffer.create();
-         beginRendering(boundFramebuffer);
+         if (boundFramebuffer.framebuffer != null) {
+            beginRendering(boundFramebuffer);
+         }
       }
    }
 
@@ -204,6 +210,11 @@ public class VkGlFramebuffer {
             this.setDepthAttachment(image);
             break;
          default:
+            if (attachment > 36064 && attachment <= 36071) {
+               this.extraColorAttachments[attachment - 36065] = image;
+               break;
+            }
+
             throw new IllegalStateException("Unexpected value: " + attachment);
       }
 
@@ -218,17 +229,59 @@ public class VkGlFramebuffer {
       this.depthAttachment = image;
    }
 
+   public static void drawBuffers(int[] buffers) {
+      if (boundFramebuffer != null && !java.util.Arrays.equals(boundFramebuffer.drawBuffers, buffers)) {
+         boundFramebuffer.drawBuffers = buffers.clone();
+         boundFramebuffer.create();
+         if (boundFramebuffer.framebuffer != null) {
+            beginRendering(boundFramebuffer);
+         }
+      }
+   }
+
+   private VulkanImage attachmentFor(int buffer) {
+      if (buffer == 36064) {
+         return this.colorAttachment;
+      }
+
+      return buffer > 36064 && buffer <= 36071 ? this.extraColorAttachments[buffer - 36065] : null;
+   }
+
    public void create() {
-      if (this.colorAttachment != null) {
+      VulkanImage[] slots = new VulkanImage[this.drawBuffers.length];
+      VulkanImage first = null;
+      int used = 0;
+      for (int i = 0; i < slots.length; i++) {
+         VulkanImage image = this.attachmentFor(this.drawBuffers[i]);
+         if (image != null && first != null && (image.width != first.width || image.height != first.height || image.samples != first.samples)) {
+            image = null;
+         }
+
+         if (image != null) {
+            first = first == null ? image : first;
+            slots[i] = image;
+            used = i + 1;
+         }
+      }
+
+      VulkanImage depthImage = this.depthAttachment;
+      if (depthImage != null && first != null && (depthImage.width != first.width || depthImage.height != first.height || depthImage.samples != first.samples)) {
+         depthImage = null;
+      }
+
+      if (first != null || depthImage != null) {
          if (this.framebuffer != null) {
             this.cleanUp(false);
          }
 
-         boolean hasDepthImage = this.depthAttachment != null;
-         VulkanImage depthImage = this.depthAttachment;
-         this.framebuffer = Framebuffer.builder(this.colorAttachment, depthImage).build();
+         boolean hasDepthImage = depthImage != null;
+         this.framebuffer = Framebuffer.builder(first, depthImage)
+            .setColorSlots(java.util.Arrays.copyOf(slots, used))
+            .build();
          RenderPass.Builder builder = RenderPass.builder(this.framebuffer);
-         builder.getColorAttachmentInfo().setLoadOp(0).setFinalLayout(5);
+         if (builder.getColorAttachmentInfo() != null) {
+            builder.getColorAttachmentInfo().setLoadOp(0).setFinalLayout(5);
+         }
          if (hasDepthImage) {
             builder.getDepthAttachmentInfo().setOps(0, 0);
          }

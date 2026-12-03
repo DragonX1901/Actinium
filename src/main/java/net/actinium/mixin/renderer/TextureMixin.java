@@ -30,11 +30,15 @@ public abstract class TextureMixin {
 
     @Inject(method = "_deleteTexture(I)V", at = @At("HEAD"), cancellable = true, remap = false)
     private static void actinium$deleteTexture(int name, CallbackInfo ci) {
+        net.actinium.interop.ActiniumGL.glDeleteTexture(name);
         ci.cancel();
     }
 
     @Inject(method = "_deleteTextures([I)V", at = @At("HEAD"), cancellable = true, remap = false)
     private static void actinium$deleteTextures(int[] names, CallbackInfo ci) {
+        for (int name : names) {
+            net.actinium.interop.ActiniumGL.glDeleteTexture(name);
+        }
         ci.cancel();
     }
 

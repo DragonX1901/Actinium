@@ -349,7 +349,14 @@ public final class VkContext {
                     .pQueuePriorities(stack.floats(1.0f));
         }
 
+        VkPhysicalDeviceFeatures supported = VkPhysicalDeviceFeatures.calloc(stack);
+        vkGetPhysicalDeviceFeatures(physicalDevice, supported);
         VkPhysicalDeviceFeatures features = VkPhysicalDeviceFeatures.calloc(stack)
+                .geometryShader(supported.geometryShader())
+                .fragmentStoresAndAtomics(supported.fragmentStoresAndAtomics())
+                .vertexPipelineStoresAndAtomics(supported.vertexPipelineStoresAndAtomics())
+                .shaderStorageImageReadWithoutFormat(supported.shaderStorageImageReadWithoutFormat())
+                .shaderStorageImageWriteWithoutFormat(supported.shaderStorageImageWriteWithoutFormat())
 
                 .multiDrawIndirect(true)
                 .drawIndirectFirstInstance(true)

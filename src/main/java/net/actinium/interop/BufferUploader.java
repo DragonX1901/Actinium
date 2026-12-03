@@ -48,13 +48,19 @@ final class BufferUploader {
                     .size(size)
                     .usage(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
                             | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-                            | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                            | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                            | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+                            | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
+                            | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                            | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT
+                            | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT)
                     .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
 
             VmaAllocationCreateInfo allocInfo = VmaAllocationCreateInfo.calloc(stack)
                     .usage(streaming ? Vma.VMA_MEMORY_USAGE_AUTO_PREFER_HOST : Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
             if (streaming) {
-                allocInfo.flags(Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
+                allocInfo.flags((buffer.readable ? Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT
+                        : Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT)
                         | Vma.VMA_ALLOCATION_CREATE_MAPPED_BIT);
             }
 
@@ -84,6 +90,20 @@ final class BufferUploader {
         } else {
             stagedCopy(ctx, buffer, offset, data);
         }
+    }
+
+    static boolean read(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer, long offset, ByteBuffer out) {
+        if (buffer.vkBuffer == VK_NULL_HANDLE || !buffer.persistentlyMapped || offset < 0 || offset + out.remaining() > buffer.size) {
+            return false;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            PointerBuffer pData = stack.mallocPointer(1);
+            Vma.vmaMapMemory(ctx.allocator(), buffer.allocation, pData);
+            Vma.vmaInvalidateAllocation(ctx.allocator(), buffer.allocation, offset, out.remaining());
+            memCopy(pData.get(0) + offset, org.lwjgl.system.MemoryUtil.memAddress(out), out.remaining());
+            Vma.vmaUnmapMemory(ctx.allocator(), buffer.allocation);
+        }
+        return true;
     }
 
     private static void writeMapped(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer, long offset, ByteBuffer data) {

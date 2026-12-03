@@ -21,6 +21,7 @@ import org.slf4j.LoggerFactory;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.lwjgl.vulkan.VK10.*;
 
@@ -50,7 +51,8 @@ final class PipelineBuilder {
 
         long start = System.nanoTime();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
+            boolean geometry = program.geometryModule != VK_NULL_HANDLE;
+            VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(geometry ? 3 : 2, stack);
             stages.get(0).sType$Default()
                     .stage(VK_SHADER_STAGE_VERTEX_BIT)
                     .module(program.vertexModule)
@@ -59,8 +61,14 @@ final class PipelineBuilder {
                     .stage(VK_SHADER_STAGE_FRAGMENT_BIT)
                     .module(program.fragmentModule)
                     .pName(stack.UTF8("main"));
+            if (geometry) {
+                stages.get(2).sType$Default()
+                        .stage(VK_SHADER_STAGE_GEOMETRY_BIT)
+                        .module(program.geometryModule)
+                        .pName(stack.UTF8("main"));
+            }
 
-            VkPipelineVertexInputStateCreateInfo vertexInput = vertexInputState(stack, state);
+            VkPipelineVertexInputStateCreateInfo vertexInput = vertexInputState(stack, state, program);
 
             VkPipelineInputAssemblyStateCreateInfo inputAssembly =
                     VkPipelineInputAssemblyStateCreateInfo.calloc(stack)
@@ -86,7 +94,7 @@ final class PipelineBuilder {
 
             VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo.calloc(stack)
                     .sType$Default()
-                    .rasterizationSamples(VK_SAMPLE_COUNT_1_BIT)
+                    .rasterizationSamples(FramebufferCache.passInfo(renderPass).samples())
                     .sampleShadingEnable(false);
 
             VkPipelineDepthStencilStateCreateInfo depthStencil = VkPipelineDepthStencilStateCreateInfo.calloc(stack)
@@ -97,17 +105,20 @@ final class PipelineBuilder {
                     .depthBoundsTestEnable(false)
                     .stencilTestEnable(false);
 
+            int colours = FramebufferCache.passInfo(renderPass).colours();
             VkPipelineColorBlendAttachmentState.Buffer blendAttachment =
-                    VkPipelineColorBlendAttachmentState.calloc(1, stack);
-            blendAttachment.get(0)
-                    .blendEnable(key.blend())
-                    .srcColorBlendFactor(blendFactor(key.blendSrcRgb()))
-                    .dstColorBlendFactor(blendFactor(key.blendDstRgb()))
-                    .colorBlendOp(blendOp(key.blendEq()))
-                    .srcAlphaBlendFactor(blendFactor(key.blendSrcAlpha()))
-                    .dstAlphaBlendFactor(blendFactor(key.blendDstAlpha()))
-                    .alphaBlendOp(blendOp(key.blendEq()))
-                    .colorWriteMask(colorWriteMask(key.colorMask()));
+                    VkPipelineColorBlendAttachmentState.calloc(colours, stack);
+            for (int i = 0; i < colours; i++) {
+                blendAttachment.get(i)
+                        .blendEnable(key.blend())
+                        .srcColorBlendFactor(blendFactor(key.blendSrcRgb()))
+                        .dstColorBlendFactor(blendFactor(key.blendDstRgb()))
+                        .colorBlendOp(blendOp(key.blendEq()))
+                        .srcAlphaBlendFactor(blendFactor(key.blendSrcAlpha()))
+                        .dstAlphaBlendFactor(blendFactor(key.blendDstAlpha()))
+                        .alphaBlendOp(blendOp(key.blendEq()))
+                        .colorWriteMask(colorWriteMask(key.colorMask()));
+            }
 
             VkPipelineColorBlendStateCreateInfo colorBlend = VkPipelineColorBlendStateCreateInfo.calloc(stack)
                     .sType$Default()
@@ -155,7 +166,8 @@ final class PipelineBuilder {
     private record Attribute(int location, int binding, int format, long offset) {
     }
 
-    private static VkPipelineVertexInputStateCreateInfo vertexInputState(MemoryStack stack, ActiniumGLState state) {
+    private static VkPipelineVertexInputStateCreateInfo vertexInputState(MemoryStack stack, ActiniumGLState state,
+                                                                         ActiniumGLState.GLProgram program) {
         ActiniumGLState.GLVertexArray vao = state.vertexArray(state.boundVertexArray());
         if (vao == null) {
             return VkPipelineVertexInputStateCreateInfo.calloc(stack).sType$Default();
@@ -175,6 +187,63 @@ final class PipelineBuilder {
                 bindingBuffers.add(attrib.buffer);
             }
             attributes.add(new Attribute(location, binding, vertexFormat(attrib), attrib.offset));
+        }
+
+        if (!bindingBuffers.isEmpty()) {
+            List<Attribute> original = new ArrayList<>(attributes);
+            for (Map.Entry<Integer, String> semantic : program.vertexInputSemantics.entrySet()) {
+                int source = -1;
+                for (int index = 0; index < vao.elementNames.length; index++) {
+                    if (semantic.getValue().equals(vao.elementNames[index]) && vao.attribs[index] != null && vao.attribs[index].enabled) {
+                        source = index;
+                        break;
+                    }
+                }
+                if (source < 0 || source == semantic.getKey()) {
+                    continue;
+                }
+                Attribute from = null;
+                for (Attribute attribute : original) {
+                    if (attribute.location() == source) {
+                        from = attribute;
+                    }
+                }
+                if (from == null) {
+                    continue;
+                }
+                int target = semantic.getKey();
+                attributes.removeIf(attribute -> attribute.location() == target);
+                attributes.add(new Attribute(target, from.binding(), from.format(), from.offset()));
+            }
+
+            long firstOffset = attributes.get(0).offset();
+            for (Map.Entry<Integer, String> input : program.vertexInputKinds.entrySet()) {
+                boolean provided = false;
+                for (Attribute attribute : attributes) {
+                    if (attribute.location() == input.getKey()) {
+                        provided = true;
+                        break;
+                    }
+                }
+                if (!provided) {
+                    int format = switch (input.getValue()) {
+                        case "i" -> VK_FORMAT_R8G8B8A8_SINT;
+                        case "u" -> VK_FORMAT_R8G8B8A8_UINT;
+                        default -> VK_FORMAT_R8G8B8A8_UNORM;
+                    };
+                    attributes.add(new Attribute(input.getKey(), attributes.get(0).binding(), format, firstOffset));
+                }
+            }
+        }
+
+        for (int i = 0; i < attributes.size(); i++) {
+            Attribute attribute = attributes.get(i);
+            if ("f".equals(program.vertexInputKinds.get(attribute.location()))) {
+                int scaled = scaledFormat(attribute.format());
+                if (scaled != attribute.format()) {
+                    attributes.set(i, new Attribute(attribute.location(), attribute.binding(), scaled, attribute.offset()));
+                }
+            }
         }
 
         VkVertexInputBindingDescription.Buffer bindings =
@@ -213,6 +282,16 @@ final class PipelineBuilder {
                 .sType$Default()
                 .pVertexBindingDescriptions(bindings)
                 .pVertexAttributeDescriptions(attrs);
+    }
+
+    private static int scaledFormat(int format) {
+        return switch (format) {
+            case VK_FORMAT_R8_UINT, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8B8_UINT, VK_FORMAT_R8G8B8A8_UINT,
+                 VK_FORMAT_R8_SINT, VK_FORMAT_R8G8_SINT, VK_FORMAT_R8G8B8_SINT, VK_FORMAT_R8G8B8A8_SINT,
+                 VK_FORMAT_R16_UINT, VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16B16_UINT, VK_FORMAT_R16G16B16A16_UINT,
+                 VK_FORMAT_R16_SINT, VK_FORMAT_R16G16_SINT, VK_FORMAT_R16G16B16_SINT, VK_FORMAT_R16G16B16A16_SINT -> format - 2;
+            default -> format;
+        };
     }
 
     private static int vertexFormat(ActiniumGLState.VertexAttrib a) {

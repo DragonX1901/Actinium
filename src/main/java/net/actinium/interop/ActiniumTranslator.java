@@ -58,6 +58,7 @@ public final class ActiniumTranslator {
     private long boundPipeline;
     private long boundLayout;
     private long boundSet;
+    private int boundDynamicOffset = -1;
     private final long[] boundVertexBuffers = new long[ActiniumGLState.MAX_VERTEX_ATTRIBS];
     private int boundVertexBufferCount = -1;
     private final long[] vertexBufferScratch = new long[ActiniumGLState.MAX_VERTEX_ATTRIBS];
@@ -74,6 +75,7 @@ public final class ActiniumTranslator {
         boundPipeline = VK_NULL_HANDLE;
         boundLayout = VK_NULL_HANDLE;
         boundSet = VK_NULL_HANDLE;
+        boundDynamicOffset = -1;
         boundVertexBufferCount = -1;
         dynamicStateValid = false;
         boundLineWidth = Float.NaN;
@@ -163,12 +165,34 @@ public final class ActiniumTranslator {
         UniformRing.destroy(backend);
         QuadIndexBuffer.destroy(backend);
         SamplerCache.destroy(backend);
+        TypedTextures.destroy(backend);
         TransferQueue.destroy(backend);
         PipelineBuilder.destroy(backend);
     }
 
     public void bindFramebuffer(int name) {
         if (passOpen && name != activeFramebuffer) {
+            endActivePass();
+        }
+    }
+
+    public void blitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
+        ActiniumGLState state = ActiniumGLState.get();
+        ActiniumGLState.GLFramebuffer source = state.framebuffer(state.boundReadFramebuffer());
+        ActiniumGLState.GLFramebuffer destination = state.framebuffer(state.boundDrawFramebuffer());
+        VulkanBackend backend = VulkanBackend.get();
+        if (source == null || destination == null || source == destination || backend == null || !backend.ownsRenderPasses()) {
+            return;
+        }
+        endActivePass();
+        VkCommandBuffer cmd = resolveCommandBuffer();
+        if (cmd != null) {
+            FramebufferCache.blit(cmd, source, destination, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
+        }
+    }
+
+    public void framebufferChanged(int name) {
+        if (passOpen && name == activeFramebuffer) {
             endActivePass();
         }
     }
@@ -270,12 +294,17 @@ public final class ActiniumTranslator {
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             int count = 0;
+            ActiniumGLState.GLFramebuffer clearTarget = activeFramebuffer > 0 ? state.framebuffer(activeFramebuffer) : null;
+            int colours = clearTarget != null ? FramebufferCache.colours(clearTarget).size() : 1;
+            int layers = clearTarget != null ? FramebufferCache.layers(clearTarget) : 1;
             org.lwjgl.vulkan.VkClearAttachment.Buffer attachments =
-                    org.lwjgl.vulkan.VkClearAttachment.calloc(2, stack);
+                    org.lwjgl.vulkan.VkClearAttachment.calloc(colours + 1, stack);
             if ((mask & GL_COLOR_BUFFER_BIT) != 0) {
-                attachments.get(count).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).colorAttachment(0)
-                        .clearValue().color().float32(stack.floats(red, green, blue, alpha));
-                count++;
+                for (int c = 0; c < colours; c++) {
+                    attachments.get(count).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).colorAttachment(c)
+                            .clearValue().color().float32(stack.floats(red, green, blue, alpha));
+                    count++;
+                }
             }
             if ((mask & GL_DEPTH_BUFFER_BIT) != 0) {
                 attachments.get(count).aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT)
@@ -289,12 +318,40 @@ public final class ActiniumTranslator {
 
             org.lwjgl.vulkan.VkClearRect.Buffer rect = org.lwjgl.vulkan.VkClearRect.calloc(1, stack)
                     .baseArrayLayer(0)
-                    .layerCount(1);
-            rect.rect().offset().set(Math.max(0, viewport[0]), Math.max(0, viewport[1]));
-            rect.rect().extent().set(viewport[2], viewport[3]);
+                    .layerCount(layers);
+            int x = Math.max(0, viewport[0]);
+            int y = Math.max(0, viewport[1]);
+            int width = viewport[2];
+            int height = viewport[3];
+            ActiniumGLState.GLTexture colour = clearTarget != null ? FramebufferCache.reference(clearTarget) : null;
+            if (colour != null) {
+                x = Math.min(x, colour.width);
+                y = Math.min(y, colour.height);
+                width = Math.min(width, colour.width - x);
+                height = Math.min(height, colour.height - y);
+                if (width <= 0 || height <= 0) {
+                    return;
+                }
+            }
+            rect.rect().offset().set(x, y);
+            rect.rect().extent().set(width, height);
 
             vkCmdClearAttachments(cmd, attachments, rect);
         }
+    }
+
+    public void flushForReadback() {
+        VulkanBackend backend = VulkanBackend.get();
+        if (backend == null) {
+            return;
+        }
+        if (backend.ownsRenderPasses() && passOpen) {
+            endActivePass();
+        }
+        if (!net.actinium.ActiniumClient.flushMidFrame()) {
+            vkDeviceWaitIdle(backend.device());
+        }
+        invalidateBindings();
     }
 
     public void invalidateProgram(int program) {
@@ -461,13 +518,15 @@ public final class ActiniumTranslator {
         }
 
         long descriptorSet = DescriptorAllocator.setFor(state);
+        int dynamicOffset = bound != null && bound.uniformStaging != null ? bound.dynamicOffset : -1;
         if (descriptorSet != VK_NULL_HANDLE && bound != null
-                && (descriptorSet != boundSet || bound.pipelineLayout != boundLayout)) {
+                && (descriptorSet != boundSet || bound.pipelineLayout != boundLayout || dynamicOffset != boundDynamicOffset)) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                        bound.pipelineLayout, 0, stack.longs(descriptorSet), null);
+                        bound.pipelineLayout, 0, stack.longs(descriptorSet), dynamicOffset >= 0 ? stack.ints(dynamicOffset) : null);
             }
             boundSet = descriptorSet;
+            boundDynamicOffset = dynamicOffset;
             boundLayout = bound.pipelineLayout;
         }
         return true;

@@ -10,6 +10,7 @@ import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.texture.ImageUtil;
 import net.vulkanmod.vulkan.texture.SamplerManager;
 import net.vulkanmod.vulkan.texture.VTextureSelector;
+import net.vulkanmod.vulkan.texture.VulkanImage;
 import net.vulkanmod.vulkan.util.ColorUtil;
 import org.lwjgl.system.MemoryUtil;
 import org.spongepowered.asm.mixin.Final;
@@ -86,7 +87,9 @@ public abstract class MNativeImage {
       RenderSystem.assertOnRenderThreadOrInit();
       VTextureSelector.uploadSubTexture(level, widthIn, heightIn, xOffset, yOffset, unpackSkipRows, unpackSkipPixels, this.getWidth(), this.buffer);
       long sampler = SamplerManager.getSampler(clamp, blur, 100);
-      VTextureSelector.getBoundTexture().setSampler(sampler);
+      VulkanImage image = VTextureSelector.getBoundTexture();
+      image.setSampler(sampler);
+      VkGlTexture.setBoundClamp(image, clamp);
       if (autoClose) {
          this.close();
       }

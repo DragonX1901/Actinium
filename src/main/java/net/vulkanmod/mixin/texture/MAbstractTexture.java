@@ -38,7 +38,7 @@ public abstract class MAbstractTexture {
       VkGlTexture glTexture = VkGlTexture.getTexture(this.getId());
       VulkanImage vulkanImage = glTexture != null ? glTexture.getVulkanImage() : null;
       if (vulkanImage != null) {
-         long sampler = SamplerManager.getSampler(true, this.blur, 100);
+         long sampler = SamplerManager.getSampler(glTexture.isClamp(), this.blur, 100);
          vulkanImage.setSampler(sampler);
       }
    }

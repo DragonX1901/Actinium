@@ -76,7 +76,7 @@ public abstract class FramebufferMixin {
                                                  int sourceY1, int destX0, int destY0, int destX1,
                                                  int destY1, int mask, int filter,
                                                  CallbackInfo ci) {
-        GlEmulation.unported("framebuffer blit");
+        net.actinium.interop.ActiniumGL.glBlitFramebuffer(sourceX0, sourceY0, sourceX1, sourceY1, destX0, destY0, destX1, destY1, mask, filter);
         ci.cancel();
     }
 

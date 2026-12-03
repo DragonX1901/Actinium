@@ -25,11 +25,88 @@ public final class ActiniumGL {
     }
 
     public static void glBindTexture(int target, int texture) {
-        state().bindTexture(target, texture);
+        if (TypedTextures.handles(target)) {
+            TypedTextures.bind(target, texture);
+            return;
+        }
+        state().bindTexture(target == 0x84F5 ? GLConstants.GL_TEXTURE_2D : target, texture);
+    }
+
+    public static void glTexImage1D(int target, int level, int internalFormat, int width, int format, int type, long pixels) {
+        TypedTextures.texImage1D(target, level, internalFormat, width, format, type, pixels);
+    }
+
+    public static void glTexSubImage1D(int target, int level, int x, int width, int format, int type, long pixels) {
+        TypedTextures.texSubImage1D(target, level, x, width, format, type, pixels);
+    }
+
+    public static void glTexImage3D(int target, int level, int internalFormat, int width, int height, int depth, int format, int type, long pixels) {
+        TypedTextures.texImage3D(target, level, internalFormat, width, height, depth, format, type, pixels);
+    }
+
+    public static void glTexSubImage3D(int target, int level, int x, int y, int z, int width, int height, int depth, int format, int type, long pixels) {
+        TypedTextures.texSubImage3D(target, level, x, y, z, width, height, depth, format, type, pixels);
+    }
+
+    public static void glTexStorage(int target, int levels, int internalFormat, int width, int height, int depth) {
+        if (TypedTextures.handles(target)) {
+            TypedTextures.texStorage(target, levels, internalFormat, width, height, depth);
+            return;
+        }
+        int w = width;
+        int h = height;
+        boolean integer = TypedTextures.isInteger(internalFormat);
+        for (int level = 0; level < Math.max(1, levels); level++) {
+            glTexImage2D(GLConstants.GL_TEXTURE_2D, level, internalFormat, w, h, 0, integer ? 0x8D99 : 0x1908, integer ? 0x1404 : 0x1401, null);
+            w = Math.max(1, w / 2);
+            h = Math.max(1, h / 2);
+        }
+    }
+
+    public static void glTexStorageMultisample(int target, int samples, int internalFormat, int width, int height, int depth) {
+        TypedTextures.texStorageMultisample(target, samples, internalFormat, width, height, depth);
+    }
+
+    public static void glTexBuffer(int internalFormat, int buffer, long offset, long size) {
+        TypedTextures.texBuffer(internalFormat, buffer, offset, size);
+    }
+
+    public static void glGenerateMipmap(int target) {
+        TypedTextures.generateMipmap(target == 0x84F5 ? GLConstants.GL_TEXTURE_2D : target);
     }
 
     public static void glActiveTexture(int unit) {
         state().activeTexture(unit);
+    }
+
+    public static void glBlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
+        translator().blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
+    }
+
+    public static void glDrawBuffers(int[] buffers) {
+        ActiniumGLState.GLFramebuffer framebuffer = state().framebuffer(state().boundDrawFramebuffer());
+        if (framebuffer == null || java.util.Arrays.equals(framebuffer.drawBuffers, buffers)) {
+            return;
+        }
+        translator().framebufferChanged(state().boundDrawFramebuffer());
+        framebuffer.drawBuffers = buffers.clone();
+    }
+
+    public static void glDeleteTexture(int name) {
+        if (name == 0) {
+            return;
+        }
+        TypedTextures.delete(name);
+        ActiniumGLState.GLTexture texture = state().deleteTexture(name);
+        if (texture != null) {
+            FramebufferCache.forgetView(texture.vkImageView);
+        }
+        if (texture != null && !texture.borrowed) {
+            DeferredDestroy.image(texture.vkImage, texture.allocation, texture.vkImageView);
+            texture.vkImage = 0L;
+            texture.vkImageView = 0L;
+            texture.allocation = 0L;
+        }
     }
 
     public static int glGenTextures() {
@@ -37,6 +114,14 @@ public final class ActiniumGL {
     }
 
     public static void glTexParameteri(int target, int pname, int param) {
+        if (target == 0x84F5) {
+            target = GLConstants.GL_TEXTURE_2D;
+        }
+        if (TypedTextures.handles(target)) {
+            TypedTextures.parameter(target, pname, param);
+            return;
+        }
+        TypedTextures.parameter(target, pname, param);
         ActiniumGLState.GLTexture tex = state().texture(state().boundTexture(state().activeTextureUnit()));
         if (tex == null) {
             return;
@@ -54,6 +139,19 @@ public final class ActiniumGL {
 
     public static void glTexImage2D(int target, int level, int internalFormat, int width, int height,
                                     int border, int format, int type, ByteBuffer pixels) {
+        long address = pixels != null ? org.lwjgl.system.MemoryUtil.memAddress(pixels) : 0L;
+        if (TypedTextures.handles(target)) {
+            TypedTextures.Texture typed = TypedTextures.bound(target);
+            if (typed != null) {
+                TypedTextures.texImage2D(typed, target, level, internalFormat, width, height, format, type, address);
+            }
+            return;
+        }
+        TypedTextures.Texture integer = TypedTextures.integer2D(internalFormat);
+        if (integer != null) {
+            TypedTextures.texImage2D(integer, GLConstants.GL_TEXTURE_2D, level, internalFormat, width, height, format, type, address);
+            return;
+        }
         ActiniumGLState.GLTexture tex = state().texture(state().boundTexture(state().activeTextureUnit()));
         if (tex == null) {
             LOGGER.warn("glTexImage2D with no texture bound");
@@ -65,6 +163,14 @@ public final class ActiniumGL {
     public static void glTexSubImage2D(int target, int level, int xOffset, int yOffset,
                                        int width, int height, int format, int type,
                                        ByteBuffer pixels) {
+        long address = pixels != null ? org.lwjgl.system.MemoryUtil.memAddress(pixels) : 0L;
+        TypedTextures.Texture typed = TypedTextures.handles(target) ? TypedTextures.bound(target) : TypedTextures.existing2D();
+        if (TypedTextures.handles(target) || typed != null) {
+            if (typed != null) {
+                TypedTextures.texSubImage2D(typed, target, level, xOffset, yOffset, width, height, format, type, address);
+            }
+            return;
+        }
         ActiniumGLState.GLTexture tex = state().texture(state().boundTexture(state().activeTextureUnit()));
         if (tex == null) {
             LOGGER.warn("glTexSubImage2D with no texture bound");
@@ -82,25 +188,60 @@ public final class ActiniumGL {
     }
 
     public static void glBufferData(int target, ByteBuffer data, int usage) {
-        int name = switch (target) {
-            case GLConstants.GL_ELEMENT_ARRAY_BUFFER -> state().boundElementArrayBuffer();
-            case GLConstants.GL_UNIFORM_BUFFER -> state().boundUniformBuffer();
-            default -> state().boundArrayBuffer();
-        };
+        int name = state().boundBuffer(target);
         ActiniumGLState.GLBuffer buf = state().buffer(name);
         if (buf == null) {
             LOGGER.warn("glBufferData with no buffer bound to 0x{}", Integer.toHexString(target));
             return;
         }
-        translator().uploadBuffer(buf, data, usage);
+        buf.readable |= target == GLConstants.GL_UNIFORM_BUFFER || target == 0x90D2 || target == 0x92C0;
+        translator().uploadBuffer(buf, data, buf.readable ? GLConstants.GL_DYNAMIC_DRAW : usage);
+    }
+
+    public static void glBindBufferRange(int target, int index, int buffer, long offset, long size) {
+        state().bindBufferRange(target, index, buffer, offset, size);
+    }
+
+    public static void glBindImageTexture(int unit, int texture, int level) {
+        state().bindImageTexture(unit, texture, level);
+    }
+
+    public static void glGetBufferSubData(int target, long offset, ByteBuffer out) {
+        ActiniumGLState.GLBuffer buf = state().buffer(state().boundBuffer(target));
+        net.actinium.backend.VulkanBackend backend = net.actinium.backend.VulkanBackend.get();
+        if (buf == null || backend == null) {
+            return;
+        }
+        translator().flushForReadback();
+        BufferUploader.read(backend, buf, offset, out);
+    }
+
+    public static int glGetBlockIndex(int program, CharSequence name, boolean storage) {
+        ActiniumGLState.GLProgram object = state().program(program);
+        if (object == null) {
+            return -1;
+        }
+        return (storage ? object.storageBlockNames : object.uniformBlockNames).indexOf(name.toString());
+    }
+
+    public static void glBlockBinding(int program, int index, int binding, boolean storage) {
+        ActiniumGLState.GLProgram object = state().program(program);
+        if (object == null) {
+            return;
+        }
+        int[] points = storage ? object.storageBlockPoints : object.uniformBlockPoints;
+        if (index >= 0 && index < points.length) {
+            points[index] = binding;
+        }
+    }
+
+    public static int glUniformBlockSize(int program, int index) {
+        ActiniumGLState.GLProgram object = state().program(program);
+        return object == null || index < 0 || index >= object.uniformBlockSizes.size() ? 0 : object.uniformBlockSizes.get(index);
     }
 
     public static void glBufferSubData(int target, long offset, ByteBuffer data) {
-        int name = switch (target) {
-            case GLConstants.GL_ELEMENT_ARRAY_BUFFER -> state().boundElementArrayBuffer();
-            case GLConstants.GL_UNIFORM_BUFFER -> state().boundUniformBuffer();
-            default -> state().boundArrayBuffer();
-        };
+        int name = state().boundBuffer(target);
         ActiniumGLState.GLBuffer buf = state().buffer(name);
         if (buf != null) {
             translator().updateBuffer(buf, offset, data);
@@ -324,6 +465,10 @@ public final class ActiniumGL {
             ShaderConverter.setSamplerUnit(program, location, value);
             return;
         }
+        if (ShaderConverter.isImageLocation(location)) {
+            ShaderConverter.setImageUnit(program, location, value);
+            return;
+        }
         ShaderConverter.writeInts(program, location, value);
     }
 
@@ -427,12 +572,28 @@ public final class ActiniumGL {
         state().bindFramebuffer(target, framebuffer);
     }
 
+    public static void glFramebufferTextureLayer(int target, int attachment, int textureTarget, int texture, int level, int layer) {
+        int typed = TypedTextures.attachment(textureTarget, texture, level, layer);
+        glFramebufferTexture2D(target, attachment, GLConstants.GL_TEXTURE_2D, typed >= 0 ? typed : texture, typed >= 0 ? 0 : level);
+    }
+
     public static void glFramebufferTexture2D(int target, int attachment, int textureTarget,
                                               int texture, int level) {
+        int typed = TypedTextures.attachment(textureTarget, texture, level, -1);
+        if (typed >= 0) {
+            texture = typed;
+        }
         ActiniumGLState.GLFramebuffer framebuffer =
                 state().framebuffer(state().boundDrawFramebuffer());
-        if (framebuffer != null && attachment == GLConstants.GL_COLOR_ATTACHMENT0) {
+        if (framebuffer != null) {
+            translator().framebufferChanged(state().boundDrawFramebuffer());
+        }
+        if (framebuffer != null && attachment > GLConstants.GL_COLOR_ATTACHMENT0 && attachment <= GLConstants.GL_COLOR_ATTACHMENT0 + 7) {
+            framebuffer.extraColorTextures[attachment - GLConstants.GL_COLOR_ATTACHMENT0 - 1] = texture;
+        } else if (framebuffer != null && attachment == GLConstants.GL_COLOR_ATTACHMENT0) {
             framebuffer.colorTexture = texture;
+        } else if (framebuffer != null && (attachment == 0x8D00 || attachment == 0x821A)) {
+            framebuffer.depthTexture = texture;
         }
     }
 

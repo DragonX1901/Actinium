@@ -16,6 +16,8 @@ import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 import java.util.Arrays;
 
+import net.vulkanmod.gl.TypedImage;
+
 import static org.lwjgl.vulkan.VK10.*;
 
 final class DescriptorAllocator {
@@ -96,10 +98,21 @@ final class DescriptorAllocator {
         int index = 0;
         for (int binding : program.samplerBindings.values()) {
             int unit = binding < program.samplerUnits.length ? program.samplerUnits[binding] : 0;
+            String type = program.samplerTypes.get(binding);
             ActiniumGLState.GLTexture texture = state.texture(state.boundTexture(unit));
             long view = VK_NULL_HANDLE;
             long sampler = VK_NULL_HANDLE;
-            if (texture != null && texture.vkImageView != VK_NULL_HANDLE) {
+            if (type != null && TypedImage.needsTypedDescriptor(type)) {
+                int target = TypedImage.targetOf(type);
+                char component = TypedImage.componentOf(type);
+                if (target == TypedImage.GL_TEXTURE_BUFFER) {
+                    view = TypedTextures.texelView(unit, component);
+                } else {
+                    TypedTextures.Texture typed = TypedTextures.sampled(target, unit, component);
+                    view = typed.imageView();
+                    sampler = typed.sampler();
+                }
+            } else if (texture != null && texture.vkImageView != VK_NULL_HANDLE) {
                 if (texture.currentLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                     TextureUploader.makeSampleable(ctx, texture);
                 }
@@ -122,7 +135,19 @@ final class DescriptorAllocator {
             if (uniformOffset < 0) {
                 return VK_NULL_HANDLE;
             }
-            if (uniformOffset != program.cachedSetUniformOffset) {
+            program.dynamicOffset = uniformOffset;
+            if (UniformRing.currentBuffer() != program.cachedSetUniformBuffer) {
+                reuse = false;
+            }
+        }
+
+        if (!program.bufferDescriptors.isEmpty() || !program.imageDescriptors.isEmpty()) {
+            reuse = false;
+        }
+        for (int i = 0; i < samplerCount && reuse; i++) {
+            int unit = program.boundBindings[i] < program.samplerUnits.length ? program.samplerUnits[program.boundBindings[i]] : 0;
+            ActiniumGLState.GLTexture texture = state.texture(state.boundTexture(unit));
+            if (texture != null && texture.storageGeneral) {
                 reuse = false;
             }
         }
@@ -141,18 +166,19 @@ final class DescriptorAllocator {
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             int writeCount = 0;
-            VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(1 + samplerCount, stack);
+            VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(1 + samplerCount
+                    + program.bufferDescriptors.size() + program.imageDescriptors.size(), stack);
 
             if (program.uniformStaging != null) {
                 VkDescriptorBufferInfo.Buffer bufferInfo = VkDescriptorBufferInfo.calloc(1, stack)
                         .buffer(UniformRing.currentBuffer())
-                        .offset(uniformOffset)
+                        .offset(0)
                         .range(program.uniformStaging.remaining());
                 writes.get(writeCount++)
                         .sType$Default()
                         .dstSet(set)
                         .dstBinding(0)
-                        .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+                        .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
                         .descriptorCount(1)
                         .pBufferInfo(bufferInfo);
             }
@@ -161,8 +187,20 @@ final class DescriptorAllocator {
                 if (program.boundViews[i] == VK_NULL_HANDLE) {
                     continue;
                 }
+                String type = program.samplerTypes.get(program.boundBindings[i]);
+                boolean typed = type != null && TypedImage.needsTypedDescriptor(type);
+                if (typed && TypedImage.targetOf(type) == TypedImage.GL_TEXTURE_BUFFER) {
+                    writes.get(writeCount++).sType$Default().dstSet(set).dstBinding(program.boundBindings[i])
+                            .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER).descriptorCount(1)
+                            .pTexelBufferView(stack.longs(program.boundViews[i]));
+                    continue;
+                }
+                int unit = program.boundBindings[i] < program.samplerUnits.length ? program.samplerUnits[program.boundBindings[i]] : 0;
+                ActiniumGLState.GLTexture sampled = typed ? null : state.texture(state.boundTexture(unit));
+                boolean general = typed ? TypedTextures.sampled(TypedImage.targetOf(type), unit, TypedImage.componentOf(type)).general
+                        : sampled != null && sampled.storageGeneral;
                 VkDescriptorImageInfo.Buffer imageInfo = VkDescriptorImageInfo.calloc(1, stack)
-                        .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                        .imageLayout(general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
                         .imageView(program.boundViews[i])
                         .sampler(program.boundSamplers[i]);
                 writes.get(writeCount++)
@@ -174,6 +212,57 @@ final class DescriptorAllocator {
                         .pImageInfo(imageInfo);
             }
 
+            for (int[] descriptor : program.bufferDescriptors) {
+                int point = descriptor[4] == 1 ? descriptor[3]
+                        : descriptor[2] == GLConstants.GL_UNIFORM_BUFFER
+                        ? (descriptor[3] < program.uniformBlockPoints.length ? program.uniformBlockPoints[descriptor[3]] : 0)
+                        : (descriptor[3] < program.storageBlockPoints.length ? program.storageBlockPoints[descriptor[3]] : 0);
+                long[] binding = state.indexedBuffer(descriptor[2], point);
+                ActiniumGLState.GLBuffer buffer = binding != null ? state.buffer((int) binding[0]) : null;
+                long vkBuffer;
+                long offset;
+                long range;
+                if (buffer == null || buffer.vkBuffer == VK_NULL_HANDLE || binding[1] >= buffer.size) {
+                    vkBuffer = dummyBuffer(ctx);
+                    offset = 0;
+                    range = DUMMY_SIZE;
+                } else {
+                    vkBuffer = buffer.vkBuffer;
+                    offset = binding[1];
+                    range = binding[2] > 0 ? Math.min(binding[2], buffer.size - offset) : buffer.size - offset;
+                }
+                VkDescriptorBufferInfo.Buffer info = VkDescriptorBufferInfo.calloc(1, stack).buffer(vkBuffer).offset(offset).range(range);
+                writes.get(writeCount++).sType$Default().dstSet(set).dstBinding(descriptor[0]).descriptorType(descriptor[1])
+                        .descriptorCount(1).pBufferInfo(info);
+            }
+
+            for (int[] descriptor : program.imageDescriptors) {
+                int unit = descriptor[1] < program.imageUnits.length ? program.imageUnits[descriptor[1]] : 0;
+                if (descriptor[2] == TypedImage.GL_TEXTURE_BUFFER) {
+                    writes.get(writeCount++).sType$Default().dstSet(set).dstBinding(descriptor[0]).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
+                            .descriptorCount(1).pTexelBufferView(stack.longs(TypedTextures.storageTexelView(state.imageUnitTexture(unit), (char) descriptor[3])));
+                    continue;
+                }
+                if (descriptor[2] != TypedImage.GL_TEXTURE_2D || descriptor[3] != 'f') {
+                    long typedView = TypedTextures.storage(state.imageUnitTexture(unit), descriptor[2], (char) descriptor[3]).imageView();
+                    VkDescriptorImageInfo.Buffer info = VkDescriptorImageInfo.calloc(1, stack).imageLayout(VK_IMAGE_LAYOUT_GENERAL).imageView(typedView);
+                    writes.get(writeCount++).sType$Default().dstSet(set).dstBinding(descriptor[0]).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+                            .descriptorCount(1).pImageInfo(info);
+                    continue;
+                }
+                ActiniumGLState.GLTexture texture = state.texture(state.imageUnitTexture(unit));
+                long view;
+                if (texture != null && texture.storageCapable && texture.vkImageView != VK_NULL_HANDLE) {
+                    TextureUploader.makeGeneral(ctx, texture);
+                    view = texture.vkImageView;
+                } else {
+                    view = dummyImage(ctx);
+                }
+                VkDescriptorImageInfo.Buffer info = VkDescriptorImageInfo.calloc(1, stack).imageLayout(VK_IMAGE_LAYOUT_GENERAL).imageView(view);
+                writes.get(writeCount++).sType$Default().dstSet(set).dstBinding(descriptor[0]).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+                        .descriptorCount(1).pImageInfo(info);
+            }
+
             if (writeCount > 0) {
                 writes.limit(writeCount);
                 vkUpdateDescriptorSets(ctx.device(), writes, null);
@@ -183,7 +272,35 @@ final class DescriptorAllocator {
         program.cachedSet = set;
         program.cachedSetEpoch = epoch;
         program.cachedSetUniformOffset = uniformOffset;
+        program.cachedSetUniformBuffer = UniformRing.currentBuffer();
         return set;
+    }
+
+    private static final int DUMMY_SIZE = 65536;
+    private static ActiniumGLState.GLBuffer dummyBuffer;
+    private static ActiniumGLState.GLTexture dummyImage;
+
+    private static long dummyBuffer(VulkanBackend ctx) {
+        if (dummyBuffer == null) {
+            dummyBuffer = new ActiniumGLState.GLBuffer(-1);
+            dummyBuffer.readable = true;
+            ByteBuffer zeros = org.lwjgl.system.MemoryUtil.memCalloc(DUMMY_SIZE);
+            try {
+                BufferUploader.upload(ctx, dummyBuffer, zeros, true);
+            } finally {
+                org.lwjgl.system.MemoryUtil.memFree(zeros);
+            }
+        }
+        return dummyBuffer.vkBuffer;
+    }
+
+    private static long dummyImage(VulkanBackend ctx) {
+        if (dummyImage == null) {
+            dummyImage = new ActiniumGLState.GLTexture(-1);
+            TextureUploader.upload(ctx, dummyImage, 0, 0x8058, 1, 1, 0x1908, 0x1401, null);
+        }
+        TextureUploader.makeGeneral(ctx, dummyImage);
+        return dummyImage.vkImageView;
     }
 
     private static int uniformOffsetFor(ActiniumGLState.GLProgram program) {
@@ -246,10 +363,15 @@ final class DescriptorAllocator {
             return pools[index];
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(2, stack);
-            sizes.get(0).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(SETS_PER_POOL);
+            VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(7, stack);
+            sizes.get(5).type(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER).descriptorCount(SETS_PER_POOL * 4);
+            sizes.get(6).type(VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER).descriptorCount(SETS_PER_POOL * 4);
+            sizes.get(4).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC).descriptorCount(SETS_PER_POOL);
+            sizes.get(0).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(SETS_PER_POOL * 4);
             sizes.get(1).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                     .descriptorCount(SETS_PER_POOL * ActiniumGLState.MAX_TEXTURE_UNITS);
+            sizes.get(2).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(SETS_PER_POOL * 4);
+            sizes.get(3).type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(SETS_PER_POOL * 4);
 
             VkDescriptorPoolCreateInfo info = VkDescriptorPoolCreateInfo.calloc(stack)
                     .sType$Default()

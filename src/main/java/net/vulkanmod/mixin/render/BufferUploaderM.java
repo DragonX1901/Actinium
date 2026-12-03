@@ -7,6 +7,8 @@ import com.mojang.blaze3d.vertex.MeshData.DrawState;
 import com.mojang.blaze3d.vertex.VertexFormat.Mode;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.ShaderInstance;
+import net.vulkanmod.gl.GlProgramConverter;
+import net.vulkanmod.gl.VkGlProgram;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.VRenderSystem;
 import net.vulkanmod.vulkan.shader.Pipeline;
@@ -51,6 +53,16 @@ public abstract class BufferUploaderM {
       DrawState parameters = meshData.drawState();
       if (parameters.vertexCount() > 0) {
          Renderer renderer = Renderer.getInstance();
+         GlProgramConverter converter = VkGlProgram.getBoundConverter();
+         if (converter != null) {
+            if (converter.bind(parameters.format(), parameters.mode())) {
+               Renderer.getDrawer().draw(meshData.vertexBuffer(), meshData.indexBuffer(), parameters.mode(), parameters.format(), parameters.vertexCount());
+            }
+
+            meshData.close();
+            return;
+         }
+
          Pipeline pipeline = renderer.getDrawPipeline();
          if (pipeline != null) {
             renderer.uploadAndBindUBOs(pipeline);

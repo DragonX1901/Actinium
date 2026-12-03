@@ -29,6 +29,7 @@ public final class ShaderCompiler {
     public enum Stage {
         VERTEX(Shaderc.shaderc_glsl_vertex_shader),
         FRAGMENT(Shaderc.shaderc_glsl_fragment_shader),
+        GEOMETRY(Shaderc.shaderc_glsl_geometry_shader),
         COMPUTE(Shaderc.shaderc_glsl_compute_shader);
 
         final int shadercKind;

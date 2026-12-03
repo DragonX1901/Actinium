@@ -235,8 +235,11 @@ public class DescriptorSets {
          long sampler = image.getSampler();
          if (imageDescriptor.isReadOnlyLayout) {
             image.readOnlyLayout();
+         } else if (imageDescriptor.isStorageImage()) {
+            image.generalLayout();
          }
 
+         image.markFrameUse(Renderer.getCommandBuffer());
          this.currentViews[j] = view;
          this.currentSamplers[j] = sampler;
          if (!changed && !this.boundTextures[j].isCurrentState(view, sampler)) {
@@ -369,13 +372,8 @@ public class DescriptorSets {
             int layout = imageDescriptor.getLayout();
             if (imageDescriptor.isReadOnlyLayout) {
                image.readOnlyLayout();
-            }
-
-            imageInfo[j] = VkDescriptorImageInfo.calloc(1, stack);
-            imageInfo[j].imageLayout(layout);
-            imageInfo[j].imageView(view);
-            if (imageDescriptor.useSampler) {
-               imageInfo[j].sampler(sampler);
+            } else if (imageDescriptor.isStorageImage()) {
+               image.generalLayout();
             }
 
             VkWriteDescriptorSet descriptorWrite = (VkWriteDescriptorSet)descriptorWrites.get(i);
@@ -384,7 +382,18 @@ public class DescriptorSets {
             descriptorWrite.dstArrayElement(0);
             descriptorWrite.descriptorType(imageDescriptor.getType());
             descriptorWrite.descriptorCount(1);
-            descriptorWrite.pImageInfo(imageInfo[j]);
+            if (imageDescriptor.isTexelBuffer()) {
+               descriptorWrite.pTexelBufferView(stack.longs(view));
+            } else {
+               imageInfo[j] = VkDescriptorImageInfo.calloc(1, stack);
+               imageInfo[j].imageLayout(layout);
+               imageInfo[j].imageView(view);
+               if (imageDescriptor.useSampler) {
+                  imageInfo[j].sampler(sampler);
+               }
+
+               descriptorWrite.pImageInfo(imageInfo[j]);
+            }
             descriptorWrite.dstSet(this.currentSet);
             this.boundTextures[j].set(view, sampler);
             i++;
