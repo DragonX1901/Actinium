@@ -162,12 +162,12 @@ public final class ShaderCompiler {
         return out.toString();
     }
 
-    public ByteBuffer cached(String source, Stage stage) {
-        ByteBuffer cached = lookup(key(source, stage));
+    public ByteBuffer cached(String key) {
+        ByteBuffer cached = lookup(key);
         return cached == null ? null : view(cached);
     }
 
-    private static String key(String source, Stage stage) {
+    public static String key(String source, Stage stage) {
         return digest(source) + '-' + stage.name().toLowerCase(java.util.Locale.ROOT);
     }
 

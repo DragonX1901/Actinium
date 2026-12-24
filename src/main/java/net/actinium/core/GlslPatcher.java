@@ -26,6 +26,16 @@ public final class GlslPatcher {
                     + "(?:\\s*=\\s*(?<init>[^;]+))?\\s*;", Pattern.MULTILINE);
     private static final Pattern UNCONVERTED_BLOCK = Pattern.compile(
             "^[ \\t]*(?:layout[ \\t]*\\([^)]*\\)[ \\t]*)?(?:\\w+[ \\t]+)*(?:uniform|buffer)[ \\t]+\\w+[^\\n]*", Pattern.MULTILINE);
+    private static final Pattern BUFFER_BLOCK = Pattern.compile(
+            "^[ \\t]*(?:layout\\s*\\((?<layout>[^)]*)\\)\\s*)?(?<memory>(?:(?:coherent|volatile|restrict|readonly|writeonly)\\s+)*)"
+                    + "(?<kind>uniform|buffer)\\s+(?<name>\\w+)\\s*\\{(?<body>[^}]*)}\\s*(?<instance>\\w+)?\\s*;", Pattern.MULTILINE);
+    private static final Pattern BLOCK_BINDING = Pattern.compile("\\bbinding\\s*=\\s*(\\w+)");
+    private static final Pattern BLOCK_MEMBER = Pattern.compile("(?:(?:highp|mediump|lowp)\\s+)?(\\w+)\\s+(\\w+\\s*(?:\\[[^]]*])?(?:\\s*,\\s*\\w+\\s*(?:\\[[^]]*])?)*)");
+    private static final Pattern NAMED_SIZE = Pattern.compile(
+            "(?<head>\\buniform\\s+(?:(?:highp|mediump|lowp)\\s+)?\\w+\\s+\\w+\\s*\\[\\s*)(?<size>[A-Za-z_]\\w*)(?=\\s*])");
+    private static final Pattern NUMBER_DEFINITION = Pattern.compile(
+            "^[ \\t]*(?:#[ \\t]*define[ \\t]+(\\w+)[ \\t]+(\\S[^\\n]*)|const[ \\t]+u?int[ \\t]+(\\w+)[ \\t]*=([^;\\n]*);)", Pattern.MULTILINE);
+    private static final Pattern COMMENT = Pattern.compile("/\\*.*?\\*/|//[^\\n]*", Pattern.DOTALL);
     private static final Pattern VARYING = Pattern.compile(
             "^[ \\t]*(?:(?:flat|smooth|noperspective|centroid|sample|precise|invariant)[ \\t]+)*"
                     + "(?<dir>in|out)[ \\t]+(?<type>\\w+)[ \\t]+(?<name>\\w+)[ \\t]*(?<array>\\[[^]]*])?[ \\t]*;[ \\t]*$");
@@ -125,7 +135,11 @@ public final class GlslPatcher {
     public record Sampler(String type, String name, int binding, int count, boolean storage) {
     }
 
+    public record BufferBlock(String name, boolean storage, int point, int size, int binding) {
+    }
+
     public record ProgramInterface(List<UniformMember> uniformBlock, int uniformBlockSize, List<Sampler> samplers,
+                                   List<BufferBlock> blocks,
                                    Map<String, Integer> attributes, Map<String, Integer> varyings,
                                    Map<String, Integer> fragmentOutputs, Map<String, double[]> defaults) {
 
@@ -133,6 +147,15 @@ public final class GlslPatcher {
             for (Sampler s : samplers) {
                 if (s.name().equals(name)) {
                     return s;
+                }
+            }
+            return null;
+        }
+
+        BufferBlock block(String name) {
+            for (BufferBlock block : blocks) {
+                if (block.name().equals(name)) {
+                    return block;
                 }
             }
             return null;
@@ -195,6 +218,7 @@ public final class GlslPatcher {
         normalised = statementsPerLine(normalised);
         normalised = splitDeclarators(normalised);
         normalised = renameReserved(normalised);
+        normalised = resolveSizes(normalised);
         if (!isLegacy(normalised)) {
             return normalised;
         }
@@ -335,6 +359,37 @@ public final class GlslPatcher {
             }
         }
         return out.toString();
+    }
+
+    private static String resolveSizes(String source) {
+        Matcher named = NAMED_SIZE.matcher(source);
+        if (!named.find()) {
+            return source;
+        }
+        Map<String, Integer> numbers = numbers(source);
+        return named.replaceAll(match -> {
+            Integer size = numbers.get(match.group(2));
+            return Matcher.quoteReplacement(match.group(1) + (size == null ? match.group(2) : size.toString()));
+        });
+    }
+
+    private static Map<String, Integer> numbers(String source) {
+        Map<String, Integer> numbers = new java.util.HashMap<>();
+        java.util.Set<String> ambiguous = new java.util.HashSet<>();
+        Matcher definition = NUMBER_DEFINITION.matcher(source);
+        while (definition.find()) {
+            boolean macro = definition.group(1) != null;
+            String name = definition.group(macro ? 1 : 3);
+            String text = COMMENT.matcher(definition.group(macro ? 2 : 4)).replaceAll("").strip();
+            Integer value = text.matches("\\d{1,8}u?") ? Integer.valueOf(text.replace("u", "")) : null;
+            if (value == null || numbers.containsKey(name) && !numbers.get(name).equals(value)) {
+                ambiguous.add(name);
+            } else {
+                numbers.put(name, value);
+            }
+        }
+        numbers.keySet().removeAll(ambiguous);
+        return numbers;
     }
 
     private static boolean lineIsBlank(StringBuilder out) {
@@ -479,6 +534,11 @@ public final class GlslPatcher {
             }
         }
 
+        List<BufferBlock> blocks = new ArrayList<>();
+        for (Map.Entry<ShaderCompiler.Stage, String> entry : sources.entrySet()) {
+            collectBlocks(modernise(entry.getValue(), entry.getKey()), FIRST_SAMPLER_BINDING + samplers.size(), blocks);
+        }
+
         String vertex = sources.containsKey(ShaderCompiler.Stage.VERTEX)
                 ? modernise(sources.get(ShaderCompiler.Stage.VERTEX), ShaderCompiler.Stage.VERTEX) : null;
         String fragment = sources.containsKey(ShaderCompiler.Stage.FRAGMENT)
@@ -505,9 +565,109 @@ public final class GlslPatcher {
         Map<String, Integer> fragmentOutputs = new LinkedHashMap<>();
         assignSequential(declarations(fragment, "out"), fragmentOutputs);
 
-        return new ProgramInterface(List.copyOf(members), align(offset, 16), List.copyOf(samplers),
+        return new ProgramInterface(List.copyOf(members), align(offset, 16), List.copyOf(samplers), List.copyOf(blocks),
                 Collections.unmodifiableMap(attributes), Collections.unmodifiableMap(varyings),
                 Collections.unmodifiableMap(fragmentOutputs), Collections.unmodifiableMap(defaults));
+    }
+
+    private static void collectBlocks(String source, int firstBinding, List<BufferBlock> blocks) {
+        if (!mentions(source, "uniform", "buffer")) {
+            return;
+        }
+        Matcher m = BUFFER_BLOCK.matcher(source);
+        Map<String, Integer> numbers = null;
+        while (m.find()) {
+            if (numbers == null) {
+                numbers = numbers(source);
+            }
+            String name = m.group("name");
+            boolean storage = m.group("kind").equals("buffer");
+            int size = storage ? 0 : blockSize(m.group("body"), m.group("layout"), numbers);
+            int existing = 0;
+            while (existing < blocks.size() && !blocks.get(existing).name().equals(name)) {
+                existing++;
+            }
+            if (existing < blocks.size()) {
+                BufferBlock block = blocks.get(existing);
+                if (block.storage() != storage) {
+                    throw new UnsupportedShaderException(name, "is a uniform block in one stage and a storage block in another");
+                }
+                blocks.set(existing, new BufferBlock(name, storage, block.point(), Math.max(size, block.size()), block.binding()));
+                continue;
+            }
+            int point = 0;
+            Matcher binding = BLOCK_BINDING.matcher(m.group("layout") == null ? "" : m.group("layout"));
+            if (binding.find()) {
+                String value = binding.group(1);
+                Integer number = value.matches("\\d{1,8}") ? Integer.valueOf(value) : numbers.get(value);
+                if (number == null) {
+                    throw new UnsupportedShaderException(name, "has the binding '" + value + "', which is not a plain number");
+                }
+                point = number;
+            }
+            blocks.add(new BufferBlock(name, storage, point, size, firstBinding + blocks.size()));
+        }
+    }
+
+    private static int blockSize(String body, String layout, Map<String, Integer> numbers) {
+        String members = COMMENT.matcher(body).replaceAll("");
+        if (members.contains("#") || layout != null && layout.contains("row_major")) {
+            return 0;
+        }
+        int offset = 0;
+        for (String statement : members.split(";")) {
+            if (statement.isBlank()) {
+                continue;
+            }
+            Matcher member = BLOCK_MEMBER.matcher(statement.strip());
+            if (!member.matches()) {
+                return 0;
+            }
+            String type = member.group(1);
+            int size;
+            int alignment;
+            try {
+                size = type.endsWith("vec3") ? 12 : std140Size(type);
+                alignment = std140Alignment(type);
+            } catch (UnsupportedShaderException e) {
+                return 0;
+            }
+            for (String declarator : member.group(2).split(",")) {
+                int bracket = declarator.indexOf('[');
+                if (bracket < 0) {
+                    offset = align(offset, alignment) + size;
+                    continue;
+                }
+                String length = declarator.substring(bracket + 1, declarator.indexOf(']')).strip();
+                Integer count = length.matches("\\d{1,8}") ? Integer.valueOf(length) : numbers.get(length);
+                if (count == null) {
+                    return 0;
+                }
+                offset = align(offset, 16) + align(size, 16) * count;
+            }
+        }
+        return align(offset, 16);
+    }
+
+    private static String bindBlocks(String source, ProgramInterface iface) {
+        if (iface.blocks().isEmpty()) {
+            return source;
+        }
+        StringBuilder out = new StringBuilder(source.length() + 64);
+        Matcher m = BUFFER_BLOCK.matcher(source);
+        int last = 0;
+        while (m.find()) {
+            String layout = m.group("layout") == null ? "" : m.group("layout");
+            boolean storage = m.group("kind").equals("buffer");
+            out.append(source, last, m.start())
+                    .append("layout(").append(storage && !layout.contains("std140") ? "std430" : "std140")
+                    .append(layout.contains("row_major") ? ", row_major" : "")
+                    .append(", set = 0, binding = ").append(iface.block(m.group("name")).binding()).append(") ")
+                    .append(m.group("memory"));
+            out.append(source, m.start("kind"), m.end());
+            last = m.end();
+        }
+        return out.append(source, last, source.length()).toString();
     }
 
     public static String patch(String name, String source, ShaderCompiler.Stage stage, ProgramInterface iface) {
@@ -588,7 +748,7 @@ public final class GlslPatcher {
             Matcher line = UNCONVERTED_BLOCK.matcher(source.substring(source.lastIndexOf('\n', at) + 1, end < 0 ? source.length() : end));
             if (line.find()) {
                 throw new UnsupportedShaderException(name, "declares '" + line.group().strip()
-                        + "', which is a buffer block or a uniform without a literal size");
+                        + "', which is an array of blocks or a uniform without a constant size");
             }
         }
     }
@@ -598,7 +758,7 @@ public final class GlslPatcher {
         for (UniformMember member : iface.uniformBlock()) {
             members.add(member.name());
         }
-        int spare = FIRST_SAMPLER_BINDING + iface.samplers().size();
+        int spare = FIRST_SAMPLER_BINDING + iface.samplers().size() + iface.blocks().size();
 
         StringBuilder out = new StringBuilder(source.length());
         StringBuilder rest = new StringBuilder(source.length());
@@ -624,9 +784,10 @@ public final class GlslPatcher {
         }
         out.append(source, last, source.length());
         rest.append(source, last, source.length());
-        rejectUnconverted(label, rest.toString(), "uniform");
-        rejectUnconverted(label, rest.toString(), "buffer");
-        return out.toString();
+        String unconverted = iface.blocks().isEmpty() ? rest.toString() : BUFFER_BLOCK.matcher(rest).replaceAll("");
+        rejectUnconverted(label, unconverted, "uniform");
+        rejectUnconverted(label, unconverted, "buffer");
+        return bindBlocks(out.toString(), iface);
     }
 
     private static String samplerDeclaration(String type, String name, int binding, int count) {

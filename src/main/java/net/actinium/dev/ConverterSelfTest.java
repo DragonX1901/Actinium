@@ -104,6 +104,8 @@ final class ConverterSelfTest {
         run("capability queries", ConverterSelfTest::capabilities);
         run("uniforms survive a late fallback", ConverterSelfTest::lateFallback);
         run("shader comments and sized arrays", ConverterSelfTest::awkwardSource);
+        run("uniform blocks", ConverterSelfTest::uniformBlocks);
+        run("array sized by a constant", ConverterSelfTest::constantArray);
         tearDown();
         if (failed == 0) {
             LOGGER.info("converter self-test PASSED: {} checks", passed);
@@ -677,6 +679,81 @@ final class ConverterSelfTest {
                 """));
         GL20.glUseProgram(program);
         GL20.glUniform4fv(GL20.glGetUniformLocation(program, "tints"), new float[]{1, 0, 0, 1, 0, 1, 0, 1});
+        paint(target, BLUE);
+        draw(program);
+        expect(GREEN, pixel(2, 2));
+        GL20.glDeleteProgram(program);
+    }
+
+    private static void expectFastPath(int program) {
+        if (net.actinium.interop.ActiniumGLState.get().program(program).translated) {
+            throw new AssertionError("needed the fallback converter");
+        }
+    }
+
+    private static void uniformBlocks() {
+        String vertex = """
+                #version 330
+                #define SLOTS 3
+                in vec3 Position;
+                layout(std140) uniform Placement { vec4 offsets[SLOTS]; };
+                void main() { gl_Position = vec4(Position + offsets[2].xyz, 1.0); }
+                """;
+        String fragment = """
+                #version 330
+                uniform sampler2D src;
+                uniform float strength;
+                layout(std140) uniform Tint {
+                    vec3 colour; // rgb; (
+                    float alpha;
+                    mat4 unused;
+                } tint;
+                layout(std140) uniform Placement { vec4 offsets[3]; };
+                out vec4 color;
+                void main() { color = vec4(tint.colour * strength * texelFetch(src, ivec2(0), 0).r, tint.alpha) + offsets[0]; }
+                """;
+        int buffer = GL15.glGenBuffers();
+        for (int round = 0; round < 2; round++) {
+            int program = program(shader(VERTEX, vertex), shader(FRAGMENT, fragment));
+            expectFastPath(program);
+            int tint = GL31.glGetUniformBlockIndex(program, "Tint");
+            int placement = GL31.glGetUniformBlockIndex(program, "Placement");
+            expectInts(new int[]{80, 48}, new int[]{GL31.glGetActiveUniformBlocki(program, tint, 0x8A40),
+                    GL31.glGetActiveUniformBlocki(program, placement, 0x8A40)});
+            float[] data = new float[128];
+            data[1] = 1.0f;
+            data[3] = 1.0f;
+            data[64 + 8] = round == 0 ? 0.0f : 4.0f;
+            GL15.glBindBuffer(0x8A11, buffer);
+            GL15.glBufferData(0x8A11, data, DYNAMIC_DRAW);
+            GL31.glUniformBlockBinding(program, tint, 4);
+            GL31.glUniformBlockBinding(program, placement, 5);
+            GL30.glBindBufferRange(0x8A11, 4, buffer, 0, 80);
+            GL30.glBindBufferRange(0x8A11, 5, buffer, 256, 48);
+            paint(target, BLUE);
+            GL20.glUseProgram(program);
+            GL20.glUniform1f(GL20.glGetUniformLocation(program, "strength"), 1.0f);
+            GL20.glUniform1i(GL20.glGetUniformLocation(program, "src"), 0);
+            draw(program);
+            expect(round == 0 ? GREEN : BLUE, pixel(2, 2));
+            GL20.glDeleteProgram(program);
+        }
+        GL30.glBindBufferBase(0x8A11, 4, 0);
+        GL30.glBindBufferBase(0x8A11, 5, 0);
+        GL15.glDeleteBuffers(buffer);
+    }
+
+    private static void constantArray() {
+        int program = program(shader(VERTEX, CLIP_VERTEX), shader(FRAGMENT, """
+                #version 150
+                const int COUNT = 3;
+                uniform vec4 tints[COUNT];
+                out vec4 color;
+                void main() { color = tints[COUNT - 1]; }
+                """));
+        expectFastPath(program);
+        GL20.glUseProgram(program);
+        GL20.glUniform4fv(GL20.glGetUniformLocation(program, "tints"), new float[]{1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0, 1});
         paint(target, BLUE);
         draw(program);
         expect(GREEN, pixel(2, 2));

@@ -38,6 +38,7 @@ public final class ShaderConverter {
 
     private static final int SAMPLER_LOCATION_BASE = 1 << 24;
     private static final int RELINKED = 1 << 22;
+    private static final int GL_SHADER_STORAGE_BUFFER = 0x90D2;
 
     private static final int SHADER_STAGES = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
@@ -139,28 +140,11 @@ public final class ShaderConverter {
         long vertexModule = VK_NULL_HANDLE;
         long fragmentModule = VK_NULL_HANDLE;
         try {
-            GlslPatcher.ProgramInterface iface = GlslPatcher.inspect(sources, program.boundAttributes);
-            for (GlslPatcher.Sampler sampler : iface.samplers()) {
-                if (sampler.storage()) {
-                    throw new IllegalStateException("declares the storage image '" + sampler.name()
-                            + "', which needs glBindImageTexture; this layer has no image units");
-                }
-            }
             ShaderCompiler shaderc = compiler();
-            Map<ShaderCompiler.Stage, CompletableFuture<ByteBuffer>> compiled = new EnumMap<>(ShaderCompiler.Stage.class);
-
-            for (Map.Entry<ShaderCompiler.Stage, String> entry : sources.entrySet()) {
-                ShaderCompiler.Stage stage = entry.getKey();
-                String label = "program" + program.name + '.' + stage.name().toLowerCase();
-                String patched = GlslPatcher.patch(label, entry.getValue(), stage, iface);
-                if (stage == ShaderCompiler.Stage.VERTEX) {
-                    recordInputs(program, patched);
-                    recordPatchedSemantics(program, entry.getValue(), iface.attributes());
-                }
-                compiled.put(stage, compileLater(label, patched, stage));
-            }
-            CompletableFuture<ByteBuffer> vertex = compiled.get(ShaderCompiler.Stage.VERTEX);
-            CompletableFuture<ByteBuffer> fragment = compiled.get(ShaderCompiler.Stage.FRAGMENT);
+            Converted converted = convert(program, sources);
+            GlslPatcher.ProgramInterface iface = converted.iface();
+            CompletableFuture<ByteBuffer> vertex = converted.vertex();
+            CompletableFuture<ByteBuffer> fragment = converted.fragment();
             boolean ready = vertex.isDone() && fragment.isDone();
             if (ready) {
                 vertexModule = shaderc.createModule(backend.device(), result(vertex));
@@ -198,6 +182,7 @@ public final class ShaderConverter {
                 applyDefaults(program, iface);
             }
             resetResources(program);
+            recordBlocks(program, iface.blocks());
             createLayouts(backend.device(), program, iface, SHADER_STAGES);
             finishLink(program, iface.uniformBlock().size(), iface.uniformBlockSize(), iface.samplers().size(),
                     iface.attributes().size());
@@ -210,6 +195,48 @@ public final class ShaderConverter {
             }
             throw e;
         }
+    }
+
+    private record Converted(GlslPatcher.ProgramInterface iface, CompletableFuture<ByteBuffer> vertex,
+                             CompletableFuture<ByteBuffer> fragment) {
+    }
+
+    private static Converted convert(ActiniumGLState.GLProgram program, Map<ShaderCompiler.Stage, String> sources) {
+        net.actinium.core.SpirvCache disk = Boolean.getBoolean("actinium.shaderDebug") ? null : diskCache;
+        String key = disk == null ? null : ConversionCache.key(sources, program.boundAttributes);
+        ConversionCache.Conversion known = disk == null ? null : ConversionCache.load(disk, key);
+        if (known != null) {
+            ByteBuffer vertex = compiler().cached(known.vertexKey());
+            ByteBuffer fragment = compiler().cached(known.fragmentKey());
+            if (vertex != null && fragment != null) {
+                program.vertexInputKinds.clear();
+                program.vertexInputKinds.putAll(known.inputKinds());
+                program.vertexInputSemantics.clear();
+                program.vertexInputSemantics.putAll(known.inputSemantics());
+                return new Converted(known.iface(), CompletableFuture.completedFuture(vertex), CompletableFuture.completedFuture(fragment));
+            }
+        }
+
+        GlslPatcher.ProgramInterface iface = GlslPatcher.inspect(sources, program.boundAttributes);
+        for (GlslPatcher.Sampler sampler : iface.samplers()) {
+            if (sampler.storage()) {
+                throw new IllegalStateException("declares the storage image '" + sampler.name()
+                        + "', which needs glBindImageTexture; this layer has no image units");
+            }
+        }
+        String label = "program" + program.name;
+        String vertex = GlslPatcher.patch(label + ".vertex", sources.get(ShaderCompiler.Stage.VERTEX), ShaderCompiler.Stage.VERTEX, iface);
+        String fragment = GlslPatcher.patch(label + ".fragment", sources.get(ShaderCompiler.Stage.FRAGMENT), ShaderCompiler.Stage.FRAGMENT, iface);
+        recordInputs(program, vertex);
+        recordPatchedSemantics(program, sources.get(ShaderCompiler.Stage.VERTEX), iface.attributes());
+        if (disk != null) {
+            ConversionCache.Conversion conversion = new ConversionCache.Conversion(iface,
+                    ShaderCompiler.key(vertex, ShaderCompiler.Stage.VERTEX), ShaderCompiler.key(fragment, ShaderCompiler.Stage.FRAGMENT),
+                    Map.copyOf(program.vertexInputKinds), Map.copyOf(program.vertexInputSemantics));
+            COMPILERS.execute(() -> ConversionCache.store(disk, key, conversion));
+        }
+        return new Converted(iface, compileLater(label + ".vertex", vertex, ShaderCompiler.Stage.VERTEX),
+                compileLater(label + ".fragment", fragment, ShaderCompiler.Stage.FRAGMENT));
     }
 
     record Pending(CompletableFuture<ByteBuffer> vertex, CompletableFuture<ByteBuffer> fragment,
@@ -226,7 +253,7 @@ public final class ShaderConverter {
 
     private static CompletableFuture<ByteBuffer> compileLater(String label, String source, ShaderCompiler.Stage stage) {
         ShaderCompiler shaderc = compiler();
-        ByteBuffer cached = shaderc.cached(source, stage);
+        ByteBuffer cached = shaderc.cached(ShaderCompiler.key(source, stage));
         return cached != null ? CompletableFuture.completedFuture(cached)
                 : CompletableFuture.supplyAsync(() -> shaderc.compile(label, source, stage), COMPILERS);
     }
@@ -263,6 +290,10 @@ public final class ShaderConverter {
         Map<String, Integer> samplers = new java.util.HashMap<>(program.samplerBindings);
         List<int[]> layout = new ArrayList<>(program.uniformLayout);
         int[] units = program.samplerUnits;
+        List<String> uniformBlocks = List.copyOf(program.uniformBlockNames);
+        List<String> storageBlocks = List.copyOf(program.storageBlockNames);
+        int[] uniformPoints = program.uniformBlockPoints;
+        int[] storagePoints = program.storageBlockPoints;
         ByteBuffer values = program.uniformStaging;
         program.uniformStaging = null;
         try {
@@ -294,10 +325,41 @@ public final class ShaderConverter {
                 moved.add(new int[]{SAMPLER_LOCATION_BASE + from, 1, SAMPLER_LOCATION_BASE + to});
             }
         });
+        program.uniformBlockPoints = keepBlocks(program, uniformBlocks, uniformPoints, program.uniformBlockNames, program.uniformBlockSizes,
+                program.uniformBlockPoints, GLConstants.GL_UNIFORM_BUFFER);
+        program.storageBlockPoints = keepBlocks(program, storageBlocks, storagePoints, program.storageBlockNames, null,
+                program.storageBlockPoints, GL_SHADER_STORAGE_BUFFER);
         program.movedLocations = moved;
         program.uniformsDirty = true;
         MemoryUtil.memFree(values);
         return true;
+    }
+
+    private static int[] keepBlocks(ActiniumGLState.GLProgram program, List<String> before, int[] pointsBefore,
+                                    List<String> names, List<Integer> sizes, int[] points, int target) {
+        List<String> order = new ArrayList<>(before);
+        for (String name : names) {
+            if (!order.contains(name)) {
+                order.add(name);
+            }
+        }
+        int[] kept = java.util.Arrays.copyOf(pointsBefore, order.size());
+        for (int i = before.size(); i < kept.length; i++) {
+            kept[i] = points[names.indexOf(order.get(i))];
+        }
+        for (int[] descriptor : program.bufferDescriptors) {
+            if (descriptor[2] == target && descriptor[4] == 0) {
+                descriptor[3] = order.indexOf(names.get(descriptor[3]));
+            }
+        }
+        if (sizes != null) {
+            List<Integer> moved = order.stream().map(name -> names.contains(name) ? sizes.get(names.indexOf(name)) : 0).toList();
+            sizes.clear();
+            sizes.addAll(moved);
+        }
+        names.clear();
+        names.addAll(order);
+        return kept;
     }
 
     private static int currentLocation(ActiniumGLState.GLProgram program, int location) {
@@ -386,7 +448,7 @@ public final class ShaderConverter {
             }
 
             GlslPatcher.ProgramInterface iface = new GlslPatcher.ProgramInterface(List.copyOf(members),
-                    Math.max(translation.uniformBlockSize(), members.isEmpty() ? 0 : 16), List.copyOf(samplers),
+                    Math.max(translation.uniformBlockSize(), members.isEmpty() ? 0 : 16), List.copyOf(samplers), List.of(),
                     attributes, Map.of(), Map.of(), defaults);
 
             release(backend.device(), program);
@@ -954,6 +1016,24 @@ public final class ShaderConverter {
         program.imageUnits = new int[0];
     }
 
+    private static void recordBlocks(ActiniumGLState.GLProgram program, List<GlslPatcher.BufferBlock> blocks) {
+        List<GlslPatcher.BufferBlock> uniformBlocks = blocks.stream().filter(block -> !block.storage()).toList();
+        List<GlslPatcher.BufferBlock> storageBlocks = blocks.stream().filter(GlslPatcher.BufferBlock::storage).toList();
+        for (GlslPatcher.BufferBlock block : uniformBlocks) {
+            program.bufferDescriptors.add(new int[]{block.binding(), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, GLConstants.GL_UNIFORM_BUFFER,
+                    program.uniformBlockNames.size(), 0});
+            program.uniformBlockNames.add(block.name());
+            program.uniformBlockSizes.add(block.size());
+        }
+        for (GlslPatcher.BufferBlock block : storageBlocks) {
+            program.bufferDescriptors.add(new int[]{block.binding(), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, GL_SHADER_STORAGE_BUFFER,
+                    program.storageBlockNames.size(), 0});
+            program.storageBlockNames.add(block.name());
+        }
+        program.uniformBlockPoints = uniformBlocks.stream().mapToInt(GlslPatcher.BufferBlock::point).toArray();
+        program.storageBlockPoints = storageBlocks.stream().mapToInt(GlslPatcher.BufferBlock::point).toArray();
+    }
+
     private static void recordResources(ActiniumGLState.GLProgram program, GlslTranslator translation) {
         List<GlslTranslator.BufferBlock> uniformBlocks = new ArrayList<>();
         List<GlslTranslator.BufferBlock> storageBlocks = new ArrayList<>();
@@ -973,7 +1053,7 @@ public final class ShaderConverter {
             GlslTranslator.BufferBlock block = storageBlocks.get(i);
             program.storageBlockNames.add(block.name);
             program.storageBlockPoints[i] = Math.max(0, block.explicitBinding);
-            program.bufferDescriptors.add(new int[]{block.binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0x90D2, i, 0});
+            program.bufferDescriptors.add(new int[]{block.binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, GL_SHADER_STORAGE_BUFFER, i, 0});
         }
         for (GlslTranslator.BufferBlock block : translation.atomicBlocks()) {
             program.bufferDescriptors.add(new int[]{block.binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0x92C0, block.explicitBinding, 1});

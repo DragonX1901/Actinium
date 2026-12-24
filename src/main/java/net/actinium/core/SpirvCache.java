@@ -27,6 +27,7 @@ public final class SpirvCache {
     private static final int CHECKSUM_BYTES = 32;
     private static final long MAX_BYTES = 128L << 20;
     private static final String SUFFIX = ".spv";
+    private static final String CONVERSION_SUFFIX = ".conv";
 
     private final Path directory;
     private volatile boolean writable = true;
@@ -48,18 +49,39 @@ public final class SpirvCache {
     }
 
     ByteBuffer load(String key) {
-        Path file = directory.resolve(key + SUFFIX);
+        byte[] bytes = read(directory.resolve(key + SUFFIX), true);
+        if (bytes == null) {
+            return null;
+        }
+        ByteBuffer spirv = MemoryUtil.memAlloc(bytes.length);
+        spirv.put(bytes).flip();
+        return spirv;
+    }
+
+    void store(String key, ByteBuffer spirv) {
+        byte[] bytes = new byte[spirv.remaining()];
+        spirv.duplicate().get(bytes);
+        write(directory.resolve(key + SUFFIX), bytes);
+    }
+
+    public byte[] loadConversion(String key) {
+        return read(directory.resolve(key + CONVERSION_SUFFIX), false);
+    }
+
+    public void storeConversion(String key, byte[] conversion) {
+        write(directory.resolve(key + CONVERSION_SUFFIX), conversion);
+    }
+
+    private static byte[] read(Path file, boolean spirv) {
         try {
             byte[] bytes = Files.readAllBytes(file);
             int length = bytes.length - CHECKSUM_BYTES;
-            if (!valid(bytes, length)) {
+            if (!valid(bytes, length, spirv)) {
                 Files.deleteIfExists(file);
                 return null;
             }
             Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis()));
-            ByteBuffer spirv = MemoryUtil.memAlloc(length);
-            spirv.put(bytes, 0, length).flip();
-            return spirv;
+            return Arrays.copyOf(bytes, length);
         } catch (NoSuchFileException e) {
             return null;
         } catch (IOException e) {
@@ -68,19 +90,18 @@ public final class SpirvCache {
         }
     }
 
-    void store(String key, ByteBuffer spirv) {
+    private void write(Path file, byte[] content) {
         if (!writable) {
             return;
         }
-        int length = spirv.remaining();
-        byte[] bytes = new byte[length + CHECKSUM_BYTES];
-        spirv.duplicate().get(bytes, 0, length);
+        int length = content.length;
+        byte[] bytes = Arrays.copyOf(content, length + CHECKSUM_BYTES);
         System.arraycopy(checksum(bytes, length), 0, bytes, length, CHECKSUM_BYTES);
         Path temp = null;
         try {
             temp = Files.createTempFile(directory, "spirv", ".tmp");
             Files.write(temp, bytes);
-            Files.move(temp, directory.resolve(key + SUFFIX), StandardCopyOption.REPLACE_EXISTING);
+            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
             writable = false;
             LOGGER.warn("Shader cache writes disabled: {}", e.toString());
@@ -90,9 +111,9 @@ public final class SpirvCache {
         }
     }
 
-    private static boolean valid(byte[] bytes, int length) {
-        return length >= 20 && length % 4 == 0
-                && ByteBuffer.wrap(bytes).order(ByteOrder.nativeOrder()).getInt(0) == SPIRV_MAGIC
+    private static boolean valid(byte[] bytes, int length, boolean spirv) {
+        return length > 0 && (!spirv || length >= 20 && length % 4 == 0
+                && ByteBuffer.wrap(bytes).order(ByteOrder.nativeOrder()).getInt(0) == SPIRV_MAGIC)
                 && Arrays.equals(checksum(bytes, length), Arrays.copyOfRange(bytes, length, bytes.length));
     }
 
@@ -112,7 +133,7 @@ public final class SpirvCache {
         List<Entry> entries = new ArrayList<>();
         long total = 0L;
         try (Stream<Path> files = Files.walk(root, 2)) {
-            for (Path path : (Iterable<Path>) files.filter(p -> p.toString().endsWith(SUFFIX))::iterator) {
+            for (Path path : (Iterable<Path>) files.filter(p -> p.toString().endsWith(SUFFIX) || p.toString().endsWith(CONVERSION_SUFFIX))::iterator) {
                 Entry entry = new Entry(path, Files.size(path), Files.getLastModifiedTime(path).toMillis());
                 entries.add(entry);
                 total += entry.size();
