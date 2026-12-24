@@ -410,12 +410,7 @@ public final class GLRouter {
                 net.actinium.interop.ActiniumGL.glBufferData(i(a, 0), MemoryUtil.memByteBuffer(p(a, 2), (int) p(a, 1)), i(a, 3));
                 return;
             }
-            java.nio.ByteBuffer zeros = MemoryUtil.memCalloc(Math.max(1, (int) p(a, 1)));
-            try {
-                net.actinium.interop.ActiniumGL.glBufferData(i(a, 0), zeros, i(a, 3));
-            } finally {
-                MemoryUtil.memFree(zeros);
-            }
+            net.actinium.interop.ActiniumGL.glBufferData(i(a, 0), p(a, 1), i(a, 3));
         }, v, u, p, p, u);
         prepare(c, "glBufferSubData", (ret, a) -> net.actinium.interop.ActiniumGL.glBufferSubData(i(a, 0), p(a, 1), MemoryUtil.memByteBuffer(p(a, 3), (int) p(a, 2))), v, u, p, p, p);
         prepare(c, "glGenVertexArrays", (ret, a) -> {
@@ -486,6 +481,17 @@ public final class GLRouter {
         prepare(c, "glUniformMatrix2fv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniformMatrix2fv(i(a, 0), (i(a, 2) & 0xFF) != 0, MemoryUtil.memFloatBuffer(p(a, 3), i(a, 1) * 4)), v, s, s, b, p);
         prepare(c, "glUniformMatrix3fv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniformMatrix3fv(i(a, 0), (i(a, 2) & 0xFF) != 0, MemoryUtil.memFloatBuffer(p(a, 3), i(a, 1) * 9)), v, s, s, b, p);
         prepare(c, "glUniformMatrix4fv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniformMatrix4fv(i(a, 0), (i(a, 2) & 0xFF) != 0, MemoryUtil.memFloatBuffer(p(a, 3), i(a, 1) * 16)), v, s, s, b, p);
+        prepare(c, "glGenFramebuffers", (ret, a) -> {
+            for (int n = 0; n < i(a, 0); n++) {
+                MemoryUtil.memPutInt(p(a, 1) + n * 4L, net.actinium.renderer.GlEmulation.genFramebuffer());
+            }
+        }, v, s, p);
+        prepare(c, "glClear", (ret, a) -> net.actinium.renderer.GlEmulation.clear(i(a, 0)), v, u);
+        prepare(c, "glClearColor", (ret, a) -> net.actinium.renderer.GlEmulation.clearColor(f(a, 0), f(a, 1), f(a, 2), f(a, 3)), v, fl, fl, fl, fl);
+        prepare(c, "glClearDepth", (ret, a) -> net.actinium.renderer.GlEmulation.clearDepth(d(a, 0)), v, ffi_type_double);
+        prepare(c, "glClearDepthf", (ret, a) -> net.actinium.renderer.GlEmulation.clearDepth(f(a, 0)), v, fl);
+        prepare(c, "glBlendEquation", (ret, a) -> net.actinium.renderer.GlEmulation.blendEquation(i(a, 0)), v, u);
+        prepare(c, "glPolygonMode", (ret, a) -> net.actinium.renderer.GlEmulation.polygonMode(i(a, 1)), v, u, u);
         prepare(c, "glBindFramebuffer", (ret, a) -> net.actinium.interop.ActiniumGL.glBindFramebuffer(i(a, 0), i(a, 1)), v, u, u);
         prepare(c, "glFramebufferTexture2D", (ret, a) -> net.actinium.interop.ActiniumGL.glFramebufferTexture2D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, u, u, u, u, s);
         prepare(c, "glDrawBuffers", (ret, a) -> net.actinium.interop.ActiniumGL.glDrawBuffers(GLTextureTargets.readBuffers(i(a, 0), p(a, 1))), v, s, p);

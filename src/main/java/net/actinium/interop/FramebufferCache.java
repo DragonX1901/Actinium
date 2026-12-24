@@ -351,6 +351,8 @@ final class FramebufferCache {
         if (source == destination) {
             return;
         }
+        source.markUsed();
+        destination.markUsed();
         transition(cmd, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         transition(cmd, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         int sourceAspect = TextureUploader.aspect(source.internalFormat);
@@ -403,6 +405,8 @@ final class FramebufferCache {
         if (w <= 0 || h <= 0 || sourceX < 0 || sourceY < 0 || destinationX < 0 || destinationY < 0) {
             return;
         }
+        source.markUsed();
+        destination.markUsed();
         transition(cmd, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         transition(cmd, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -457,6 +461,7 @@ final class FramebufferCache {
         if (texture.vkImage == VK_NULL_HANDLE || texture.mipLevels < 2) {
             return;
         }
+        texture.markUsed();
         int restore = texture.storageGeneral ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         transition(cmd, texture, VK_IMAGE_LAYOUT_GENERAL);
         int aspect = TextureUploader.aspect(texture.internalFormat);
@@ -492,6 +497,7 @@ final class FramebufferCache {
         if (texture == null) {
             return;
         }
+        texture.markUsed();
         texture.storageGeneral = true;
         transition(cmd, texture, VK_IMAGE_LAYOUT_GENERAL);
     }

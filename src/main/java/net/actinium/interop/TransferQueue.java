@@ -38,6 +38,7 @@ public final class TransferQueue {
     private static VkCommandBuffer open;
     private static List<Staging> openStaging = new ArrayList<>();
     private static long openBytes;
+    private static long epoch;
 
     private TransferQueue() {
     }
@@ -71,16 +72,47 @@ public final class TransferQueue {
         }
     }
 
+    static long epoch() {
+        return epoch;
+    }
+
+    static void advance() {
+        epoch++;
+    }
+
+    static VkCommandBuffer begin(VulkanBackend ctx, long usedEpoch) {
+        if (usedEpoch == epoch) {
+            VkCommandBuffer frame = ActiniumTranslator.get().interruptPass();
+            if (frame != null) {
+                fullBarrier(frame);
+                return frame;
+            }
+        }
+        return begin(ctx);
+    }
+
+    static void fullBarrier(VkCommandBuffer cmd) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkMemoryBarrier.Buffer barrier = VkMemoryBarrier.calloc(1, stack)
+                    .sType$Default()
+                    .srcAccessMask(VK_ACCESS_MEMORY_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier, null, null);
+        }
+    }
+
+    static void finish(VulkanBackend ctx) {
+        flush(ctx);
+        Batch last = IN_FLIGHT.peekLast();
+        if (last != null) {
+            vkWaitForFences(ctx.device(), last.fence(), true, Long.MAX_VALUE);
+        }
+    }
+
     static VkCommandBuffer begin(VulkanBackend ctx) {
         if (open != null) {
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                VkMemoryBarrier.Buffer barrier = VkMemoryBarrier.calloc(1, stack)
-                        .sType$Default()
-                        .srcAccessMask(VK_ACCESS_MEMORY_WRITE_BIT)
-                        .dstAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
-                vkCmdPipelineBarrier(open, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier, null, null);
-            }
+            fullBarrier(open);
             return open;
         }
         reclaim(ctx);
@@ -105,6 +137,11 @@ public final class TransferQueue {
 
     static void submitAndRetire(VulkanBackend ctx, VkCommandBuffer cmd, long stagingBuffer,
                                 long stagingAllocation, long bytes) {
+        if (cmd != open) {
+            fullBarrier(cmd);
+            DeferredDestroy.buffer(stagingBuffer, stagingAllocation);
+            return;
+        }
         if (stagingBuffer != VK_NULL_HANDLE) {
             openStaging.add(new Staging(stagingBuffer, stagingAllocation));
             openBytes += bytes;

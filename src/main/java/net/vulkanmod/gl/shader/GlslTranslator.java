@@ -2676,7 +2676,7 @@ public final class GlslTranslator {
       return Std140.roundUp(offset, std430 ? 4 : 16);
    }
 
-   static double[] constant(String type, List<String> tokens) {
+   public static double[] constant(String type, List<String> tokens) {
       Std140 layout = Std140.base(type);
       if (layout == null || tokens.isEmpty()) {
          return null;

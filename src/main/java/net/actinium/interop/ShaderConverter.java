@@ -246,12 +246,12 @@ public final class ShaderConverter {
             }
 
             List<GlslPatcher.UniformMember> members = new ArrayList<>();
-            Map<String, Double> defaults = new LinkedHashMap<>();
+            Map<String, double[]> defaults = new LinkedHashMap<>();
             for (GlslTranslator.UniformInfo uniform : translation.uniforms()) {
                 members.add(new GlslPatcher.UniformMember(uniform.type, uniform.name, Math.max(1, uniform.arraySize),
                         uniform.offset, uniform.layout.size()));
-                if (uniform.defaults != null && uniform.defaults.length == 1) {
-                    defaults.put(uniform.name, uniform.defaults[0]);
+                if (uniform.defaults != null) {
+                    defaults.put(uniform.name, uniform.defaults);
                 }
             }
 
@@ -801,15 +801,22 @@ public final class ShaderConverter {
 
     private static void applyDefaults(ActiniumGLState.GLProgram program, GlslPatcher.ProgramInterface iface) {
         for (GlslPatcher.UniformMember member : iface.uniformBlock()) {
-            Double value = iface.defaults().get(member.name());
-            if (value == null) {
+            double[] values = iface.defaults().get(member.name());
+            if (values == null || member.arraySize() > 1) {
                 continue;
             }
-            switch (member.type()) {
-                case "int", "uint", "bool" -> program.uniformStaging.putInt(member.offsetBytes(), value.intValue());
-                case "float" -> program.uniformStaging.putFloat(member.offsetBytes(), value.floatValue());
-                default -> report(program, "ignoring the default value on " + member.type()
-                        + " " + member.name());
+            boolean integer = !member.type().startsWith("vec") && !member.type().startsWith("mat") && !member.type().equals("float");
+            int[] slot = memberAt(program, member.offsetBytes());
+            for (int i = 0; i < values.length; i++) {
+                int address = address(slot, member.offsetBytes(), i);
+                if (address < 0 || address + Integer.BYTES > program.uniformStaging.capacity()) {
+                    break;
+                }
+                if (integer) {
+                    program.uniformStaging.putInt(address, (int) (long) values[i]);
+                } else {
+                    program.uniformStaging.putFloat(address, (float) values[i]);
+                }
             }
         }
     }

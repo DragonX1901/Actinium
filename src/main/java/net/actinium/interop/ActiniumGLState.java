@@ -165,6 +165,18 @@ public final class ActiniumGLState {
         public int mipLevels = 1;
         public boolean mipmapped;
         public long attachmentView;
+        public int definedLevels = 1;
+        public int maxLevel = 1000;
+        float samplerLod = -1.0f;
+        long usedEpoch = -1L;
+        TypedTextures.Texture owner;
+
+        void markUsed() {
+            usedEpoch = TransferQueue.epoch();
+            if (owner != null) {
+                owner.usedEpoch = usedEpoch;
+            }
+        }
 
         GLTexture(int name) {
             this.name = name;
@@ -185,6 +197,14 @@ public final class ActiniumGLState {
         public long mapOffset;
         public long mapLength;
         public boolean mapTemporary;
+        public int mapAccess;
+        boolean blank;
+        long usedEpoch = Long.MIN_VALUE / 2;
+        long stagedEpoch = Long.MIN_VALUE / 2;
+
+        void markUsed() {
+            usedEpoch = TransferQueue.epoch();
+        }
 
         GLBuffer(int name) {
             this.name = name;
@@ -442,12 +462,34 @@ public final class ActiniumGLState {
         return shaders.get(name);
     }
 
-    public void removeShader(int name) {
+    public void deleteShader(int name) {
+        GLShader shader = shaders.get(name);
+        if (shader != null) {
+            shader.deleted = true;
+            releaseShader(name);
+        }
+    }
+
+    public void releaseShader(int name) {
+        GLShader shader = shaders.get(name);
+        if (shader == null || !shader.deleted) {
+            return;
+        }
+        for (GLProgram program : programs.values()) {
+            if (program.attachedShaders.contains(name)) {
+                return;
+            }
+        }
         shaders.remove(name);
     }
 
     public void removeProgram(int name) {
-        programs.remove(name);
+        GLProgram program = programs.remove(name);
+        if (program != null) {
+            for (int shader : program.attachedShaders) {
+                releaseShader(shader);
+            }
+        }
         if (boundProgram == name) {
             boundProgram = 0;
             generation++;
@@ -709,7 +751,16 @@ public final class ActiniumGLState {
     }
 
     public void clearDepth(float d) {
-        clearDepth = d;
+        clearDepth = Math.max(0.0f, Math.min(1.0f, d));
+    }
+
+    public float clearDepth() {
+        return clearDepth;
+    }
+
+    public boolean writesColour(int attachment) {
+        int mask = attachment < bufferMask.length ? bufferMask[attachment] : -1;
+        return mask >= 0 ? mask != 0 : colorMask[0] || colorMask[1] || colorMask[2] || colorMask[3];
     }
 
     public void recordElementNames(List<String> names) {

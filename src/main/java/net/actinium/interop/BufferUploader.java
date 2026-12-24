@@ -16,6 +16,8 @@ import static org.lwjgl.system.MemoryUtil.memCopy;
 import static org.lwjgl.vulkan.VK10.*;
 
 final class BufferUploader {
+    private static final int EPOCHS_IN_FLIGHT = 3;
+
     private BufferUploader() {
     }
 
@@ -76,6 +78,8 @@ final class BufferUploader {
             buffer.allocation = pAllocation.get(0);
             buffer.size = size;
             buffer.persistentlyMapped = streaming;
+            buffer.usedEpoch = Long.MIN_VALUE / 2;
+            buffer.stagedEpoch = Long.MIN_VALUE / 2;
         }
     }
 
@@ -86,11 +90,16 @@ final class BufferUploader {
         if (buffer.vkBuffer == VK_NULL_HANDLE) {
             create(ctx, buffer, offset + data.remaining(), true);
         }
-        if (buffer.persistentlyMapped) {
+        buffer.blank = false;
+        if (buffer.persistentlyMapped && !busy(buffer)) {
             writeMapped(ctx, buffer, offset, data);
         } else {
             stagedCopy(ctx, buffer, offset, data);
         }
+    }
+
+    static boolean busy(ActiniumGLState.GLBuffer buffer) {
+        return TransferQueue.epoch() - Math.max(buffer.usedEpoch, buffer.stagedEpoch) <= EPOCHS_IN_FLIGHT;
     }
 
     static long mappedAddress(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer) {
@@ -117,9 +126,14 @@ final class BufferUploader {
     }
 
     static boolean read(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer, long offset, ByteBuffer out) {
-        if (buffer.vkBuffer == VK_NULL_HANDLE || !buffer.persistentlyMapped || offset < 0 || offset + out.remaining() > buffer.size) {
+        if (buffer.vkBuffer == VK_NULL_HANDLE || !out.hasRemaining() || offset < 0 || offset + out.remaining() > buffer.size) {
             return false;
         }
+        if (!buffer.persistentlyMapped) {
+            readStaged(ctx, buffer, offset, out);
+            return true;
+        }
+        TransferQueue.finish(ctx);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             PointerBuffer pData = stack.mallocPointer(1);
             Vma.vmaMapMemory(ctx.allocator(), buffer.allocation, pData);
@@ -128,6 +142,22 @@ final class BufferUploader {
             Vma.vmaUnmapMemory(ctx.allocator(), buffer.allocation);
         }
         return true;
+    }
+
+    private static void readStaged(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer, long offset, ByteBuffer out) {
+        ActiniumGLState.GLBuffer staging = new ActiniumGLState.GLBuffer(-4);
+        staging.readable = true;
+        create(ctx, staging, out.remaining(), true);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkCommandBuffer cmd = TransferQueue.begin(ctx);
+            TransferQueue.fullBarrier(cmd);
+            vkCmdCopyBuffer(cmd, buffer.vkBuffer, staging.vkBuffer,
+                    VkBufferCopy.calloc(1, stack).srcOffset(offset).size(out.remaining()));
+            TransferQueue.fullBarrier(cmd);
+            TransferQueue.submitAndRetire(ctx, cmd, VK_NULL_HANDLE, VK_NULL_HANDLE);
+        }
+        read(ctx, staging, 0L, out);
+        destroy(ctx, staging);
     }
 
     private static void writeMapped(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer, long offset, ByteBuffer data) {
@@ -162,7 +192,8 @@ final class BufferUploader {
             memCopy(org.lwjgl.system.MemoryUtil.memAddress(data), pMapped.get(0), data.remaining());
             Vma.vmaUnmapMemory(ctx.allocator(), pStagingAlloc.get(0));
 
-            VkCommandBuffer cmd = TransferQueue.begin(ctx);
+            VkCommandBuffer cmd = TransferQueue.begin(ctx, buffer.usedEpoch);
+            buffer.stagedEpoch = TransferQueue.epoch();
             VkBufferCopy.Buffer region = VkBufferCopy.calloc(1, stack)
                     .srcOffset(0)
                     .dstOffset(offset)

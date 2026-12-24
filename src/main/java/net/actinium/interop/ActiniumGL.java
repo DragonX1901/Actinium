@@ -11,6 +11,14 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class ActiniumGL {
     private static final Logger LOGGER = LoggerFactory.getLogger("Actinium/GL");
 
+    private static final int MAP_READ = 0x1;
+    private static final int MAP_WRITE = 0x2;
+    private static final int MAP_INVALIDATE_RANGE = 0x4;
+    private static final int MAP_INVALIDATE_BUFFER = 0x8;
+    private static final int MAP_FLUSH_EXPLICIT = 0x10;
+    private static final int MAP_UNSYNCHRONIZED = 0x20;
+    private static final int MAP_PERSISTENT = 0x40;
+
     private static final AtomicLong UNSUPPORTED_CALLS = new AtomicLong();
 
     private ActiniumGL() {
@@ -124,7 +132,7 @@ public final class ActiniumGL {
         if (source == null || destination == null) {
             return;
         }
-        translator().copyBuffer(source.vkBuffer, destination.vkBuffer, readOffset, writeOffset, size);
+        translator().copyBuffer(source, destination, readOffset, writeOffset, size);
     }
 
     public static long glMapBufferRange(int target, long offset, long length, int access) {
@@ -134,9 +142,13 @@ public final class ActiniumGL {
             return 0L;
         }
         long base = BufferUploader.mappedAddress(backend, buffer);
-        if (base != 0L) {
-            if ((access & 0x1) != 0) {
+        boolean reads = (access & MAP_READ) != 0;
+        boolean discards = buffer.blank || (access & (MAP_INVALIDATE_RANGE | MAP_INVALIDATE_BUFFER)) != 0;
+        boolean waits = (access & (MAP_UNSYNCHRONIZED | MAP_PERSISTENT)) == 0 && BufferUploader.busy(buffer);
+        if (base != 0L && (reads || !waits || !discards)) {
+            if (reads || waits) {
                 translator().flushForReadback();
+                TransferQueue.finish(backend);
                 BufferUploader.invalidate(backend, buffer, offset, length);
             }
             buffer.mapAddress = base + offset;
@@ -144,7 +156,13 @@ public final class ActiniumGL {
         } else {
             buffer.mapAddress = org.lwjgl.system.MemoryUtil.nmemCalloc(1, length);
             buffer.mapTemporary = true;
+            if (!discards) {
+                translator().flushForReadback();
+                BufferUploader.read(backend, buffer, offset,
+                        org.lwjgl.system.MemoryUtil.memByteBuffer(buffer.mapAddress, (int) length));
+            }
         }
+        buffer.mapAccess = access;
         buffer.mapOffset = offset;
         buffer.mapLength = length;
         return buffer.mapAddress;
@@ -180,11 +198,14 @@ public final class ActiniumGL {
             return false;
         }
         if (buffer.mapTemporary) {
-            translator().updateBuffer(buffer, buffer.mapOffset,
-                    org.lwjgl.system.MemoryUtil.memByteBuffer(buffer.mapAddress, (int) buffer.mapLength));
+            if ((buffer.mapAccess & (MAP_WRITE | MAP_FLUSH_EXPLICIT)) == MAP_WRITE) {
+                translator().updateBuffer(buffer, buffer.mapOffset,
+                        org.lwjgl.system.MemoryUtil.memByteBuffer(buffer.mapAddress, (int) buffer.mapLength));
+            }
             org.lwjgl.system.MemoryUtil.nmemFree(buffer.mapAddress);
         } else if (backend != null) {
             BufferUploader.flush(backend, buffer, buffer.mapOffset, buffer.mapLength);
+            buffer.blank &= (buffer.mapAccess & MAP_WRITE) == 0;
         }
         buffer.mapAddress = 0L;
         buffer.mapTemporary = false;
@@ -265,7 +286,7 @@ public final class ActiniumGL {
         if (buffer == null || buffer.vkBuffer == 0L) {
             return;
         }
-        translator().dispatchComputeIndirect(buffer.vkBuffer, offset);
+        translator().dispatchComputeIndirect(buffer, offset);
     }
 
     public static void glDeleteTexture(int name) {
@@ -308,6 +329,7 @@ public final class ActiniumGL {
             case 0x2802 -> tex.wrapS = param;
             case 0x2803 -> tex.wrapT = param;
             case 0x8072 -> tex.wrapR = param;
+            case 0x813D -> tex.maxLevel = Math.max(0, param);
             default -> LOGGER.debug("glTexParameteri pname 0x{} ignored", Integer.toHexString(pname));
         }
 
@@ -406,7 +428,7 @@ public final class ActiniumGL {
             LOGGER.warn("glTexSubImage2D with no texture bound");
             return;
         }
-        translator().uploadTextureRegion(tex, xOffset, yOffset, width, height, format, type, pixels);
+        translator().uploadTextureRegion(tex, level, xOffset, yOffset, width, height, format, type, pixels);
     }
 
     public static int glGenBuffers() {
@@ -425,7 +447,21 @@ public final class ActiniumGL {
             return;
         }
         buf.readable |= target == GLConstants.GL_UNIFORM_BUFFER || target == 0x90D2 || target == 0x92C0;
+        buf.blank = false;
         translator().uploadBuffer(buf, data, buf.readable ? GLConstants.GL_DYNAMIC_DRAW : usage);
+    }
+
+    public static void glBufferData(int target, long size, int usage) {
+        ByteBuffer zeros = org.lwjgl.system.MemoryUtil.memCalloc((int) Math.max(1L, size));
+        try {
+            glBufferData(target, zeros, usage);
+        } finally {
+            org.lwjgl.system.MemoryUtil.memFree(zeros);
+        }
+        ActiniumGLState.GLBuffer buffer = state().buffer(state().boundBuffer(target));
+        if (buffer != null) {
+            buffer.blank = true;
+        }
     }
 
     public static void glBindBufferRange(int target, int index, int buffer, long offset, long size) {
@@ -606,12 +642,7 @@ public final class ActiniumGL {
     }
 
     public static void glDeleteShader(int shader) {
-        ActiniumGLState.GLShader glShader = state().shader(shader);
-        if (glShader == null) {
-            return;
-        }
-        glShader.deleted = true;
-        state().removeShader(shader);
+        state().deleteShader(shader);
     }
 
     public static int glCreateProgram() {
@@ -633,6 +664,7 @@ public final class ActiniumGL {
         ActiniumGLState.GLProgram glProgram = state().program(program);
         if (glProgram != null) {
             glProgram.attachedShaders.remove(Integer.valueOf(shader));
+            state().releaseShader(shader);
         }
     }
 

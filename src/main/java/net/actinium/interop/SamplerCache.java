@@ -11,7 +11,7 @@ import java.util.Map;
 import static org.lwjgl.vulkan.VK10.*;
 
 final class SamplerCache {
-    private static final Map<Long, Long> CACHE = new HashMap<>();
+    private static final Map<LodKey, Long> CACHE = new HashMap<>();
 
     private SamplerCache() {
     }
@@ -27,11 +27,22 @@ final class SamplerCache {
         COMPARE.clear();
     }
 
-    static long forTexture(ActiniumGLState.GLTexture texture) {
-        if (texture.vkSampler != VK_NULL_HANDLE) {
+    private record LodKey(long base, float maxLod) {
+    }
+
+    private static float maxLod(int minFilter, ActiniumGLState.GLTexture image) {
+        boolean mipmapped = minFilter >= 0x2700 && minFilter <= 0x2703;
+        int top = mipmapped ? Math.min(image.maxLevel, Math.min(image.definedLevels, image.mipLevels) - 1) : 0;
+        return top > 0 ? top : 0.25f;
+    }
+
+    static long forTexture(ActiniumGLState.GLTexture texture, ActiniumGLState.GLTexture image) {
+        float maxLod = maxLod(texture.minFilter, image);
+        if (texture.vkSampler != VK_NULL_HANDLE && texture.samplerLod == maxLod) {
             return texture.vkSampler;
         }
-        long key = key(texture);
+        texture.samplerLod = maxLod;
+        LodKey key = new LodKey(key(texture), maxLod);
         Long existing = CACHE.get(key);
         if (existing != null) {
             texture.vkSampler = existing;
@@ -44,7 +55,7 @@ final class SamplerCache {
                     .sType$Default()
                     .magFilter(filter(texture.magFilter))
                     .minFilter(filter(texture.minFilter))
-                    .mipmapMode(mipmapMode(texture.minFilter))
+                    .mipmapMode(maxLod < 1.0f ? VK_SAMPLER_MIPMAP_MODE_NEAREST : mipmapMode(texture.minFilter))
                     .addressModeU(addressMode(texture.wrapS))
                     .addressModeV(addressMode(texture.wrapT))
                     .addressModeW(addressMode(texture.wrapR))
@@ -52,7 +63,7 @@ final class SamplerCache {
                     .maxAnisotropy(1.0f)
                     .compareEnable(false)
                     .minLod(0.0f)
-                    .maxLod(VK_LOD_CLAMP_NONE)
+                    .maxLod(maxLod)
                     .borderColor(texture.border)
                     .unnormalizedCoordinates(false);
 

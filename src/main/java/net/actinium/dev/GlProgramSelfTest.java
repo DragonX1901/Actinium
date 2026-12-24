@@ -207,6 +207,7 @@ public final class GlProgramSelfTest {
          drawTyped();
          drawTargets();
          runCompute();
+         ConverterSelfTest.tick();
          GlStateManager._glUseProgram(0);
          RenderSystem.enableDepthTest();
          if (++frames == 120) {

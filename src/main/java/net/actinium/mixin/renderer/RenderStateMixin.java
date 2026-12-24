@@ -106,7 +106,7 @@ public abstract class RenderStateMixin {
 
     @Inject(method = "_clearDepth(D)V", at = @At("HEAD"), cancellable = true, remap = false)
     private static void actinium$clearDepth(double depth, CallbackInfo ci) {
-        GlEmulation.unported("clear depth");
+        GlEmulation.clearDepth(depth);
         ci.cancel();
     }
 

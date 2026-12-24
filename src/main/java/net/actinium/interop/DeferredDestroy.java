@@ -32,6 +32,7 @@ final class DeferredDestroy {
     static void beginFrame(VulkanBackend ctx) {
         TransferQueue.flush(ctx);
         frame++;
+        TransferQueue.advance();
         while (!QUEUE.isEmpty() && frame - QUEUE.peek().frame() > FRAMES_HELD) {
             Pending pending = QUEUE.poll();
             Vma.vmaDestroyBuffer(ctx.allocator(), pending.buffer(), pending.allocation());

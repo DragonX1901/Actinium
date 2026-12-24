@@ -122,6 +122,7 @@ final class DescriptorAllocator {
                 if (texture.currentLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
                     TextureUploader.makeSampleable(ctx, texture);
                 }
+                texture.markUsed();
                 view = texture.vkImageView;
                 general = texture.storageGeneral;
                 ActiniumGLState.GLTexture params = state.boundSamplerObject(unit);
@@ -129,7 +130,7 @@ final class DescriptorAllocator {
                     params = texture;
                 }
                 sampler = !program.translated && type != null && type.endsWith("Shadow") && TextureUploader.isDepth(texture.internalFormat)
-                        ? SamplerCache.comparingFor(params) : SamplerCache.forTexture(params);
+                        ? SamplerCache.comparingFor(params) : SamplerCache.forTexture(params, texture);
             }
             if (program.boundViews[index] != view || program.boundSamplers[index] != sampler
                     || program.boundBindings[index] != binding || program.boundGeneral[index] != general) {
@@ -276,6 +277,8 @@ final class DescriptorAllocator {
                 out[slot + 1] = 0;
                 out[slot + 2] = DUMMY_SIZE;
             } else {
+                buffer.markUsed();
+                buffer.blank &= descriptor[2] == GLConstants.GL_UNIFORM_BUFFER;
                 long offset = binding[1];
                 out[slot] = buffer.vkBuffer;
                 out[slot + 1] = offset;
@@ -296,6 +299,7 @@ final class DescriptorAllocator {
             ActiniumGLState.GLTexture texture = state.texture(state.imageUnitTexture(unit));
             if (texture != null && texture.storageCapable && texture.vkImageView != VK_NULL_HANDLE) {
                 TextureUploader.makeGeneral(ctx, texture);
+                texture.markUsed();
                 out[slot++] = texture.vkImageView;
             } else {
                 out[slot++] = dummyImage(ctx);

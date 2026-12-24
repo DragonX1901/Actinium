@@ -173,12 +173,7 @@ public final class  GlEmulation {
         if (size <= 0 || !ready()) {
             return;
         }
-        ByteBuffer zeroed = MemoryUtil.memCalloc((int) size);
-        try {
-            ActiniumGL.glBufferData(target, zeroed, usage);
-        } finally {
-            MemoryUtil.memFree(zeroed);
-        }
+        ActiniumGL.glBufferData(target, size, usage);
     }
 
     private static final Map<Integer, ByteBuffer> MAPPINGS = new HashMap<>();
@@ -301,7 +296,7 @@ public final class  GlEmulation {
 
     public static void texSubImage2D(int target, int level, int x, int y, int width, int height,
                                      int format, int type, ByteBuffer pixels) {
-        if (!ready() || level != 0) {
+        if (!ready()) {
             return;
         }
         ActiniumGLState.GLTexture texture = boundTexture();
@@ -369,6 +364,10 @@ public final class  GlEmulation {
         clearGreen = g;
         clearBlue = b;
         clearAlpha = a;
+    }
+
+    public static void clearDepth(double depth) {
+        state().clearDepth((float) depth);
     }
 
     public static void clear(int mask) {

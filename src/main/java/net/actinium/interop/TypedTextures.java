@@ -24,6 +24,7 @@ final class TypedTextures {
     private static final Map<Integer, Long> SAMPLERS = new HashMap<>();
     private static final Host HOST = new Host();
     private static ActiniumGLState.GLBuffer dummyTexels;
+    private static Texture subject;
 
     private TypedTextures() {
     }
@@ -34,6 +35,7 @@ final class TypedTextures {
         boolean mipmapped;
         boolean clamp;
         boolean general;
+        long usedEpoch = -1L;
 
         Texture(int id, int target) {
             super(target);
@@ -43,6 +45,32 @@ final class TypedTextures {
         @Override
         protected TypedImage.Host host() {
             return HOST;
+        }
+
+        @Override
+        public void upload(int level, int x, int y, int z, int width, int height, int depth, int format, int type, ByteBuffer pixels) {
+            subject = this;
+            try {
+                super.upload(level, x, y, z, width, height, depth, format, type, pixels);
+                if (this.general) {
+                    this.ensureLayout(VK_IMAGE_LAYOUT_GENERAL);
+                }
+            } finally {
+                subject = null;
+            }
+        }
+
+        @Override
+        public void generateMipmaps() {
+            subject = this;
+            try {
+                super.generateMipmaps();
+                if (this.general) {
+                    this.ensureLayout(VK_IMAGE_LAYOUT_GENERAL);
+                }
+            } finally {
+                subject = null;
+            }
         }
 
         long sampler() {
@@ -81,6 +109,7 @@ final class TypedTextures {
             int name = state.genTexture();
             ActiniumGLState.GLTexture texture = state.texture(name);
             texture.borrowed = true;
+            texture.owner = this;
             texture.vkImage = this.image();
             boolean layered = layer == TypedImage.LAYERED;
             texture.vkImageView = layered ? this.layeredView(level) : this.layerView(level, layer);
@@ -109,6 +138,7 @@ final class TypedTextures {
                 }
             }
             this.attachments.clear();
+            this.usedEpoch = -1L;
         }
 
         void release() {
@@ -202,6 +232,7 @@ final class TypedTextures {
         Texture texture = bound(target, unit);
         if (texture != null && texture.target == target && texture.imageView() != 0L && TypedImage.kindOf(texture.format()) == kind) {
             texture.ensureLayout(texture.general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            texture.usedEpoch = TransferQueue.epoch();
             return texture;
         }
         Texture dummy = dummy(target, kind);
@@ -225,6 +256,7 @@ final class TypedTextures {
         }
         texture.general = true;
         texture.ensureLayout(VK_IMAGE_LAYOUT_GENERAL);
+        texture.usedEpoch = TransferQueue.epoch();
         return texture;
     }
 
@@ -432,7 +464,7 @@ final class TypedTextures {
 
         @Override
         public VkCommandBuffer begin(MemoryStack stack) {
-            return TransferQueue.begin(VulkanBackend.require());
+            return TransferQueue.begin(VulkanBackend.require(), subject != null ? subject.usedEpoch : -1L);
         }
 
         @Override

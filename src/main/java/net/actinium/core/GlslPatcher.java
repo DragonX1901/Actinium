@@ -122,7 +122,7 @@ public final class GlslPatcher {
 
     public record ProgramInterface(List<UniformMember> uniformBlock, int uniformBlockSize, List<Sampler> samplers,
                                    Map<String, Integer> attributes, Map<String, Integer> varyings,
-                                   Map<String, Integer> fragmentOutputs, Map<String, Double> defaults) {
+                                   Map<String, Integer> fragmentOutputs, Map<String, double[]> defaults) {
 
         public Sampler sampler(String name) {
             for (Sampler s : samplers) {
@@ -407,7 +407,7 @@ public final class GlslPatcher {
                                            Map<String, Integer> boundAttributes) {
         List<UniformMember> members = new ArrayList<>();
         List<Sampler> samplers = new ArrayList<>();
-        Map<String, Double> defaults = new LinkedHashMap<>();
+        Map<String, double[]> defaults = new LinkedHashMap<>();
         int offset = 0;
 
         for (Map.Entry<ShaderCompiler.Stage, String> entry : sources.entrySet()) {
@@ -436,8 +436,11 @@ public final class GlslPatcher {
                 members.add(new UniformMember(type, name, count, offset, size));
                 offset += size;
 
-                Double initial = literal(m.group("init"));
-                if (initial != null) {
+                if (m.group("init") != null) {
+                    double[] initial = net.vulkanmod.gl.shader.GlslTranslator.constant(type, tokens(m.group("init")));
+                    if (initial == null) {
+                        throw new UnsupportedShaderException(name, "initialiser is not a constant");
+                    }
                     defaults.put(name, initial);
                 }
             }
@@ -731,23 +734,10 @@ public final class GlslPatcher {
         return digits.isEmpty() ? 1 : Integer.parseInt(digits);
     }
 
-    private static Double literal(String initialiser) {
-        if (initialiser == null) {
-            return null;
-        }
-        String value = initialiser.strip();
-        if (value.equals("true")) {
-            return 1.0;
-        }
-        if (value.equals("false")) {
-            return 0.0;
-        }
-        try {
-            return Double.valueOf(value.endsWith("f") || value.endsWith("F")
-                    ? value.substring(0, value.length() - 1) : value);
-        } catch (NumberFormatException notALiteral) {
-            return null;
-        }
+    private static final Pattern TOKEN = Pattern.compile("\\.?\\d(?:[eE][+-]?|[\\w.])*|\\w+|\\S");
+
+    private static List<String> tokens(String expression) {
+        return TOKEN.matcher(expression).results().map(java.util.regex.MatchResult::group).toList();
     }
 
     private static boolean declared(List<Sampler> samplers, String name) {

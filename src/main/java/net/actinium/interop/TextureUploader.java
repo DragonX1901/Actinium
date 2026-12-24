@@ -15,8 +15,6 @@ import org.lwjgl.vulkan.VkImageViewCreateInfo;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 
-import static org.lwjgl.system.MemoryUtil.memAddress;
-import static org.lwjgl.system.MemoryUtil.memCopy;
 import static org.lwjgl.vulkan.VK10.*;
 
 final class TextureUploader {
@@ -41,6 +39,15 @@ final class TextureUploader {
         int vkFormat = format(internalFormat);
 
         if (level > 0) {
+            if (texture.vkImage == VK_NULL_HANDLE || texture.borrowed || texture.internalFormat != vkFormat
+                    || width != Math.max(1, texture.width >> level) || height != Math.max(1, texture.height >> level)) {
+                return;
+            }
+            enableMipmaps(ctx, texture);
+            if (level < texture.mipLevels) {
+                texture.definedLevels = Math.max(texture.definedLevels, level + 1);
+                uploadRegion(ctx, texture, level, 0, 0, width, height, format, type, pixels);
+            }
             return;
         }
 
@@ -51,54 +58,7 @@ final class TextureUploader {
         if (pixels == null || isDepth(vkFormat)) {
             return;
         }
-        ByteBuffer rgba = pixelsFor(vkFormat, pixels, width, height, format, type);
-        if (rgba == null) {
-            return;
-        }
-
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkBufferCreateInfo stagingInfo = VkBufferCreateInfo.calloc(stack)
-                    .sType$Default()
-                    .size(rgba.remaining())
-                    .usage(VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
-                    .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
-            VmaAllocationCreateInfo stagingAlloc = VmaAllocationCreateInfo.calloc(stack)
-                    .usage(Vma.VMA_MEMORY_USAGE_AUTO_PREFER_HOST)
-                    .flags(Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
-                            | Vma.VMA_ALLOCATION_CREATE_MAPPED_BIT);
-
-            LongBuffer pStaging = stack.mallocLong(1);
-            PointerBuffer pStagingAlloc = stack.mallocPointer(1);
-            Vma.vmaCreateBuffer(ctx.allocator(), stagingInfo, stagingAlloc, pStaging, pStagingAlloc, null);
-
-            PointerBuffer pMapped = stack.mallocPointer(1);
-            Vma.vmaMapMemory(ctx.allocator(), pStagingAlloc.get(0), pMapped);
-            memCopy(memAddress(rgba), pMapped.get(0), rgba.remaining());
-            Vma.vmaUnmapMemory(ctx.allocator(), pStagingAlloc.get(0));
-
-            VkCommandBuffer cmd = TransferQueue.begin(ctx);
-
-            transition(stack, cmd, texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-
-            VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack)
-                    .bufferOffset(0)
-                    .bufferRowLength(0)
-                    .bufferImageHeight(0);
-            region.imageSubresource()
-                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(level)
-                    .baseArrayLayer(0)
-                    .layerCount(1);
-            region.imageOffset().set(0, 0, 0);
-            region.imageExtent().set(width, height, 1);
-
-            vkCmdCopyBufferToImage(cmd, pStaging.get(0), texture.vkImage,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
-
-            transition(stack, cmd, texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-            TransferQueue.submitAndRetire(ctx, cmd, pStaging.get(0), pStagingAlloc.get(0), rgba.remaining());
-        }
+        uploadRegion(ctx, texture, 0, 0, 0, width, height, format, type, pixels);
     }
 
     private static void createImage(VulkanBackend ctx, ActiniumGLState.GLTexture texture,
@@ -148,6 +108,8 @@ final class TextureUploader {
             texture.currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             texture.storageCapable = storageSupported(ctx, vkFormat);
             texture.storageGeneral = false;
+            texture.definedLevels = 1;
+            texture.usedEpoch = -1L;
 
             VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
                     .sType$Default()
@@ -194,20 +156,50 @@ final class TextureUploader {
         if (texture.mipmapped || texture.vkImage == VK_NULL_HANDLE || texture.borrowed) {
             return;
         }
-        texture.mipmapped = true;
+        long oldImage = texture.vkImage;
+        int oldLayout = texture.currentLayout;
+        long usedEpoch = texture.usedEpoch;
         boolean general = texture.storageGeneral;
+        texture.mipmapped = true;
         createImage(ctx, texture, texture.width, texture.height, texture.internalFormat);
+        copyBase(ctx, texture, oldImage, oldLayout, usedEpoch);
         if (general) {
-            makeGeneral(ctx, texture);
+            texture.storageGeneral = true;
         }
+        restoreLayout(ctx, texture, usedEpoch);
     }
 
-    static void uploadRegion(VulkanBackend ctx, ActiniumGLState.GLTexture texture, int x, int y,
+    private static void copyBase(VulkanBackend ctx, ActiniumGLState.GLTexture texture, long oldImage, int oldLayout, long usedEpoch) {
+        VkCommandBuffer cmd = TransferQueue.begin(ctx, usedEpoch);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            imageBarrier(stack, cmd, oldImage, texture.internalFormat, oldLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            transition(stack, cmd, texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            org.lwjgl.vulkan.VkImageCopy.Buffer region = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
+            region.srcSubresource().aspectMask(aspect(texture.internalFormat)).layerCount(1);
+            region.dstSubresource().aspectMask(aspect(texture.internalFormat)).layerCount(1);
+            region.extent().set(texture.width, texture.height, 1);
+            vkCmdCopyImage(cmd, oldImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, texture.vkImage,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+        }
+        TransferQueue.submitAndRetire(ctx, cmd, VK_NULL_HANDLE, VK_NULL_HANDLE);
+        texture.usedEpoch = usedEpoch;
+    }
+
+    private static void restoreLayout(VulkanBackend ctx, ActiniumGLState.GLTexture texture, long usedEpoch) {
+        VkCommandBuffer cmd = TransferQueue.begin(ctx, usedEpoch);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            transition(stack, cmd, texture, texture.storageGeneral ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        TransferQueue.submitAndRetire(ctx, cmd, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    }
+
+    static void uploadRegion(VulkanBackend ctx, ActiniumGLState.GLTexture texture, int level, int x, int y,
                              int width, int height, int format, int type, ByteBuffer pixels) {
         if (texture.vkImage == VK_NULL_HANDLE || pixels == null || width <= 0 || height <= 0) {
             return;
         }
-        if (x < 0 || y < 0 || x + width > texture.width || y + height > texture.height) {
+        if (level < 0 || level >= texture.mipLevels || x < 0 || y < 0
+                || x + width > Math.max(1, texture.width >> level) || y + height > Math.max(1, texture.height >> level)) {
             return;
         }
         ByteBuffer rgba = pixelsFor(texture.internalFormat, pixels, width, height, format, type);
@@ -237,14 +229,14 @@ final class TextureUploader {
                     pMapped.get(0), size);
             Vma.vmaUnmapMemory(ctx.allocator(), pStagingAlloc.get(0));
 
-            VkCommandBuffer cmd = TransferQueue.begin(ctx);
+            VkCommandBuffer cmd = TransferQueue.begin(ctx, texture.usedEpoch);
             transition(stack, cmd, texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 
             VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
             region.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0);
             region.get(0).imageSubresource()
                     .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(0)
+                    .mipLevel(level)
                     .baseArrayLayer(0)
                     .layerCount(1);
             region.get(0).imageOffset().set(x, y, 0);
@@ -252,7 +244,7 @@ final class TextureUploader {
             vkCmdCopyBufferToImage(cmd, pStaging.get(0), texture.vkImage,
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
 
-            transition(stack, cmd, texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            transition(stack, cmd, texture, texture.storageGeneral ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             TransferQueue.submitAndRetire(ctx, cmd, pStaging.get(0), pStagingAlloc.get(0), rgba.remaining());
         }
     }
@@ -305,37 +297,26 @@ final class TextureUploader {
         if (texture.currentLayout == newLayout) {
             return;
         }
+        imageBarrier(stack, cmd, texture.vkImage, texture.internalFormat, texture.currentLayout, newLayout);
+        texture.currentLayout = newLayout;
+    }
+
+    private static void imageBarrier(MemoryStack stack, VkCommandBuffer cmd, long image, int format, int from, int to) {
         VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack)
                 .sType$Default()
-                .oldLayout(texture.currentLayout)
-                .newLayout(newLayout)
+                .oldLayout(from)
+                .newLayout(to)
+                .srcAccessMask(VK_ACCESS_MEMORY_WRITE_BIT)
+                .dstAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
                 .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                 .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-                .image(texture.vkImage);
+                .image(image);
         barrier.subresourceRange()
-                .aspectMask(aspect(texture.internalFormat))
+                .aspectMask(aspect(format))
                 .baseMipLevel(0).levelCount(VK_REMAINING_MIP_LEVELS)
                 .baseArrayLayer(0).layerCount(1);
-
-        int srcStage;
-        int dstStage;
-        if (texture.currentLayout == VK_IMAGE_LAYOUT_UNDEFINED
-                && newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-            barrier.srcAccessMask(0).dstAccessMask(VK_ACCESS_SHADER_READ_BIT);
-            srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-            dstStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-        } else if (newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
-            barrier.srcAccessMask(0).dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
-            srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-            dstStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-        } else {
-            barrier.srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(VK_ACCESS_SHADER_READ_BIT);
-            srcStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-            dstStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-        }
-
-        vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, null, null, barrier);
-        texture.currentLayout = newLayout;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                0, null, null, barrier);
     }
 
     private static boolean eightBitColour(int vkFormat) {
