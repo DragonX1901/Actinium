@@ -63,9 +63,6 @@ final class TextureUploader {
                 || texture.internalFormat != vkFormat || texture.samples != 1) {
             createImage(ctx, texture, width, height, vkFormat, 1);
         }
-        if (pixels == null || isDepth(vkFormat)) {
-            return;
-        }
         uploadRegion(ctx, texture, 0, 0, 0, width, height, format, type, pixels);
     }
 
@@ -341,7 +338,7 @@ final class TextureUploader {
             VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
             region.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0);
             region.get(0).imageSubresource()
-                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .aspectMask(isDepth(texture.internalFormat) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
                     .mipLevel(level)
                     .baseArrayLayer(0)
                     .layerCount(1);

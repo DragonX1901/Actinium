@@ -9,6 +9,9 @@ import java.nio.IntBuffer;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class ActiniumGL {
+    private static final int GL_INVALID_VALUE = 0x0501;
+    private static final int GL_INVALID_OPERATION = 0x0502;
+    private static int error;
     private static final Logger LOGGER = LoggerFactory.getLogger("Actinium/GL");
 
     private static final int MAP_READ = 0x1;
@@ -271,7 +274,7 @@ public final class ActiniumGL {
             translator().copyImage(source.plain(), sourceLevel, destination.plain(), destinationLevel, sourceX, sourceY,
                     destinationX, destinationY, width, height);
         } else {
-            reportOnce("glCopyImageSubData between textures with different texel sizes, sample counts or missing levels");
+            raise(source.holds() && destination.holds() ? GL_INVALID_OPERATION : GL_INVALID_VALUE);
         }
     }
 
@@ -321,13 +324,18 @@ public final class ActiniumGL {
         ActiniumGLState.GLFramebuffer read = state().framebuffer(state().boundReadFramebuffer());
         if (read == null && !depth) {
             if (PixelCodec.integer(destination.internalFormat)) {
-                reportOnce("copying the screen into an integer texture");
+                raise(GL_INVALID_OPERATION);
                 return;
             }
             translator().copyScreen(destination, level, x, y, destinationX, destinationY, width, height);
             return;
         }
-        translator().copyImage(FramebufferCache.readSource(read, depth), 0, destination, level, x, y, destinationX, destinationY, width, height);
+        ActiniumGLState.GLTexture source = FramebufferCache.readSource(read, depth);
+        if (source != null && !depth && !FramebufferCache.sameKind(source, destination)) {
+            raise(GL_INVALID_OPERATION);
+            return;
+        }
+        translator().copyImage(source, 0, destination, level, x, y, destinationX, destinationY, width, height);
     }
 
     public static void glReadBuffer(int buffer) {
@@ -1141,6 +1149,18 @@ public final class ActiniumGL {
     }
 
     private static final java.util.Set<String> REPORTED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static void raise(int code) {
+        if (error == 0) {
+            error = code;
+        }
+    }
+
+    public static int glGetError() {
+        int raised = error;
+        error = 0;
+        return raised;
+    }
 
     public static void reportOnce(String call) {
         if (REPORTED.add(call)) {

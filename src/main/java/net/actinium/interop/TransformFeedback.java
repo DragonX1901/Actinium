@@ -3,8 +3,10 @@ package net.actinium.interop;
 import net.actinium.backend.VulkanBackend;
 import net.actinium.core.VkContext;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkCommandBuffer;
 
+import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 import java.util.HashMap;
 import java.util.Map;
@@ -20,6 +22,7 @@ public final class TransformFeedback {
         final long[][] buffers = new long[MAX_BUFFERS][];
         ActiniumGLState.GLBuffer counters;
         int[] strides = new int[0];
+        int[] streams = new int[0];
         boolean active;
         boolean paused;
         boolean started;
@@ -100,6 +103,7 @@ public final class TransformFeedback {
             TransferQueue.fullBarrier(cmd);
         }
         bound.strides = program.feedbackStrides;
+        bound.streams = program.feedbackStreams;
         bound.active = true;
         bound.paused = false;
         bound.started = false;
@@ -202,17 +206,35 @@ public final class TransformFeedback {
         return offsets;
     }
 
-    public static void draw(int mode, int name, int instances) {
+    public static void draw(int mode, int name, int stream, int instances) {
         Feedback feedback = name == boundName ? bound : OBJECTS.get(name);
         if (feedback == null || !feedback.started || feedback.active || instances <= 0) {
             return;
         }
+        int buffer = 0;
+        while (buffer < feedback.strides.length && (feedback.streams[buffer] != stream || feedback.strides[buffer] == 0)) {
+            buffer++;
+        }
+        if (buffer == feedback.strides.length) {
+            return;
+        }
+        long counter = (long) buffer * Integer.BYTES;
+        int stride = feedback.strides[buffer];
         if (!VkContext.supportsTransformFeedbackDraw() || IndexExpander.needed(mode, 0)) {
-            ActiniumGL.reportOnce("glDrawTransformFeedback with quads or line loops, or on this GPU");
+            ActiniumTranslator.get().drawArrays(mode, 0, capturedBytes(feedback, counter) / stride, instances, 0);
             return;
         }
         feedback.counters.markUsed();
-        ActiniumTranslator.get().drawByteCount(mode, instances, feedback.counters.vkBuffer, feedback.strides[0]);
+        ActiniumTranslator.get().drawByteCount(mode, instances, feedback.counters.vkBuffer, counter, stride);
+    }
+
+    private static int capturedBytes(Feedback feedback, long counter) {
+        ByteBuffer value = MemoryUtil.memAlloc(Integer.BYTES);
+        try {
+            return BufferUploader.readBack(VulkanBackend.require(), feedback.counters, counter, value) ? value.getInt(0) : 0;
+        } finally {
+            MemoryUtil.memFree(value);
+        }
     }
 
     static void destroy(VulkanBackend ctx) {

@@ -263,7 +263,7 @@ public final class ActiniumTranslator {
             int height = Math.abs(to[3] - to[1]);
             if (texture.samples > 1) {
                 texture.markUsed();
-                InternalDraws.spread(cmd, single, texture, x, y, x, y, width, height);
+                InternalDraws.spread(cmd, single, texture, x, y, x, y, width, height, org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_COLOR_BIT);
             } else {
                 FramebufferCache.copyImage(cmd, single, 0, texture, level, x, y, x, y, width, height);
             }
@@ -817,10 +817,10 @@ public final class ActiniumTranslator {
         }
     }
 
-    void drawByteCount(int mode, int instances, long counterBuffer, int stride) {
+    void drawByteCount(int mode, int instances, long counterBuffer, long counterOffset, int stride) {
         VkCommandBuffer cmd = ConditionalRender.discards() ? null : requireCommandBuffer("glDrawTransformFeedback");
         if (cmd != null && prepareDraw(cmd, mode)) {
-            org.lwjgl.vulkan.EXTTransformFeedback.vkCmdDrawIndirectByteCountEXT(cmd, instances, 0, counterBuffer, 0L, 0, stride);
+            org.lwjgl.vulkan.EXTTransformFeedback.vkCmdDrawIndirectByteCountEXT(cmd, instances, 0, counterBuffer, counterOffset, 0, stride);
             drawsThisFrame++;
         }
     }

@@ -544,7 +544,7 @@ public final class GLRouter {
             APIUtil.apiClosureRet(ret, index < 0 ? 0xFFFFFFFF : index);
         }, u, u, u, p);
         prepare(c, "glMemoryBarrier", (ret, a) -> { }, v, u);
-        prepare(c, "glGetError", (ret, a) -> APIUtil.apiClosureRet(ret, 0), u);
+        prepare(c, "glGetError", (ret, a) -> APIUtil.apiClosureRet(ret, net.actinium.interop.ActiniumGL.glGetError()), u);
         installRendererBufferRoutes(c);
         installRendererStateRoutes(c);
         installRendererDrawRoutes(c);
@@ -745,12 +745,13 @@ public final class GLRouter {
             }
         }, v, s, p);
         prepare(c, "glIsQuery", (ret, a) -> APIUtil.apiClosureRetP(ret, GpuQueries.exists(i(a, 0)) ? 1L : 0L), ffi_type_uint8, u);
-        prepare(c, "glBeginQuery", (ret, a) -> GpuQueries.begin(i(a, 0), i(a, 1)), v, u, u);
-        prepare(c, "glEndQuery", (ret, a) -> GpuQueries.end(i(a, 0)), v, u);
-        prepare(c, "glBeginQueryIndexed", (ret, a) -> GpuQueries.begin(i(a, 0), i(a, 2)), v, u, u, u);
-        prepare(c, "glEndQueryIndexed", (ret, a) -> GpuQueries.end(i(a, 0)), v, u, u);
+        prepare(c, "glBeginQuery", (ret, a) -> GpuQueries.begin(i(a, 0), 0, i(a, 1)), v, u, u);
+        prepare(c, "glEndQuery", (ret, a) -> GpuQueries.end(i(a, 0), 0), v, u);
+        prepare(c, "glBeginQueryIndexed", (ret, a) -> GpuQueries.begin(i(a, 0), i(a, 1), i(a, 2)), v, u, u, u);
+        prepare(c, "glEndQueryIndexed", (ret, a) -> GpuQueries.end(i(a, 0), i(a, 1)), v, u, u);
         prepare(c, "glQueryCounter", (ret, a) -> GpuQueries.counter(i(a, 0)), v, u, u);
-        prepare(c, "glGetQueryiv", (ret, a) -> MemoryUtil.memPutInt(p(a, 2), i(a, 1) == GL_CURRENT_QUERY ? GpuQueries.current(i(a, 0)) : 64), v, u, u, p);
+        prepare(c, "glGetQueryiv", (ret, a) -> MemoryUtil.memPutInt(p(a, 2), i(a, 1) == GL_CURRENT_QUERY ? GpuQueries.current(i(a, 0), 0) : 64), v, u, u, p);
+        prepare(c, "glGetQueryIndexediv", (ret, a) -> MemoryUtil.memPutInt(p(a, 3), i(a, 2) == GL_CURRENT_QUERY ? GpuQueries.current(i(a, 0), i(a, 1)) : 64), v, u, u, u, p);
         for (String name : new String[]{"glGetQueryObjectiv", "glGetQueryObjectuiv"}) {
             prepare(c, name, (ret, a) -> ActiniumGL.glGetQueryObject(i(a, 0), i(a, 1), p(a, 2), false), v, u, u, p);
         }
@@ -794,8 +795,10 @@ public final class GLRouter {
         prepare(c, "glEndTransformFeedback", (ret, a) -> TransformFeedback.end(), v);
         prepare(c, "glPauseTransformFeedback", (ret, a) -> TransformFeedback.pause(), v);
         prepare(c, "glResumeTransformFeedback", (ret, a) -> TransformFeedback.resume(), v);
-        prepare(c, "glDrawTransformFeedback", (ret, a) -> TransformFeedback.draw(i(a, 0), i(a, 1), 1), v, u, u);
-        prepare(c, "glDrawTransformFeedbackInstanced", (ret, a) -> TransformFeedback.draw(i(a, 0), i(a, 1), i(a, 2)), v, u, u, s);
+        prepare(c, "glDrawTransformFeedback", (ret, a) -> TransformFeedback.draw(i(a, 0), i(a, 1), 0, 1), v, u, u);
+        prepare(c, "glDrawTransformFeedbackInstanced", (ret, a) -> TransformFeedback.draw(i(a, 0), i(a, 1), 0, i(a, 2)), v, u, u, s);
+        prepare(c, "glDrawTransformFeedbackStream", (ret, a) -> TransformFeedback.draw(i(a, 0), i(a, 1), i(a, 2), 1), v, u, u, u);
+        prepare(c, "glDrawTransformFeedbackStreamInstanced", (ret, a) -> TransformFeedback.draw(i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, u, u, u, s);
     }
 
     private static void genFeedbacks(int count, long names) {

@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.lwjgl.vulkan.EXTPrimitivesGeneratedQuery.VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT;
-import static org.lwjgl.vulkan.EXTTransformFeedback.VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT;
+import static org.lwjgl.vulkan.EXTTransformFeedback.*;
 import static org.lwjgl.vulkan.VK10.*;
 
 public final class GpuQueries {
@@ -43,24 +43,28 @@ public final class GpuQueries {
 
     private static final class Segment {
         final Slot slot;
+        final int stream;
         final long epoch = TransferQueue.epoch();
         int users;
         boolean resolved;
         long value;
         long needed;
 
-        Segment(Slot slot) {
+        Segment(Slot slot, int stream) {
             this.slot = slot;
+            this.stream = stream;
         }
     }
 
     private static final class Query {
         final int target;
+        final int stream;
         final List<Segment> segments = new ArrayList<>();
         int polls;
 
-        Query(int target) {
+        Query(int target, int stream) {
             this.target = target;
+            this.stream = stream;
         }
     }
 
@@ -85,14 +89,9 @@ public final class GpuQueries {
     }
 
     public static void delete(int name) {
-        Integer target = null;
-        for (Map.Entry<Integer, Integer> active : ACTIVE.entrySet()) {
-            if (active.getValue() == name) {
-                target = active.getKey();
-            }
-        }
-        if (target != null) {
-            end(target);
+        if (ACTIVE.containsValue(name)) {
+            Query running = QUERIES.get(name);
+            end(running.target, running.stream);
         }
         forget(QUERIES.remove(name));
     }
@@ -105,11 +104,15 @@ public final class GpuQueries {
         return target == GL_SAMPLES_PASSED || target == GL_ANY_SAMPLES_PASSED || target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE;
     }
 
-    private static int counterType(int target) {
+    private static int activeKey(int target, int stream) {
+        return stream << 16 | target;
+    }
+
+    private static int counterType(int target, int stream) {
         if (occlusion(target)) {
             return VK_QUERY_TYPE_OCCLUSION;
         }
-        if (target == GL_PRIMITIVES_GENERATED && VkContext.supportsPrimitivesQuery()) {
+        if (target == GL_PRIMITIVES_GENERATED && VkContext.supportsPrimitivesQuery(stream)) {
             return VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT;
         }
         boolean primitives = target == GL_PRIMITIVES_GENERATED || target == GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN;
@@ -132,14 +135,14 @@ public final class GpuQueries {
         vkCmdCopyQueryPoolResults(cmd, slot.pool(), slot.index(), 1, target.vkBuffer, 0L, Integer.BYTES, VK_QUERY_RESULT_WAIT_BIT);
     }
 
-    public static void begin(int target, int name) {
-        if (name == 0 || ACTIVE.containsKey(target) || ACTIVE.containsValue(name)) {
+    public static void begin(int target, int stream, int name) {
+        if (name == 0 || ACTIVE.containsKey(activeKey(target, stream)) || ACTIVE.containsValue(name)) {
             return;
         }
-        Query query = new Query(target);
+        Query query = new Query(target, stream);
         forget(QUERIES.put(name, query));
-        ACTIVE.put(target, name);
-        if (counterType(target) >= 0) {
+        ACTIVE.put(activeKey(target, stream), name);
+        if (counterType(target, stream) >= 0) {
             VkCommandBuffer cmd = ActiniumTranslator.get().openPass();
             passEnding(cmd);
             COUNTING.add(query);
@@ -151,13 +154,13 @@ public final class GpuQueries {
         }
     }
 
-    public static void end(int target) {
-        Integer name = ACTIVE.remove(target);
+    public static void end(int target, int stream) {
+        Integer name = ACTIVE.remove(activeKey(target, stream));
         Query query = name == null ? null : QUERIES.get(name);
         if (query == null) {
             return;
         }
-        if (counterType(target) >= 0) {
+        if (counterType(target, stream) >= 0) {
             VkCommandBuffer cmd = ActiniumTranslator.get().openPass();
             passEnding(cmd);
             COUNTING.remove(query);
@@ -171,13 +174,13 @@ public final class GpuQueries {
         if (name == 0 || ACTIVE.containsValue(name)) {
             return;
         }
-        Query query = new Query(GL_TIMESTAMP);
+        Query query = new Query(GL_TIMESTAMP, 0);
         forget(QUERIES.put(name, query));
         stamp(query);
     }
 
-    public static int current(int target) {
-        return ACTIVE.getOrDefault(target, 0);
+    public static int current(int target, int stream) {
+        return ACTIVE.getOrDefault(activeKey(target, stream), 0);
     }
 
     static void passStarted(VkCommandBuffer cmd) {
@@ -186,13 +189,13 @@ public final class GpuQueries {
         }
         boolean precise = false;
         for (Query query : COUNTING) {
-            int type = counterType(query.target);
+            int type = counterType(query.target, query.stream);
             Segment segment = null;
             for (Segment started : RUNNING) {
-                segment = started.slot.type() == type ? started : segment;
+                segment = started.slot.type() == type && started.stream == query.stream ? started : segment;
             }
             if (segment == null) {
-                segment = new Segment(take(type));
+                segment = new Segment(take(type), query.stream);
                 RUNNING.add(segment);
             }
             query.segments.add(segment);
@@ -201,7 +204,11 @@ public final class GpuQueries {
         }
         for (Segment segment : RUNNING) {
             boolean exact = precise && segment.slot.type() == VK_QUERY_TYPE_OCCLUSION && VkContext.supportsPreciseOcclusion();
-            vkCmdBeginQuery(cmd, segment.slot.pool(), segment.slot.index(), exact ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+            if (segment.stream > 0) {
+                vkCmdBeginQueryIndexedEXT(cmd, segment.slot.pool(), segment.slot.index(), 0, segment.stream);
+            } else {
+                vkCmdBeginQuery(cmd, segment.slot.pool(), segment.slot.index(), exact ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+            }
         }
     }
 
@@ -210,7 +217,11 @@ public final class GpuQueries {
             return;
         }
         for (Segment segment : RUNNING) {
-            vkCmdEndQuery(cmd, segment.slot.pool(), segment.slot.index());
+            if (segment.stream > 0) {
+                vkCmdEndQueryIndexedEXT(cmd, segment.slot.pool(), segment.slot.index(), segment.stream);
+            } else {
+                vkCmdEndQuery(cmd, segment.slot.pool(), segment.slot.index());
+            }
         }
         RUNNING.clear();
     }
@@ -220,7 +231,7 @@ public final class GpuQueries {
         if (cmd == null || !timestamps()) {
             return;
         }
-        Segment segment = new Segment(take(VK_QUERY_TYPE_TIMESTAMP));
+        Segment segment = new Segment(take(VK_QUERY_TYPE_TIMESTAMP), 0);
         segment.users = 1;
         query.segments.add(segment);
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, segment.slot.pool(), segment.slot.index());
@@ -317,7 +328,7 @@ public final class GpuQueries {
             }
             return query.target == GL_SAMPLES_PASSED ? samples : Math.min(1L, samples);
         }
-        if (counterType(query.target) >= 0) {
+        if (counterType(query.target, query.stream) >= 0) {
             long primitives = 0L;
             for (Segment segment : query.segments) {
                 boolean needed = query.target == GL_PRIMITIVES_GENERATED && segment.slot.type() == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT;

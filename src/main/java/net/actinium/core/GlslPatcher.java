@@ -730,7 +730,9 @@ public final class GlslPatcher {
 
     public static String remapGeometryDepth(String source) {
         return source.replaceAll("\\bEmitVertex\\s*\\(\\s*\\)",
-                "{ gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; EmitVertex(); }");
+                        "{ gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; EmitVertex(); }")
+                .replaceAll("\\bEmitStreamVertex\\s*\\(((?:[^()]|\\([^()]*\\))*)\\)",
+                        "{ if (($1) == 0) gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; EmitStreamVertex($1); }");
     }
 
     private static boolean mentions(String source, String... words) {

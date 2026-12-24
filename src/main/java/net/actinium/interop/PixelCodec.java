@@ -196,6 +196,11 @@ final class PixelCodec {
 
     private static boolean loadPacked(int format, int type, long address, float[] out) {
         switch (type) {
+            case 0x84FA -> {
+                out[0] = (MemoryUtil.memGetInt(address) >>> 8) / 16777215.0f;
+                out[1] = out[2] = 0.0f;
+                out[3] = 1.0f;
+            }
             case 0x8C3B -> load(VK_FORMAT_B10G11R11_UFLOAT_PACK32, address, out);
             case 0x8368 -> load(VK_FORMAT_A2B10G10R10_UNORM_PACK32, address, out);
             case GLPixelConverter.GL_UNSIGNED_INT_8_8_8_8, GLPixelConverter.GL_UNSIGNED_INT_8_8_8_8_REV -> {

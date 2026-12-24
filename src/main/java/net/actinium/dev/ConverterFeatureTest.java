@@ -55,6 +55,12 @@ final class ConverterFeatureTest {
         run("separate transform feedback with pause", ConverterFeatureTest::separateFeedback);
         run("draw transform feedback", ConverterFeatureTest::drawFeedback);
         run("geometry shader transform feedback", ConverterFeatureTest::geometryFeedback);
+        run("stencil through a multisample framebuffer", ConverterFeatureTest::multisampleStencil);
+        run("draw transform feedback as quads and loops", ConverterFeatureTest::drawFeedbackQuads);
+        run("vertex streams", ConverterFeatureTest::vertexStreams);
+        run("copy between 1D and 2D textures", ConverterFeatureTest::copyLines);
+        run("copy unsized depth into an array", ConverterFeatureTest::copyDepthLayer);
+        run("errors for impossible copies", ConverterFeatureTest::copyErrors);
     }
 
     private static void drawShorts(int mode, int restart, short... indices) {
@@ -605,5 +611,210 @@ final class ConverterFeatureTest {
         GL15.glDeleteBuffers(buffer);
         GL20.glDeleteProgram(program);
         expectFloats(new float[]{3, -1, 0.5f, 1, 2, 2, -7}, values);
+    }
+
+    private static void clearStencil(int x, int width, int value) {
+        GL11.glEnable(0x0C11);
+        GL11.glScissor(x, 0, width, SIZE);
+        GL11.glClearStencil(value);
+        GL11.glClear(0x400);
+        GL11.glClearStencil(0);
+        GL11.glDisable(0x0C11);
+    }
+
+    private static void drawWhereStencil(int value) {
+        paint(target, BLUE);
+        GL30.glBindFramebuffer(FRAMEBUFFER, framebuffer);
+        GL11.glEnable(0x0B90);
+        GL11.glStencilOp(0x1E00, 0x1E00, 0x1E00);
+        GL11.glStencilFunc(0x0202, value, 0xFF);
+        draw(copyProgram);
+        GL11.glDisable(0x0B90);
+    }
+
+    private static void multisampleStencil() {
+        withDepth(() -> {
+            int other = GL30.glGenFramebuffers();
+            GL30.glBindFramebuffer(FRAMEBUFFER, other);
+            int buffer = multisampleBuffer(0x88F0, 0x821A);
+            GL11.glDrawBuffer(0);
+            clearStencil(0, SIZE, 0xFF);
+            GL30.glBindFramebuffer(FRAMEBUFFER, framebuffer);
+            GL11.glClearDepth(0.25);
+            GL11.glClear(0x100);
+            GL11.glClearDepth(1.0);
+            clearStencil(0, 4, 0xA5);
+            clearStencil(4, SIZE - 4, 0x3C);
+            blit(framebuffer, other, 0, 8, 8, 0x400);
+            GL30.glBindFramebuffer(FRAMEBUFFER, framebuffer);
+            clearStencil(0, SIZE, 0);
+            blit(other, framebuffer, 0, 0, SIZE, 0x400);
+            drawWhereStencil(0xA5);
+            int[] first = {pixel(7, 3), pixel(8, 3), pixel(11, 3), pixel(12, 3)};
+            drawWhereStencil(0x3C);
+            int[] second = {pixel(11, 3), pixel(12, 3), pixel(15, 3)};
+            drawWhereStencil(0xFF);
+            int untouched = pixel(7, 3);
+            float[] depth = new float[1];
+            GL11.glReadPixels(9, 3, 1, 1, 0x1902, 0x1406, depth);
+            GL30.glDeleteFramebuffers(other);
+            GL30.glDeleteRenderbuffers(buffer);
+            expectInts(new int[]{BLUE, RED, RED, BLUE}, first);
+            expectInts(new int[]{BLUE, RED, RED}, second);
+            expect(RED, untouched);
+            if (Math.abs(depth[0] - 0.25f) > 0.01f) {
+                throw new AssertionError("a stencil blit changed depth to " + depth[0]);
+            }
+        });
+    }
+
+    private static void drawFeedbackQuads() {
+        int program = captureProgram(new String[]{"gl_Position"}, 0x8C8C, shader(VERTEX, CAPTURE_VERTEX));
+        int feedback = GL40.glGenTransformFeedbacks();
+        int position = GL20.glGetAttribLocation(copyProgram, "Position");
+        float edge = 1.0f - 1.0f / SIZE;
+        int[] drawn = new int[4];
+        for (int mode : new int[]{7, 2}) {
+            float size = mode == 7 ? 1.0f : edge;
+            fullscreen(STATIC_DRAW);
+            GL40.glBindTransformFeedback(0x8E22, feedback);
+            int buffer = feedbackBuffer(0, 4 * 8);
+            vertexData(-size, -size, 0, size, -size, 0, size, size, 0, -size, size, 0);
+            bindForDraw();
+            GL20.glUseProgram(program);
+            GL11.glEnable(0x8C89);
+            GL30.glBeginTransformFeedback(1);
+            GL11.glDrawArrays(1, 0, 4);
+            GL30.glEndTransformFeedback();
+            GL11.glDisable(0x8C89);
+            GL40.glBindTransformFeedback(0x8E22, 0);
+            paint(target, BLUE);
+            bindForDraw();
+            GL15.glBindBuffer(ARRAY, buffer);
+            GL20.glVertexAttribPointer(position, 3, 0x1406, false, 16, 0L);
+            GL40.glDrawTransformFeedback(mode, feedback);
+            int at = mode == 7 ? 0 : 2;
+            drawn[at] = pixel(mode == 7 ? 1 : 0, mode == 7 ? SIZE - 2 : SIZE / 2);
+            drawn[at + 1] = pixel(SIZE / 2, SIZE / 2 + 2);
+            GL15.glDeleteBuffers(buffer);
+        }
+        GL40.glDeleteTransformFeedbacks(feedback);
+        GL20.glDeleteProgram(program);
+        fullscreen(STATIC_DRAW);
+        expectInts(new int[]{RED, RED, RED, BLUE}, drawn);
+    }
+
+    private static void vertexStreams() {
+        int program = captureProgram(new String[]{"first", "gl_NextBuffer", "corner"}, 0x8C8C, shader(VERTEX, CAPTURE_VERTEX), shader(GEOMETRY, """
+                #version 400
+                layout(triangles) in;
+                layout(points, max_vertices = 8) out;
+                in vec2 doubled[];
+                layout(stream = 0) out float first;
+                layout(stream = 1) out vec4 corner;
+                void main() {
+                    first = doubled[1].x;
+                    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+                    EmitStreamVertex(0);
+                    EndStreamPrimitive(0);
+                    for (int i = 0; i < 3; i++) {
+                        corner = vec4(doubled[i] * 0.5, 0.0, 1.0);
+                        EmitStreamVertex(1);
+                        EndStreamPrimitive(1);
+                    }
+                }
+                """), shader(FRAGMENT, "#version 400\nin float first;\nout vec4 color;\nvoid main() { color = vec4(first, 0.0, 0.0, 1.0); }\n"));
+        int feedback = GL40.glGenTransformFeedbacks();
+        GL40.glBindTransformFeedback(0x8E22, feedback);
+        int scalars = feedbackBuffer(0, 4);
+        int corners = feedbackBuffer(1, 4 * 4);
+        int[] queries = new int[4];
+        GL15.glGenQueries(queries);
+        fullscreen(STATIC_DRAW);
+        bindForDraw();
+        GL20.glUseProgram(program);
+        GL40.glBeginQueryIndexed(0x8C88, 0, queries[0]);
+        GL40.glBeginQueryIndexed(0x8C88, 1, queries[1]);
+        GL40.glBeginQueryIndexed(0x8C87, 0, queries[2]);
+        GL40.glBeginQueryIndexed(0x8C87, 1, queries[3]);
+        GL30.glBeginTransformFeedback(0);
+        GL11.glDrawArrays(4, 0, 3);
+        GL30.glEndTransformFeedback();
+        for (int target : new int[]{0x8C88, 0x8C87}) {
+            GL40.glEndQueryIndexed(target, 0);
+            GL40.glEndQueryIndexed(target, 1);
+        }
+        int[] counts = new int[4];
+        for (int i = 0; i < 4; i++) {
+            counts[i] = (int) GL33.glGetQueryObjecti64(queries[i], RESULT);
+        }
+        float[] scalar = floats(scalars, 2);
+        float[] corner = floats(corners, 16);
+        GL40.glBindTransformFeedback(0x8E22, 0);
+
+        paint(target, BLUE);
+        bindForDraw();
+        GL15.glBindBuffer(ARRAY, corners);
+        GL20.glVertexAttribPointer(GL20.glGetAttribLocation(copyProgram, "Position"), 3, 0x1406, false, 16, 0L);
+        GL40.glDrawTransformFeedbackStream(4, feedback, 1);
+        int drawn = pixel(2, 2);
+        GL15.glDeleteQueries(queries);
+        GL40.glDeleteTransformFeedbacks(feedback);
+        GL15.glDeleteBuffers(new int[]{scalars, corners});
+        GL20.glDeleteProgram(program);
+        fullscreen(STATIC_DRAW);
+        expectFloats(new float[]{6, -7}, scalar);
+        expectFloats(new float[]{-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1, -7, -7, -7, -7}, corner);
+        expectInts(new int[]{1, 3, 1, 3}, counts);
+        expect(RED, drawn);
+    }
+
+    private static void copyLines() {
+        int line = GL11.glGenTextures();
+        GL11.glBindTexture(0x0DE0, line);
+        GL11.glTexImage1D(0x0DE0, 0, 0x8058, 4, 0, 0x1908, 0x1401, new int[]{RED, GREEN, BLUE, WHITE});
+        int plain = texture(4, WHITE);
+        GL43.glCopyImageSubData(line, 0x0DE0, 0, 0, 0, 0, plain, TEXTURE_2D, 0, 1, 2, 0, 3, 1, 1);
+        int[] copied = {texel(plain, 0, 2, 0), texel(plain, 1, 2, 0), texel(plain, 2, 2, 0), texel(plain, 3, 2, 0), texel(plain, 1, 1, 0)};
+        GL43.glCopyImageSubData(plain, TEXTURE_2D, 0, 2, 2, 0, line, 0x0DE0, 0, 0, 0, 0, 2, 1, 1);
+        int[] back = new int[4];
+        GL11.glBindTexture(0x0DE0, line);
+        GL11.glGetTexImage(0x0DE0, 0, 0x1908, 0x1401, back);
+        GL11.glDeleteTextures(new int[]{line, plain});
+        expectInts(new int[]{WHITE, RED, GREEN, BLUE, WHITE}, copied);
+        expectInts(new int[]{GREEN, BLUE, BLUE, WHITE}, back);
+    }
+
+    private static void copyDepthLayer() {
+        int plain = GL11.glGenTextures();
+        GL11.glBindTexture(TEXTURE_2D, plain);
+        GL11.glTexParameteri(TEXTURE_2D, 0x2801, 0x2600);
+        GL11.glTexImage2D(TEXTURE_2D, 0, 0x1902, 2, 1, 0, 0x1902, 0x1406, new float[]{0.25f, 0.75f});
+        int array = GL11.glGenTextures();
+        GL11.glBindTexture(TEXTURE_ARRAY, array);
+        GL12.glTexImage3D(TEXTURE_ARRAY, 0, 0x1902, 2, 1, 2, 0, 0x1902, 0x1403, new short[]{0, -1, 0, 0});
+        GL43.glCopyImageSubData(plain, TEXTURE_2D, 0, 0, 0, 0, array, TEXTURE_ARRAY, 0, 0, 0, 1, 2, 1, 1);
+        float[] values = new float[4];
+        GL11.glBindTexture(TEXTURE_ARRAY, array);
+        GL11.glGetTexImage(TEXTURE_ARRAY, 0, 0x1902, 0x1406, values);
+        GL11.glDeleteTextures(new int[]{plain, array});
+        expectFloats(new float[]{0, 1, 0.25f, 0.75f}, values);
+    }
+
+    private static void copyErrors() {
+        int array = layered(TEXTURE_ARRAY, 2, RED, GREEN);
+        int integers = GL11.glGenTextures();
+        GL11.glBindTexture(TEXTURE_2D, integers);
+        GL11.glTexImage2D(TEXTURE_2D, 0, 0x823C, 2, 2, 0, 0x8228, 0x1405, new int[8]);
+        GL11.glGetError();
+        GL43.glCopyImageSubData(array, TEXTURE_ARRAY, 0, 0, 0, 0, integers, TEXTURE_2D, 0, 0, 0, 0, 2, 2, 1);
+        int sizes = GL11.glGetError();
+        GL30.glBindFramebuffer(FRAMEBUFFER, 0);
+        GL11.glBindTexture(TEXTURE_2D, integers);
+        GL11.glCopyTexSubImage2D(TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2);
+        int kinds = GL11.glGetError();
+        int cleared = GL11.glGetError();
+        GL11.glDeleteTextures(new int[]{array, integers});
+        expectInts(new int[]{0x0502, 0x0502, 0}, new int[]{sizes, kinds, cleared});
     }
 }

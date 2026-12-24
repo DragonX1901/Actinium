@@ -14,6 +14,7 @@ import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding;
 import org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo;
 import org.lwjgl.vulkan.VkFramebufferCreateInfo;
 import org.lwjgl.vulkan.VkGraphicsPipelineCreateInfo;
+import org.lwjgl.vulkan.VkImageViewCreateInfo;
 import org.lwjgl.vulkan.VkPipelineColorBlendAttachmentState;
 import org.lwjgl.vulkan.VkPipelineColorBlendStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineDepthStencilStateCreateInfo;
@@ -79,6 +80,16 @@ final class InternalDraws {
             layout(set = 0, binding = 0) uniform sampler2D source;
             void main() { gl_FragDepth = texelFetch(source, ivec2(gl_FragCoord.xy) + shift.xy, 0).r; }
             """;
+    private static final String COPY_STENCIL_BIT = """
+            #version 450
+            layout(push_constant) uniform Values { ivec4 shift; };
+            layout(set = 0, binding = 0) uniform usampler2D source;
+            void main() {
+                if ((texelFetch(source, ivec2(gl_FragCoord.xy) + shift.xy, 0).r & uint(shift.z)) == 0u) {
+                    discard;
+                }
+            }
+            """;
     private static final String NOTHING = """
             #version 450
             void main() { }
@@ -119,7 +130,7 @@ final class InternalDraws {
     }
 
     static void spread(VkCommandBuffer cmd, ActiniumGLState.GLTexture source, ActiniumGLState.GLTexture destination,
-                       int srcX, int srcY, int dstX, int dstY, int width, int height) {
+                       int srcX, int srcY, int dstX, int dstY, int width, int height, int aspects) {
         VulkanBackend ctx = VulkanBackend.require();
         boolean depth = TextureUploader.isDepth(destination.internalFormat);
         long pass = FramebufferCache.passFor(ctx, depth ? new int[0] : new int[]{destination.internalFormat},
@@ -147,19 +158,50 @@ final class InternalDraws {
                     .renderPass(pass)
                     .framebuffer(framebuffer)
                     .renderArea(area), VK_SUBPASS_CONTENTS_INLINE);
-            String fragment = depth ? COPY_DEPTH : COPY.replace("KIND", kind(destination.internalFormat));
-            begin(cmd, new Key(pass, fragment, depth ? -1 : 0, 0xF, depth, false, false), area);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0,
-                    stack.longs(sourceSet(ctx, stack, source)), null);
-            vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, stack.ints(srcX - dstX, srcY - dstY, 0, 0));
-            vkCmdDraw(cmd, 3, 1, 0, 0);
+            if ((aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+                spreadStencil(ctx, cmd, stack, pass, source, srcX - dstX, srcY - dstY, area);
+            }
+            if ((aspects & (VK_IMAGE_ASPECT_COLOR_BIT | VK_IMAGE_ASPECT_DEPTH_BIT)) != 0) {
+                String fragment = depth ? COPY_DEPTH : COPY.replace("KIND", kind(destination.internalFormat));
+                begin(cmd, new Key(pass, fragment, depth ? -1 : 0, 0xF, depth, false, false), area);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0,
+                        stack.longs(sourceSet(ctx, stack, source, source.vkImageView)), null);
+                vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, stack.ints(srcX - dstX, srcY - dstY, 0, 0));
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+            }
             vkCmdEndRenderPass(cmd);
         }
         TransferQueue.fullBarrier(cmd);
         FramebufferCache.transition(cmd, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 
-    private static long sourceSet(VulkanBackend ctx, MemoryStack stack, ActiniumGLState.GLTexture source) {
+    private static void spreadStencil(VulkanBackend ctx, VkCommandBuffer cmd, MemoryStack stack, long pass, ActiniumGLState.GLTexture source,
+                                      int shiftX, int shiftY, VkRect2D area) {
+        VkImageViewCreateInfo info = VkImageViewCreateInfo.calloc(stack)
+                .sType$Default()
+                .image(source.vkImage)
+                .viewType(VK_IMAGE_VIEW_TYPE_2D)
+                .format(source.internalFormat);
+        info.subresourceRange().aspectMask(VK_IMAGE_ASPECT_STENCIL_BIT)
+                .baseMipLevel(source.baseLevel).levelCount(1).baseArrayLayer(source.baseLayer).layerCount(1);
+        LongBuffer pView = stack.mallocLong(1);
+        VkContext.check(vkCreateImageView(ctx.device(), info, null, pView), "vkCreateImageView");
+        long view = pView.get(0);
+        DeferredDestroy.run(() -> vkDestroyImageView(ctx.device(), view, null));
+
+        clearStencil(cmd, pass, 0, 0xFF, area, 1);
+        begin(cmd, new Key(pass, COPY_STENCIL_BIT, -1, 0, false, true, false), area);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0,
+                stack.longs(sourceSet(ctx, stack, source, view)), null);
+        vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0xFF);
+        for (int bit = 1; bit <= 0x80; bit <<= 1) {
+            vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, bit);
+            vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, new int[]{shiftX, shiftY, bit, 0});
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+        }
+    }
+
+    private static long sourceSet(VulkanBackend ctx, MemoryStack stack, ActiniumGLState.GLTexture source, long view) {
         LongBuffer handle = stack.mallocLong(1);
         VkContext.check(vkCreateDescriptorPool(ctx.device(), VkDescriptorPoolCreateInfo.calloc(stack)
                 .sType$Default()
@@ -181,7 +223,7 @@ final class InternalDraws {
                 .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                 .pImageInfo(VkDescriptorImageInfo.calloc(1, stack)
                         .sampler(sampler)
-                        .imageView(source.vkImageView)
+                        .imageView(view)
                         .imageLayout(source.currentLayout));
         vkUpdateDescriptorSets(ctx.device(), write, null);
         return set;

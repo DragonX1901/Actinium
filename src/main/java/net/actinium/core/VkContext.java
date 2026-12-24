@@ -71,7 +71,9 @@ public final class VkContext {
     private static boolean vertexDivisor;
     private static boolean transformFeedback;
     private static boolean transformFeedbackDraw;
+    private static boolean geometryStreams;
     private static boolean conditionalRendering;
+    private static boolean primitivesQueryStreams;
     private static boolean primitivesQuery;
 
     private final VkInstance instance;
@@ -413,12 +415,12 @@ public final class VkContext {
         VkPhysicalDeviceTransformFeedbackFeaturesEXT feedback = VkPhysicalDeviceTransformFeedbackFeaturesEXT.calloc(stack).sType$Default();
         if (enabledDeviceExtensions.contains(VK_EXT_TRANSFORM_FEEDBACK)) {
             vkGetPhysicalDeviceFeatures2(physicalDevice, VkPhysicalDeviceFeatures2.calloc(stack).sType$Default().pNext(feedback));
-            feedback.geometryStreams(false);
             VkPhysicalDeviceTransformFeedbackPropertiesEXT limits = VkPhysicalDeviceTransformFeedbackPropertiesEXT.calloc(stack).sType$Default();
             vkGetPhysicalDeviceProperties2(physicalDevice, VkPhysicalDeviceProperties2.calloc(stack).sType$Default().pNext(limits));
             transformFeedbackDraw = feedback.transformFeedback() && limits.transformFeedbackDraw();
         }
         transformFeedback = feedback.transformFeedback();
+        geometryStreams = transformFeedback && feedback.geometryStreams();
 
         VkPhysicalDeviceConditionalRenderingFeaturesEXT conditional = VkPhysicalDeviceConditionalRenderingFeaturesEXT.calloc(stack).sType$Default();
         if (enabledDeviceExtensions.contains(VK_EXT_CONDITIONAL_RENDERING)) {
@@ -430,9 +432,9 @@ public final class VkContext {
         VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT primitives = VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT.calloc(stack).sType$Default();
         if (transformFeedback && enabledDeviceExtensions.contains(VK_EXT_PRIMITIVES_GENERATED_QUERY)) {
             vkGetPhysicalDeviceFeatures2(physicalDevice, VkPhysicalDeviceFeatures2.calloc(stack).sType$Default().pNext(primitives));
-            primitives.primitivesGeneratedQueryWithNonZeroStreams(false);
         }
         primitivesQuery = primitives.primitivesGeneratedQuery() && primitives.primitivesGeneratedQueryWithRasterizerDiscard();
+        primitivesQueryStreams = primitivesQuery && primitives.primitivesGeneratedQueryWithNonZeroStreams();
 
         PointerBuffer ppExtensions = stack.mallocPointer(enabledDeviceExtensions.size());
         for (String ext : enabledDeviceExtensions) {
@@ -510,8 +512,12 @@ public final class VkContext {
         return conditionalRendering;
     }
 
-    public static boolean supportsPrimitivesQuery() {
-        return primitivesQuery;
+    public static boolean supportsGeometryStreams() {
+        return geometryStreams;
+    }
+
+    public static boolean supportsPrimitivesQuery(int stream) {
+        return stream == 0 ? primitivesQuery : primitivesQueryStreams;
     }
 
     public static boolean supportsVertexDivisor() {

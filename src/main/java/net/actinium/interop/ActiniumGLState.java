@@ -360,6 +360,7 @@ public final class ActiniumGLState {
         public String[] feedbackVaryings = new String[0];
         public boolean feedbackSeparate;
         int[] feedbackStrides = new int[0];
+        int[] feedbackStreams = new int[0];
         List<int[]> movedLocations;
 
         GLProgram(int name) {

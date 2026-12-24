@@ -151,6 +151,7 @@ public final class ShaderConverter {
         }
         FeedbackCapture.Captured captured = FeedbackCapture.vertex(source, program.feedbackVaryings, program.feedbackSeparate);
         program.feedbackStrides = captured.strides();
+        program.feedbackStreams = captured.streams();
         return captured.source();
     }
 
@@ -160,6 +161,7 @@ public final class ShaderConverter {
         }
         FeedbackCapture.Captured captured = FeedbackCapture.geometry(source, program.feedbackVaryings, program.feedbackSeparate);
         program.feedbackStrides = captured.strides();
+        program.feedbackStreams = captured.streams();
         return captured.source();
     }
 

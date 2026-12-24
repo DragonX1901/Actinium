@@ -26,6 +26,7 @@ public final class GlslTranslator {
    private static final Pattern LOCATION = Pattern.compile("\\blocation\\s*=\\s*(\\d+)");
    private static final Pattern VERSION = Pattern.compile("^\\s*(\\d+)\\s*(\\w+)?");
    private static final Pattern GEOMETRY_INPUT_LAYOUT = Pattern.compile("layout\\s*\\([^)]*\\)\\s*in\\s*;");
+   private static final Pattern STREAM = Pattern.compile("\\bstream\\s*=\\s*(\\d+)");
    private static final Pattern GEOMETRY_OUTPUT_LAYOUT = Pattern.compile("layout\\s*\\([^)]*\\)\\s*out\\s*;");
    private static final Set<String> INTERPOLATION = Set.of("flat", "smooth", "noperspective", "centroid", "invariant", "precise");
    private static final Set<String> PRECISION = Set.of("lowp", "mediump", "highp");
@@ -1194,6 +1195,10 @@ public final class GlslTranslator {
             Matcher matcher = LOCATION.matcher(layout);
             if (matcher.find()) {
                explicitLocation = Integer.parseInt(matcher.group(1));
+            }
+            Matcher stream = STREAM.matcher(layout);
+            if (this.stage == Stage.GEOMETRY && storage.equals("out") && stream.find()) {
+               qualifiers.add("layout(stream = " + stream.group(1) + ")");
             }
          }
 

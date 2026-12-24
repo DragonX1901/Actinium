@@ -198,8 +198,8 @@ public abstract class TypedImage {
          case 0x8D82, 0x8D83 -> VK_FORMAT_R32G32B32A32_SINT;
          case 0x8D70, 0x8D71 -> VK_FORMAT_R32G32B32A32_UINT;
          case 0x906F -> VK_FORMAT_A2B10G10R10_UINT_PACK32;
-         case 0x1902, 0x81A5 -> VK_FORMAT_D16_UNORM;
-         case 0x81A6, 0x81A7, 0x8CAC -> VK_FORMAT_D32_SFLOAT;
+         case 0x81A5 -> VK_FORMAT_D16_UNORM;
+         case 0x1902, 0x81A6, 0x81A7, 0x8CAC -> VK_FORMAT_D32_SFLOAT;
          default -> VK_FORMAT_R8G8B8A8_UNORM;
       };
    }
@@ -407,6 +407,9 @@ public abstract class TypedImage {
       int sourceComponents = glComponents(format);
       int targetComponents = components(this.vkFormat);
       int typeBytes = glTypeBytes(type);
+      if (this.isDepth() && typeBytes != 0 && type != (texel == 2 ? 0x1403 : 0x1406)) {
+         return pixels.remaining() < (long)count * typeBytes ? null : convertDepth(MemoryUtil.memAddress(pixels), type, typeBytes, texel, count);
+      }
       if (typeBytes == 0 || targetComponents == 0 || sourceComponents * typeBytes == texel && format != 0x80E1 && format != 0x80E0) {
          return pixels.remaining() >= (long)count * texel ? pixels : null;
       }
@@ -428,6 +431,31 @@ public abstract class TypedImage {
             } else if (c == 3) {
                fillOne(target, typeBytes, type);
             }
+         }
+      }
+
+      return out;
+   }
+
+   private static ByteBuffer convertDepth(long source, int type, int typeBytes, int texel, int count) {
+      ByteBuffer out = MemoryUtil.memAlloc(count * texel);
+      for (int i = 0; i < count; i++) {
+         long at = source + (long)i * typeBytes;
+         double value = switch (type) {
+            case 0x1401 -> (MemoryUtil.memGetByte(at) & 0xFF) / 255.0;
+            case 0x1403 -> (MemoryUtil.memGetShort(at) & 0xFFFF) / 65535.0;
+            case 0x1405 -> (MemoryUtil.memGetInt(at) & 0xFFFFFFFFL) / 4294967295.0;
+            case 0x1400 -> MemoryUtil.memGetByte(at) / 127.0;
+            case 0x1402 -> MemoryUtil.memGetShort(at) / 32767.0;
+            case 0x1404 -> MemoryUtil.memGetInt(at) / 2147483647.0;
+            case 0x140B -> Float.float16ToFloat(MemoryUtil.memGetShort(at));
+            default -> MemoryUtil.memGetFloat(at);
+         };
+         value = Math.clamp(value, 0.0, 1.0);
+         if (texel == 2) {
+            out.putShort(i * 2, (short)Math.round(value * 65535.0));
+         } else {
+            out.putFloat(i * 4, (float)value);
          }
       }
 

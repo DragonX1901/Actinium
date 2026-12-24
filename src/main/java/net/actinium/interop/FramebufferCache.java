@@ -4,6 +4,7 @@ import net.actinium.backend.VulkanBackend;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkAttachmentDescription;
 import org.lwjgl.vulkan.VkAttachmentReference;
+import org.lwjgl.vulkan.VkBufferImageCopy;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkFramebufferCreateInfo;
 import org.lwjgl.vulkan.VkImageBlit;
@@ -359,7 +360,7 @@ final class FramebufferCache {
         boolean same = source.internalFormat == destination.internalFormat;
         boolean depth = TextureUploader.isDepth(source.internalFormat);
         if (source.samples == 1) {
-            spread(cmd, source, destination, srcX, srcY, dstX, dstY, width, height, aspects);
+            InternalDraws.spread(cmd, source, destination, srcX, srcY, dstX, dstY, width, height, aspects);
             return;
         }
         if (same && source.samples == destination.samples) {
@@ -384,19 +385,9 @@ final class FramebufferCache {
             copyRegion(cmd, source, single, srcX, srcY, srcX, srcY, width, height, aspects, true);
         }
         if (destination.samples > 1) {
-            spread(cmd, single, destination, srcX, srcY, dstX, dstY, width, height, aspects);
+            InternalDraws.spread(cmd, single, destination, srcX, srcY, dstX, dstY, width, height, aspects);
         } else {
             copy(cmd, single, destination, srcX, srcY, srcX + width, srcY + height, dstX, dstY, dstX + width, dstY + height, 0x2600, aspects);
-        }
-    }
-
-    private static void spread(VkCommandBuffer cmd, ActiniumGLState.GLTexture source, ActiniumGLState.GLTexture destination,
-                               int srcX, int srcY, int dstX, int dstY, int width, int height, int aspects) {
-        if ((aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
-            ActiniumGL.reportOnce("copying stencil into a framebuffer with a different sample count");
-        }
-        if ((aspects & (VK_IMAGE_ASPECT_COLOR_BIT | VK_IMAGE_ASPECT_DEPTH_BIT)) != 0) {
-            InternalDraws.spread(cmd, source, destination, srcX, srcY, dstX, dstY, width, height);
         }
     }
 
@@ -493,7 +484,8 @@ final class FramebufferCache {
         boolean compatible = source.format() == destination.format()
                 || !TextureUploader.isDepth(source.format()) && !TextureUploader.isDepth(destination.format())
                 && net.vulkanmod.gl.TypedImage.texelBytes(source.format()) == net.vulkanmod.gl.TypedImage.texelBytes(destination.format());
-        if (!source.holds() || !destination.holds() || !compatible || source.samples() != destination.samples() || source.line() != destination.line()) {
+        if (!source.holds() || !destination.holds() || !compatible
+                || source.samples() != destination.samples()) {
             return false;
         }
         int w = Math.min(width, Math.min(source.width() - sourceX, destination.width() - destinationX));
@@ -511,12 +503,33 @@ final class FramebufferCache {
             source.describe(region.srcSubresource(), region.srcOffset(), sourceX, sourceY, sourceZ, d);
             destination.describe(region.dstSubresource(), region.dstOffset(), destinationX, destinationY, destinationZ, d);
             region.extent().set(w, h, source.volume() || destination.volume() ? d : 1);
-            vkCmdCopyImage(cmd, source.image(), VK_IMAGE_LAYOUT_GENERAL, destination.image(), VK_IMAGE_LAYOUT_GENERAL, region);
+            if (source.line() != destination.line()) {
+                copyThroughBuffer(cmd, stack, source, destination, region.get(0), w, h, d);
+            } else {
+                vkCmdCopyImage(cmd, source.image(), VK_IMAGE_LAYOUT_GENERAL, destination.image(), VK_IMAGE_LAYOUT_GENERAL, region);
+            }
         }
         TransferQueue.fullBarrier(cmd);
         source.finish(cmd);
         destination.finish(cmd);
         return true;
+    }
+
+    private static void copyThroughBuffer(VkCommandBuffer cmd, MemoryStack stack, CopySide source, CopySide destination,
+                                          VkImageCopy region, int width, int height, int depth) {
+        VulkanBackend ctx = VulkanBackend.require();
+        ActiniumGLState.GLBuffer texels = new ActiniumGLState.GLBuffer(-10);
+        BufferUploader.allocate(ctx, texels, (long) width * height * depth * net.vulkanmod.gl.TypedImage.texelBytes(source.format()));
+        texels.markUsed();
+        VkBufferImageCopy.Buffer part = VkBufferImageCopy.calloc(1, stack);
+        part.imageSubresource(region.srcSubresource()).imageOffset(region.srcOffset());
+        part.imageExtent().set(width, height, source.volume() ? depth : 1);
+        vkCmdCopyImageToBuffer(cmd, source.image(), VK_IMAGE_LAYOUT_GENERAL, texels.vkBuffer, part);
+        TransferQueue.fullBarrier(cmd);
+        part.imageSubresource(region.dstSubresource()).imageOffset(region.dstOffset());
+        part.imageExtent().set(width, height, destination.volume() ? depth : 1);
+        vkCmdCopyBufferToImage(cmd, texels.vkBuffer, destination.image(), VK_IMAGE_LAYOUT_GENERAL, part);
+        BufferUploader.destroy(ctx, texels);
     }
 
     private static int prepareCopy(VkCommandBuffer cmd, ActiniumGLState.GLTexture source, ActiniumGLState.GLTexture destination) {
@@ -619,7 +632,7 @@ final class FramebufferCache {
         finishCopy(cmd, source, destination);
     }
 
-    private static boolean sameKind(ActiniumGLState.GLTexture a, ActiniumGLState.GLTexture b) {
+    static boolean sameKind(ActiniumGLState.GLTexture a, ActiniumGLState.GLTexture b) {
         return net.vulkanmod.gl.TypedImage.kindOf(a.internalFormat) == net.vulkanmod.gl.TypedImage.kindOf(b.internalFormat);
     }
 
