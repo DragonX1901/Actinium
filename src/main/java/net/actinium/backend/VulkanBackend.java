@@ -44,6 +44,20 @@ public interface VulkanBackend {
     default void blitToScreen(long image, int layout, int level, int layer, int[] source, int[] target, boolean linear) {
     }
 
+    default void blitFromScreen(long image, int layout, int level, int layer, int[] source, int[] target, boolean linear) {
+    }
+
+    default void copyScreen(long buffer, int x, int top, int width, int height) {
+    }
+
+    default int[] screenSize() {
+        return new int[2];
+    }
+
+    default int screenFormat() {
+        return 0;
+    }
+
     int currentFrameIndex();
 
     final class Holder {

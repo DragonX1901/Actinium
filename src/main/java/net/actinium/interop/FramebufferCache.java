@@ -339,11 +339,79 @@ final class FramebufferCache {
         if ((mask & 0x100) != 0) {
             ActiniumGLState.GLTexture sourceDepth = depthTexture(source);
             ActiniumGLState.GLTexture destinationDepth = depthTexture(destination);
-            if (sourceDepth != null && destinationDepth != null && sourceDepth.internalFormat == destinationDepth.internalFormat
-                    && sourceDepth.samples == destinationDepth.samples) {
+            if (sourceDepth != null && destinationDepth != null && sourceDepth.internalFormat == destinationDepth.internalFormat) {
                 copy(cmd, sourceDepth, destinationDepth, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, 0x2600);
             }
         }
+    }
+
+    static void resolve(VkCommandBuffer cmd, ActiniumGLState.GLTexture source, ActiniumGLState.GLTexture destination) {
+        copy(cmd, source, destination, 0, 0, source.width, source.height, 0, 0, source.width, source.height, 0x2600);
+    }
+
+    private static void copyMultisampled(VkCommandBuffer cmd, ActiniumGLState.GLTexture source, ActiniumGLState.GLTexture destination,
+                                         int srcX, int srcY, int dstX, int dstY, int width, int height) {
+        if (source.internalFormat != destination.internalFormat || source.samples == 1 || destination.samples != 1 && destination.samples != source.samples) {
+            ActiniumGL.reportOnce("blit between multisample framebuffers of different formats or sample counts");
+            return;
+        }
+        boolean resolve = destination.samples == 1;
+        boolean depth = TextureUploader.isDepth(source.internalFormat);
+        if (resolve && depth) {
+            if (srcX != dstX || srcY != dstY) {
+                ActiniumGL.reportOnce("moving multisample depth while resolving it");
+                return;
+            }
+            DepthResolver.resolve(cmd, source, destination, srcX, srcY, width, height);
+            return;
+        }
+        int aspect = TextureUploader.aspect(source.internalFormat);
+        transition(cmd, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        transition(cmd, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            if (resolve) {
+                VkImageResolve.Buffer region = VkImageResolve.calloc(1, stack);
+                region.srcSubresource().aspectMask(aspect).mipLevel(source.baseLevel).baseArrayLayer(source.baseLayer).layerCount(1);
+                region.srcOffset().set(srcX, srcY, 0);
+                region.dstSubresource().aspectMask(aspect).mipLevel(destination.baseLevel).baseArrayLayer(destination.baseLayer).layerCount(1);
+                region.dstOffset().set(dstX, dstY, 0);
+                region.extent().set(width, height, 1);
+                vkCmdResolveImage(cmd, source.vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        destination.vkImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+            } else {
+                org.lwjgl.vulkan.VkImageCopy.Buffer region = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
+                region.srcSubresource().aspectMask(aspect).mipLevel(source.baseLevel).baseArrayLayer(source.baseLayer).layerCount(1);
+                region.srcOffset().set(srcX, srcY, 0);
+                region.dstSubresource().aspectMask(aspect).mipLevel(destination.baseLevel).baseArrayLayer(destination.baseLayer).layerCount(1);
+                region.dstOffset().set(dstX, dstY, 0);
+                region.extent().set(width, height, 1);
+                vkCmdCopyImage(cmd, source.vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        destination.vkImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+            }
+        }
+        transition(cmd, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        transition(cmd, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
+    private static int prepareCopy(VkCommandBuffer cmd, ActiniumGLState.GLTexture source, ActiniumGLState.GLTexture destination) {
+        source.markUsed();
+        destination.markUsed();
+        if (source.vkImage == destination.vkImage) {
+            transition(cmd, source, VK_IMAGE_LAYOUT_GENERAL);
+            TransferQueue.fullBarrier(cmd);
+            return VK_IMAGE_LAYOUT_GENERAL;
+        }
+        transition(cmd, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        transition(cmd, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    }
+
+    private static void finishCopy(VkCommandBuffer cmd, ActiniumGLState.GLTexture source, ActiniumGLState.GLTexture destination) {
+        if (source.vkImage == destination.vkImage) {
+            TransferQueue.fullBarrier(cmd);
+        }
+        transition(cmd, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        transition(cmd, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 
     private static void copy(VkCommandBuffer cmd, ActiniumGLState.GLTexture source, ActiniumGLState.GLTexture destination,
@@ -351,53 +419,46 @@ final class FramebufferCache {
         if (source == destination) {
             return;
         }
-        source.markUsed();
-        destination.markUsed();
-        transition(cmd, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        transition(cmd, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (source.samples > 1 || destination.samples > 1) {
+            int sx = clamp(Math.min(srcX0, srcX1), source.width);
+            int sy = clamp(Math.min(srcY0, srcY1), source.height);
+            int dx = clamp(Math.min(dstX0, dstX1), destination.width);
+            int dy = clamp(Math.min(dstY0, dstY1), destination.height);
+            int width = Math.min(Math.min(Math.abs(srcX1 - srcX0), source.width - sx), Math.min(Math.abs(dstX1 - dstX0), destination.width - dx));
+            int height = Math.min(Math.min(Math.abs(srcY1 - srcY0), source.height - sy), Math.min(Math.abs(dstY1 - dstY0), destination.height - dy));
+            if (width > 0 && height > 0) {
+                source.markUsed();
+                destination.markUsed();
+                copyMultisampled(cmd, source, destination, sx, sy, dx, dy, width, height);
+            }
+            return;
+        }
+        int target = prepareCopy(cmd, source, destination);
         int sourceAspect = TextureUploader.aspect(source.internalFormat);
         int destinationAspect = TextureUploader.aspect(destination.internalFormat);
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            if (source.samples > 1 || destination.samples > 1) {
-                if (source.samples > 1 && destination.samples == 1 && source.internalFormat == destination.internalFormat) {
-                    int sx = clamp(Math.min(srcX0, srcX1), source.width);
-                    int sy = clamp(Math.min(srcY0, srcY1), source.height);
-                    int dx = clamp(Math.min(dstX0, dstX1), destination.width);
-                    int dy = clamp(Math.min(dstY0, dstY1), destination.height);
-                    int width = Math.min(Math.min(Math.abs(srcX1 - srcX0), source.width - sx), Math.min(Math.abs(dstX1 - dstX0), destination.width - dx));
-                    int height = Math.min(Math.min(Math.abs(srcY1 - srcY0), source.height - sy), Math.min(Math.abs(dstY1 - dstY0), destination.height - dy));
-                    if (width > 0 && height > 0) {
-                        VkImageResolve.Buffer region = VkImageResolve.calloc(1, stack);
-                        region.srcSubresource().aspectMask(sourceAspect).mipLevel(source.baseLevel).baseArrayLayer(source.baseLayer).layerCount(1);
-                        region.srcOffset().set(sx, sy, 0);
-                        region.dstSubresource().aspectMask(destinationAspect).mipLevel(destination.baseLevel).baseArrayLayer(destination.baseLayer).layerCount(1);
-                        region.dstOffset().set(dx, dy, 0);
-                        region.extent().set(width, height, 1);
-                        vkCmdResolveImage(cmd, source.vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                destination.vkImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
-                    }
-                }
-            } else {
-                VkImageBlit.Buffer region = VkImageBlit.calloc(1, stack);
-                region.srcSubresource().aspectMask(sourceAspect).mipLevel(source.baseLevel).baseArrayLayer(source.baseLayer).layerCount(1);
-                region.srcOffsets(0).set(clamp(srcX0, source.width), clamp(srcY0, source.height), 0);
-                region.srcOffsets(1).set(clamp(srcX1, source.width), clamp(srcY1, source.height), 1);
-                region.dstSubresource().aspectMask(destinationAspect).mipLevel(destination.baseLevel).baseArrayLayer(destination.baseLayer).layerCount(1);
-                region.dstOffsets(0).set(clamp(dstX0, destination.width), clamp(dstY0, destination.height), 0);
-                region.dstOffsets(1).set(clamp(dstX1, destination.width), clamp(dstY1, destination.height), 1);
-                boolean linear = filter == 0x2601 && sourceAspect == VK_IMAGE_ASPECT_COLOR_BIT;
-                vkCmdBlitImage(cmd, source.vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                        destination.vkImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
-            }
+            VkImageBlit.Buffer region = VkImageBlit.calloc(1, stack);
+            region.srcSubresource().aspectMask(sourceAspect).mipLevel(source.baseLevel).baseArrayLayer(source.baseLayer).layerCount(1);
+            region.srcOffsets(0).set(clamp(srcX0, source.width), clamp(srcY0, source.height), 0);
+            region.srcOffsets(1).set(clamp(srcX1, source.width), clamp(srcY1, source.height), 1);
+            region.dstSubresource().aspectMask(destinationAspect).mipLevel(destination.baseLevel).baseArrayLayer(destination.baseLayer).layerCount(1);
+            region.dstOffsets(0).set(clamp(dstX0, destination.width), clamp(dstY0, destination.height), 0);
+            region.dstOffsets(1).set(clamp(dstX1, destination.width), clamp(dstY1, destination.height), 1);
+            boolean linear = filter == 0x2601 && sourceAspect == VK_IMAGE_ASPECT_COLOR_BIT;
+            vkCmdBlitImage(cmd, source.vkImage, source.currentLayout, destination.vkImage, target, region,
+                    linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
         }
-        transition(cmd, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        transition(cmd, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        finishCopy(cmd, source, destination);
     }
 
     static void copyImage(VkCommandBuffer cmd, ActiniumGLState.GLTexture source, int sourceLevel,
                           ActiniumGLState.GLTexture destination, int destinationLevel, int sourceX, int sourceY, int destinationX, int destinationY, int width, int height) {
-        if (source == null || destination == null || source == destination || source.vkImage == VK_NULL_HANDLE
+        if (source == null || destination == null || source.samples > 1 || destination.samples > 1 || source.vkImage == VK_NULL_HANDLE
                 || destination.vkImage == VK_NULL_HANDLE) {
+            return;
+        }
+        if (source.vkImage == destination.vkImage && source.baseLayer == destination.baseLayer
+                && source.baseLevel + sourceLevel == destination.baseLevel + destinationLevel) {
             return;
         }
         int w = Math.min(width, Math.min(Math.max(1, source.width >> sourceLevel) - sourceX,
@@ -407,10 +468,7 @@ final class FramebufferCache {
         if (w <= 0 || h <= 0 || sourceX < 0 || sourceY < 0 || destinationX < 0 || destinationY < 0) {
             return;
         }
-        source.markUsed();
-        destination.markUsed();
-        transition(cmd, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        transition(cmd, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        int target = prepareCopy(cmd, source, destination);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkImageCopy.Buffer region = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
             region.srcSubresource().aspectMask(TextureUploader.aspect(source.internalFormat)).mipLevel(source.baseLevel + sourceLevel)
@@ -421,8 +479,7 @@ final class FramebufferCache {
             region.dstOffset().set(destinationX, destinationY, 0);
             region.extent().set(w, h, 1);
             if (source.internalFormat == destination.internalFormat) {
-                vkCmdCopyImage(cmd, source.vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.vkImage,
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+                vkCmdCopyImage(cmd, source.vkImage, source.currentLayout, destination.vkImage, target, region);
             } else if (!TextureUploader.isDepth(source.internalFormat) && !TextureUploader.isDepth(destination.internalFormat)) {
                 VkImageBlit.Buffer blit = VkImageBlit.calloc(1, stack);
                 blit.srcSubresource().set(region.srcSubresource());
@@ -431,12 +488,10 @@ final class FramebufferCache {
                 blit.dstSubresource().set(region.dstSubresource());
                 blit.dstOffsets(0).set(destinationX, destinationY, 0);
                 blit.dstOffsets(1).set(destinationX + w, destinationY + h, 1);
-                vkCmdBlitImage(cmd, source.vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.vkImage,
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blit, VK_FILTER_NEAREST);
+                vkCmdBlitImage(cmd, source.vkImage, source.currentLayout, destination.vkImage, target, blit, VK_FILTER_NEAREST);
             }
         }
-        transition(cmd, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        transition(cmd, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        finishCopy(cmd, source, destination);
     }
 
     static ActiniumGLState.GLTexture readSource(ActiniumGLState.GLFramebuffer framebuffer, boolean depth) {

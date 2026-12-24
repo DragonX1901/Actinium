@@ -5,6 +5,7 @@ import net.actinium.interop.ActiniumGLState;
 import com.mojang.blaze3d.platform.GlStateManager;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import net.actinium.interop.GLPixelConverter;
+import net.actinium.interop.GpuQueries;
 import net.vulkanmod.gl.VkGlBuffer;
 import net.vulkanmod.gl.VkGlFramebuffer;
 import net.vulkanmod.gl.VkGlProgram;
@@ -47,7 +48,8 @@ public final class GLRouter {
     private static final int GL_VIEWPORT = 0x0BA2;
     private static final int GL_FRONT_AND_BACK = 0x0408;
     private static final int GL_COLOR = 0x1800;
-    private static final int GL_QUERY_RESULT_AVAILABLE = 0x8867;
+    private static final int GL_CURRENT_QUERY = 0x8865;
+    private static final int GL_TIMESTAMP = 0x8E28;
     private static final int GL_TEXTURE_2D = 0x0DE1;
     private static final int GL_TEXTURE_RECTANGLE = 0x84F5;
     private static final int GL_RGBA = 0x1908;
@@ -713,45 +715,49 @@ public final class GLRouter {
             }
         }, v, s, p);
         prepare(c, "glBindRenderbuffer", (ret, a) -> ActiniumGL.glBindRenderbuffer(i(a, 1)), v, u, u);
+        prepare(c, "glGetRenderbufferParameteriv", (ret, a) -> MemoryUtil.memPutInt(p(a, 2), ActiniumGL.glGetRenderbufferParameter(i(a, 1))), v, u, u, p);
         prepare(c, "glRenderbufferStorage", (ret, a) -> ActiniumGL.glRenderbufferStorage(1, i(a, 1), i(a, 2), i(a, 3)), v, u, u, s, s);
         prepare(c, "glRenderbufferStorageMultisample", (ret, a) -> ActiniumGL.glRenderbufferStorage(i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, u, s, u, s, s);
         prepare(c, "glFramebufferRenderbuffer", (ret, a) -> ActiniumGL.glFramebufferRenderbuffer(i(a, 0), i(a, 1), i(a, 3)), v, u, u, u, u);
         installQueryRoutes(c);
     }
 
-    private static int nextQuery = 1;
-
     private static void installQueryRoutes(GLCapabilities c) throws ReflectiveOperationException {
         FFIType v = ffi_type_void;
         FFIType u = ffi_type_uint32;
         FFIType s = ffi_type_sint32;
         FFIType p = ffi_type_pointer;
-        java.util.Map<Integer, Long> results = new java.util.HashMap<>();
         prepare(c, "glGenQueries", (ret, a) -> {
             for (int n = 0; n < i(a, 0); n++) {
-                MemoryUtil.memPutInt(p(a, 1) + n * 4L, nextQuery++);
+                MemoryUtil.memPutInt(p(a, 1) + n * 4L, GpuQueries.gen());
             }
         }, v, s, p);
         prepare(c, "glDeleteQueries", (ret, a) -> {
             for (int n = 0; n < i(a, 0); n++) {
-                results.remove(MemoryUtil.memGetInt(p(a, 1) + n * 4L));
+                GpuQueries.delete(MemoryUtil.memGetInt(p(a, 1) + n * 4L));
             }
         }, v, s, p);
-        prepare(c, "glBeginQuery", (ret, a) -> {
-            ActiniumGL.reportOnce("GPU queries, answering occlusion as visible and timers as zero");
-            boolean occlusion = i(a, 0) == 0x8914 || i(a, 0) == 0x8C2F || i(a, 0) == 0x8D6A;
-            results.put(i(a, 1), occlusion ? 1L : 0L);
-        }, v, u, u);
-        prepare(c, "glEndQuery", (ret, a) -> { }, v, u);
-        prepare(c, "glQueryCounter", (ret, a) -> results.put(i(a, 0), System.nanoTime()), v, u, u);
+        prepare(c, "glIsQuery", (ret, a) -> APIUtil.apiClosureRetP(ret, GpuQueries.exists(i(a, 0)) ? 1L : 0L), ffi_type_uint8, u);
+        prepare(c, "glBeginQuery", (ret, a) -> GpuQueries.begin(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glEndQuery", (ret, a) -> GpuQueries.end(i(a, 0)), v, u);
+        prepare(c, "glBeginQueryIndexed", (ret, a) -> GpuQueries.begin(i(a, 0), i(a, 2)), v, u, u, u);
+        prepare(c, "glEndQueryIndexed", (ret, a) -> GpuQueries.end(i(a, 0)), v, u, u);
+        prepare(c, "glQueryCounter", (ret, a) -> GpuQueries.counter(i(a, 0)), v, u, u);
+        prepare(c, "glGetQueryiv", (ret, a) -> MemoryUtil.memPutInt(p(a, 2), i(a, 1) == GL_CURRENT_QUERY ? GpuQueries.current(i(a, 0)) : 64), v, u, u, p);
         for (String name : new String[]{"glGetQueryObjectiv", "glGetQueryObjectuiv"}) {
-            prepare(c, name, (ret, a) -> MemoryUtil.memPutInt(p(a, 2), i(a, 1) == GL_QUERY_RESULT_AVAILABLE ? 1
-                    : (int) Math.min(Integer.MAX_VALUE, results.getOrDefault(i(a, 0), 0L))), v, u, u, p);
+            prepare(c, name, (ret, a) -> ActiniumGL.glGetQueryObject(i(a, 0), i(a, 1), p(a, 2), false), v, u, u, p);
         }
         for (String name : new String[]{"glGetQueryObjecti64v", "glGetQueryObjectui64v"}) {
-            prepare(c, name, (ret, a) -> MemoryUtil.memPutLong(p(a, 2), i(a, 1) == GL_QUERY_RESULT_AVAILABLE ? 1L
-                    : results.getOrDefault(i(a, 0), 0L)), v, u, u, p);
+            prepare(c, name, (ret, a) -> ActiniumGL.glGetQueryObject(i(a, 0), i(a, 1), p(a, 2), true), v, u, u, p);
         }
+        long driverGetInteger64v = c.glGetInteger64v;
+        prepare(c, "glGetInteger64v", (ret, a) -> {
+            if (i(a, 0) == GL_TIMESTAMP) {
+                MemoryUtil.memPutLong(p(a, 1), GpuQueries.now());
+            } else {
+                JNI.callPV(i(a, 0), p(a, 1), driverGetInteger64v);
+            }
+        }, v, u, p);
     }
 
     private static void installRendererDrawRoutes(GLCapabilities c) throws ReflectiveOperationException {

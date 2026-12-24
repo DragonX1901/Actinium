@@ -7,6 +7,7 @@ import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
+import org.lwjgl.opengl.GL32;
 import org.lwjgl.opengl.GL33;
 import org.lwjgl.opengl.GL40;
 import org.lwjgl.opengl.GL42;
@@ -106,6 +107,15 @@ final class ConverterSelfTest {
         run("shader comments and sized arrays", ConverterSelfTest::awkwardSource);
         run("uniform blocks", ConverterSelfTest::uniformBlocks);
         run("array sized by a constant", ConverterSelfTest::constantArray);
+        run("occlusion query", ConverterSelfTest::occlusionQuery);
+        run("query polling", ConverterSelfTest::queryPolling);
+        run("timer queries", ConverterSelfTest::timerQueries);
+        run("render into mip levels", ConverterSelfTest::renderIntoMips);
+        run("blit between mip levels", ConverterSelfTest::blitBetweenMips);
+        run("multisample renderbuffer", ConverterSelfTest::multisample);
+        run("multisample depth", ConverterSelfTest::multisampleDepth);
+        run("read from the screen", ConverterSelfTest::readScreen);
+        run("instanced attribute with divisor 2", ConverterSelfTest::divisorTwo);
         tearDown();
         if (failed == 0) {
             LOGGER.info("converter self-test PASSED: {} checks", passed);
@@ -758,6 +768,268 @@ final class ConverterSelfTest {
         draw(program);
         expect(GREEN, pixel(2, 2));
         GL20.glDeleteProgram(program);
+    }
+
+    private static void expectValue(String what, long expected, long actual) {
+        if (expected != actual) {
+            throw new AssertionError(what + " is " + actual + ", expected " + expected);
+        }
+    }
+
+    private static void occlusionQuery() {
+        int query = GL15.glGenQueries();
+        paint(target, BLUE);
+        GL15.glBeginQuery(0x8914, query);
+        draw(copyProgram);
+        GL15.glEndQuery(0x8914);
+        expectValue("full draw", SIZE * SIZE, GL33.glGetQueryObjecti64(query, 0x8866));
+        GL15.glBeginQuery(0x8914, query);
+        draw(copyProgram);
+        expect(RED, pixel(2, 2));
+        GL11.glEnable(0x0C11);
+        GL11.glScissor(0, 0, SIZE, 4);
+        draw(copyProgram);
+        GL15.glEndQuery(0x8914);
+        draw(copyProgram);
+        expectValue("draws in two submissions", SIZE * SIZE + SIZE * 4, GL33.glGetQueryObjecti64(query, 0x8866));
+        GL11.glScissor(0, 0, 0, 0);
+        GL15.glBeginQuery(0x8C2F, query);
+        draw(copyProgram);
+        GL15.glEndQuery(0x8C2F);
+        GL11.glDisable(0x0C11);
+        expectValue("hidden draw", 0, GL15.glGetQueryObjecti(query, 0x8866));
+        GL15.glDeleteQueries(query);
+    }
+
+    private static void queryPolling() {
+        int query = GL15.glGenQueries();
+        GL15.glBeginQuery(0x8C2F, query);
+        draw(copyProgram);
+        GL15.glEndQuery(0x8C2F);
+        long deadline = System.nanoTime() + 1_000_000_000L;
+        while (GL15.glGetQueryObjecti(query, 0x8867) == 0) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("the result never became available");
+            }
+        }
+        expectValue("visible draw", 1, GL15.glGetQueryObjecti(query, 0x8866));
+        GL15.glDeleteQueries(query);
+    }
+
+    private static void timerQueries() {
+        int elapsed = GL15.glGenQueries();
+        int before = GL15.glGenQueries();
+        int after = GL15.glGenQueries();
+        long clock = GL32.glGetInteger64(0x8E28);
+        GL33.glQueryCounter(before, 0x8E28);
+        GL15.glBeginQuery(0x88BF, elapsed);
+        for (int i = 0; i < 50; i++) {
+            draw(copyProgram);
+        }
+        GL15.glEndQuery(0x88BF);
+        GL33.glQueryCounter(after, 0x8E28);
+        long time = GL33.glGetQueryObjecti64(elapsed, 0x8866);
+        long start = GL33.glGetQueryObjecti64(before, 0x8866);
+        long span = GL33.glGetQueryObjecti64(after, 0x8866) - start;
+        GL15.glDeleteQueries(new int[]{elapsed, before, after});
+        if (time <= 0 || time > 1_000_000_000L || span < time || Math.abs(start - clock) > 1_000_000_000L) {
+            throw new AssertionError("elapsed " + time + " ns, counters " + span + " ns apart, " + (start - clock) + " ns from the clock");
+        }
+    }
+
+    private static void renderIntoMips() {
+        int program = program(shader(VERTEX, CLIP_VERTEX), shader(FRAGMENT, """
+                #version 150
+                uniform sampler2D src;
+                uniform int level;
+                out vec4 color;
+                void main() { color = texelFetch(src, ivec2(0), level).grba; }
+                """));
+        int texture = texture(8, RED);
+        for (int level = 1; level < 4; level++) {
+            GL11.glTexImage2D(TEXTURE_2D, level, 0x8058, 8 >> level, 8 >> level, 0, 0x1908, 0x1401, (ByteBuffer) null);
+        }
+        GL11.glTexParameteri(TEXTURE_2D, 0x813D, 0);
+        int other = GL30.glGenFramebuffers();
+        for (int level = 1; level < 3; level++) {
+            GL30.glBindFramebuffer(FRAMEBUFFER, other);
+            GL30.glFramebufferTexture2D(FRAMEBUFFER, 0x8CE0, TEXTURE_2D, texture, level);
+            expectValue("framebuffer status", 0x8CD5, GL30.glCheckFramebufferStatus(FRAMEBUFFER));
+            GL11.glViewport(0, 0, 8 >> level, 8 >> level);
+            GL30.glBindVertexArray(triangle);
+            GL20.glUseProgram(program);
+            GL20.glUniform1i(GL20.glGetUniformLocation(program, "src"), 0);
+            GL20.glUniform1i(GL20.glGetUniformLocation(program, "level"), level - 1);
+            GL13.glActiveTexture(0x84C0);
+            GL11.glBindTexture(TEXTURE_2D, texture);
+            GL11.glTexParameteri(TEXTURE_2D, 0x813D, level - 1);
+            GL11.glDrawArrays(4, 0, 3);
+        }
+        int[] value = new int[1];
+        GL11.glReadPixels(1, 1, 1, 1, 0x1908, 0x1401, value);
+        GL11.glBindTexture(TEXTURE_2D, texture);
+        GL11.glTexParameteri(TEXTURE_2D, 0x813D, 3);
+        expect(RED, value[0]);
+        expect(RED, texel(texture, 7, 7, 0));
+        expect(GREEN, texel(texture, 3, 3, 1));
+        expect(RED, texel(texture, 1, 1, 2));
+        GL30.glDeleteFramebuffers(other);
+        GL11.glDeleteTextures(texture);
+        GL20.glDeleteProgram(program);
+    }
+
+    private static void blitBetweenMips() {
+        int texture = texture(4, GREEN);
+        GL11.glTexImage2D(TEXTURE_2D, 1, 0x8058, 2, 2, 0, 0x1908, 0x1401, (ByteBuffer) null);
+        int from = GL30.glGenFramebuffers();
+        int to = GL30.glGenFramebuffers();
+        GL30.glBindFramebuffer(0x8CA8, from);
+        GL30.glFramebufferTexture2D(0x8CA8, 0x8CE0, TEXTURE_2D, texture, 0);
+        GL30.glBindFramebuffer(0x8CA9, to);
+        GL30.glFramebufferTexture2D(0x8CA9, 0x8CE0, TEXTURE_2D, texture, 1);
+        GL30.glBlitFramebuffer(0, 0, 4, 4, 0, 0, 2, 2, 0x4000, 0x2601);
+        expect(GREEN, texel(texture, 0, 0, 0));
+        expect(GREEN, texel(texture, 1, 1, 1));
+        GL30.glDeleteFramebuffers(new int[]{from, to});
+        GL11.glDeleteTextures(texture);
+    }
+
+    private static int multisampleBuffer(int format, int attachment) {
+        int buffer = GL30.glGenRenderbuffers();
+        GL30.glBindRenderbuffer(0x8D41, buffer);
+        GL30.glRenderbufferStorageMultisample(0x8D41, 4, format, SIZE, SIZE);
+        GL30.glFramebufferRenderbuffer(FRAMEBUFFER, attachment, 0x8D41, buffer);
+        if (GL30.glGetRenderbufferParameteri(0x8D41, 0x8CAB) < 4) {
+            throw new AssertionError("only " + GL30.glGetRenderbufferParameteri(0x8D41, 0x8CAB) + " samples");
+        }
+        return buffer;
+    }
+
+    private static void multisample() {
+        int other = GL30.glGenFramebuffers();
+        GL30.glBindFramebuffer(FRAMEBUFFER, other);
+        int buffer = multisampleBuffer(0x8058, 0x8CE0);
+        paint(target, BLUE);
+        float edge = 1.0f / SIZE;
+        vertexData(-1, -1, 0, edge, -1, 0, -1, 1, 0, edge, -1, 0, edge, 1, 0, -1, 1, 0);
+        bindForDraw();
+        GL30.glBindFramebuffer(FRAMEBUFFER, other);
+        GL11.glClearColor(0, 0, 0, 0);
+        GL11.glClear(0x4000);
+        GL11.glDrawArrays(4, 0, 6);
+        GL30.glBindFramebuffer(0x8CA8, other);
+        GL30.glBindFramebuffer(0x8CA9, framebuffer);
+        GL30.glBlitFramebuffer(0, 0, SIZE, SIZE, 0, 0, SIZE, SIZE, 0x4000, 0x2600);
+        int inside = pixel(2, SIZE / 2);
+        int partial = pixel(SIZE / 2, SIZE / 2) & 0xFF;
+        int outside = pixel(SIZE - 2, SIZE / 2);
+        GL30.glDeleteFramebuffers(other);
+        GL30.glDeleteRenderbuffers(buffer);
+        fullscreen(STATIC_DRAW);
+        expect(RED, inside);
+        expect(0, outside);
+        if (partial < 60 || partial > 200) {
+            throw new AssertionError("edge pixel is " + partial + ", expected a blend");
+        }
+    }
+
+    private static void multisampleDepth() {
+        withDepth(() -> {
+            int other = GL30.glGenFramebuffers();
+            GL30.glBindFramebuffer(FRAMEBUFFER, other);
+            int colour = multisampleBuffer(0x8058, 0x8CE0);
+            int depth = multisampleBuffer(0x88F0, 0x821A);
+            vertexData(-1, -1, 0.5f, 3, -1, 0.5f, -1, 3, 0.5f);
+            bindForDraw();
+            GL30.glBindFramebuffer(FRAMEBUFFER, other);
+            GL11.glClear(0x4100);
+            GL11.glEnable(0x0B71);
+            GL11.glDepthFunc(0x0201);
+            GL11.glDrawArrays(4, 0, 3);
+            GL30.glBindFramebuffer(0x8CA8, other);
+            GL30.glBindFramebuffer(0x8CA9, framebuffer);
+            GL30.glBlitFramebuffer(0, 0, SIZE, SIZE, 0, 0, SIZE, SIZE, 0x100, 0x2600);
+            GL30.glBindFramebuffer(FRAMEBUFFER, framebuffer);
+            float[] value = new float[1];
+            GL11.glReadPixels(3, 3, 1, 1, 0x1902, 0x1406, value);
+            GL30.glDeleteFramebuffers(other);
+            GL30.glDeleteRenderbuffers(new int[]{colour, depth});
+            fullscreen(STATIC_DRAW);
+            if (Math.abs(value[0] - 0.75f) > 0.01f) {
+                throw new AssertionError("resolved depth is " + value[0] + ", expected 0.75");
+            }
+        });
+    }
+
+    private static void readScreen() {
+        com.mojang.blaze3d.platform.Window window = net.minecraft.client.Minecraft.getInstance().getWindow();
+        GL30.glBindFramebuffer(FRAMEBUFFER, 0);
+        GL11.glViewport(0, 0, window.getWidth(), window.getHeight());
+        GL11.glClearColor(1, 0, 0, 1);
+        GL11.glClear(0x4000);
+        GL11.glEnable(0x0C11);
+        GL11.glScissor(0, 0, 8, 8);
+        GL11.glClearColor(0, 1, 0, 1);
+        GL11.glClear(0x4000);
+        GL11.glDisable(0x0C11);
+        GL11.glClearColor(0, 0, 0, 0);
+        int[] column = new int[4];
+        GL11.glReadPixels(2, 6, 1, 4, 0x1908, 0x1401, column);
+        expectInts(new int[]{GREEN, GREEN, RED, RED}, column);
+
+        int copy = texture(4, BLUE);
+        GL30.glBindFramebuffer(FRAMEBUFFER, 0);
+        GL11.glCopyTexSubImage2D(TEXTURE_2D, 0, 0, 0, 2, 6, 4, 4);
+        expect(GREEN, texel(copy, 1, 0, 0));
+        expect(RED, texel(copy, 1, 3, 0));
+        GL11.glDeleteTextures(copy);
+
+        paint(target, BLUE);
+        GL30.glBindFramebuffer(0x8CA8, 0);
+        GL30.glBindFramebuffer(0x8CA9, framebuffer);
+        GL30.glBlitFramebuffer(0, 0, SIZE, SIZE, 0, 0, SIZE, SIZE, 0x4000, 0x2600);
+        expect(GREEN, pixel(3, 3));
+        expect(RED, pixel(3, SIZE - 3));
+    }
+
+    private static void divisorTwo() {
+        int program = program(shader(VERTEX, """
+                #version 150
+                in vec3 Position;
+                in vec4 Tint;
+                out vec4 tint;
+                void main() { tint = Tint; gl_Position = vec4(Position, 1.0); }
+                """), shader(FRAGMENT, """
+                #version 150
+                in vec4 tint;
+                out vec4 color;
+                void main() { color = tint; }
+                """));
+        GL30.glBindVertexArray(triangle);
+        int tints = GL15.glGenBuffers();
+        GL15.glBindBuffer(ARRAY, tints);
+        GL15.glBufferData(ARRAY, new float[]{1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 1}, STATIC_DRAW);
+        int tint = GL20.glGetAttribLocation(program, "Tint");
+        int position = GL20.glGetAttribLocation(program, "Position");
+        GL20.glEnableVertexAttribArray(tint);
+        GL20.glVertexAttribPointer(tint, 4, 0x1406, false, 0, 0L);
+        GL33.glVertexAttribDivisor(tint, 2);
+        GL15.glBindBuffer(ARRAY, vertices);
+        GL20.glEnableVertexAttribArray(position);
+        GL20.glVertexAttribPointer(position, 3, 0x1406, false, 12, 0L);
+        GL30.glBindFramebuffer(FRAMEBUFFER, framebuffer);
+        GL20.glUseProgram(program);
+        GL31.glDrawArraysInstanced(4, 0, 3, 2);
+        int second = pixel(2, 2);
+        GL31.glDrawArraysInstanced(4, 0, 3, 4);
+        int fourth = pixel(2, 2);
+        GL33.glVertexAttribDivisor(tint, 0);
+        GL20.glDisableVertexAttribArray(tint);
+        GL15.glDeleteBuffers(tints);
+        GL20.glDeleteProgram(program);
+        fullscreen(STATIC_DRAW);
+        expect(RED, second);
+        expect(GREEN, fourth);
     }
 
     private static int shader(int type, String text) {

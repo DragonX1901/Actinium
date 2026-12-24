@@ -202,9 +202,14 @@ public final class ActiniumGLState {
         float samplerLod = -1.0f;
         long usedEpoch = -1L;
         TypedTextures.Texture owner;
+        GLTexture parent;
+        final Map<Integer, GLTexture> levelTextures = new HashMap<>();
 
         void markUsed() {
             usedEpoch = TransferQueue.epoch();
+            if (parent != null) {
+                parent.usedEpoch = usedEpoch;
+            }
             if (owner != null) {
                 owner.usedEpoch = usedEpoch;
             }
@@ -1063,13 +1068,16 @@ public final class ActiniumGLState {
         shaders.clear();
 
         for (GLTexture texture : textures.values()) {
-            if (texture.borrowed) {
+            if (texture.borrowed && texture.parent == null) {
                 continue;
+            }
+            if (texture.attachmentView != 0L) {
+                org.lwjgl.vulkan.VK10.vkDestroyImageView(backend.device(), texture.attachmentView, null);
             }
             if (texture.vkImageView != 0L) {
                 org.lwjgl.vulkan.VK10.vkDestroyImageView(backend.device(), texture.vkImageView, null);
             }
-            if (texture.vkImage != 0L) {
+            if (texture.vkImage != 0L && !texture.borrowed) {
                 org.lwjgl.util.vma.Vma.vmaDestroyImage(backend.allocator(), texture.vkImage, texture.allocation);
             }
         }

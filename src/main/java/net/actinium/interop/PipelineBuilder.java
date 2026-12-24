@@ -12,10 +12,12 @@ import org.lwjgl.vulkan.VkPipelineInputAssemblyStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineMultisampleStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRasterizationStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo;
+import org.lwjgl.vulkan.VkPipelineVertexInputDivisorStateCreateInfoEXT;
 import org.lwjgl.vulkan.VkPipelineVertexInputStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineViewportStateCreateInfo;
 import org.lwjgl.vulkan.VkVertexInputAttributeDescription;
 import org.lwjgl.vulkan.VkVertexInputBindingDescription;
+import org.lwjgl.vulkan.VkVertexInputBindingDivisorDescriptionEXT;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -283,10 +285,17 @@ final class PipelineBuilder {
         if (constants) {
             bindings.get(bindingBuffers.size()).binding(CONSTANT_BINDING).stride(0).inputRate(VK_VERTEX_INPUT_RATE_VERTEX);
         }
+        VkVertexInputBindingDivisorDescriptionEXT.Buffer divisors =
+                VkVertexInputBindingDivisorDescriptionEXT.calloc(bindingBuffers.size(), stack);
+        int divided = 0;
         for (int i = 0; i < bindingBuffers.size(); i++) {
             ActiniumGLState.VertexAttrib shared = bindingBuffers.get(i);
             if (shared.divisor > 1) {
-                ActiniumGL.reportOnce("vertex attribute divisor above 1");
+                if (VkContext.supportsVertexDivisor()) {
+                    divisors.get(divided++).binding(i).divisor(shared.divisor);
+                } else {
+                    ActiniumGL.reportOnce("vertex attribute divisor above 1 on this GPU");
+                }
             }
             bindings.get(i)
                     .binding(i)
@@ -323,10 +332,16 @@ final class PipelineBuilder {
                     .offset((int) offset);
         }
 
-        return VkPipelineVertexInputStateCreateInfo.calloc(stack)
+        VkPipelineVertexInputStateCreateInfo inputState = VkPipelineVertexInputStateCreateInfo.calloc(stack)
                 .sType$Default()
                 .pVertexBindingDescriptions(bindings)
                 .pVertexAttributeDescriptions(attrs);
+        if (divided > 0) {
+            inputState.pNext(VkPipelineVertexInputDivisorStateCreateInfoEXT.calloc(stack)
+                    .sType$Default()
+                    .pVertexBindingDivisors(divisors.limit(divided)));
+        }
+        return inputState;
     }
 
     static final int CONSTANT_BINDING = 15;

@@ -183,6 +183,8 @@ public final class ActiniumTranslator {
 
         IndexExpander.destroy(backend);
         FramebufferCache.destroy(backend);
+        DepthResolver.destroy(backend);
+        TextureUploader.release(resolved);
         ActiniumGLState.get().destroyObjects(backend);
         DeferredDestroy.drain(backend);
         DescriptorAllocator.destroy(backend);
@@ -191,6 +193,7 @@ public final class ActiniumTranslator {
         SamplerCache.destroy(backend);
         TypedTextures.destroy(backend);
         TransferQueue.destroy(backend);
+        GpuQueries.destroy(backend);
         PipelineBuilder.destroy(backend);
     }
 
@@ -209,11 +212,17 @@ public final class ActiniumTranslator {
         if (backend == null || !backend.ownsRenderPasses() || source != null && source == destination) {
             return;
         }
-        if (source == null) {
-            ActiniumGL.reportOnce("blit from the screen");
+        if (source == null && destination == null) {
             return;
         }
         endActivePass();
+        if (source == null) {
+            ActiniumGLState.GLTexture texture = FramebufferCache.firstColour(FramebufferCache.colours(destination));
+            if ((mask & GL_COLOR_BUFFER_BIT) != 0 && texture != null) {
+                blitFromScreen(backend, texture, 0, new int[]{srcX0, srcY0, srcX1, srcY1}, new int[]{dstX0, dstY0, dstX1, dstY1}, filter == 0x2601);
+            }
+            return;
+        }
         if (destination == null) {
             blitToScreen(backend, source, new int[]{srcX0, srcY0, srcX1, srcY1}, new int[]{dstX0, dstY0, dstX1, dstY1}, mask, filter);
             return;
@@ -227,6 +236,58 @@ public final class ActiniumTranslator {
         }
     }
 
+    private final ActiniumGLState.GLTexture resolved = new ActiniumGLState.GLTexture(-6);
+
+    private void blitFromScreen(VulkanBackend backend, ActiniumGLState.GLTexture texture, int level, int[] from, int[] to, boolean linear) {
+        int[] screen = backend.screenSize();
+        for (int i = 0; i < 4; i++) {
+            from[i] = Math.clamp(from[i], 0, screen[i % 2]);
+            to[i] = Math.clamp(to[i], 0, Math.max(1, (i % 2 == 0 ? texture.width : texture.height) >> level));
+        }
+        VkCommandBuffer cmd = resolveCommandBuffer();
+        if (cmd == null || texture.samples > 1 || from[0] == from[2] || from[1] == from[3] || to[0] == to[2] || to[1] == to[3]) {
+            return;
+        }
+        texture.markUsed();
+        FramebufferCache.transition(cmd, texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        backend.blitFromScreen(texture.vkImage, texture.currentLayout, texture.baseLevel + level, texture.baseLayer, from, to, linear);
+        FramebufferCache.transition(cmd, texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
+    public void copyScreen(ActiniumGLState.GLTexture destination, int level, int x, int y, int destinationX, int destinationY, int width, int height) {
+        ensureFrame();
+        VulkanBackend backend = VulkanBackend.get();
+        if (backend == null || !backend.ownsRenderPasses() || destination.vkImage == VK_NULL_HANDLE) {
+            return;
+        }
+        endActivePass();
+        if (level > 0) {
+            TextureUploader.enableMipmaps(backend, destination);
+        }
+        if (!destination.borrowed && level >= destination.mipLevels) {
+            return;
+        }
+        destination.definedLevels = Math.max(destination.definedLevels, level + 1);
+        int[] screen = backend.screenSize();
+        int left = Math.max(0, Math.max(-x, -destinationX));
+        int bottom = Math.max(0, Math.max(-y, -destinationY));
+        int right = Math.min(width, Math.min(screen[0] - x, Math.max(1, destination.width >> level) - destinationX));
+        int top = Math.min(height, Math.min(screen[1] - y, Math.max(1, destination.height >> level) - destinationY));
+        if (left < right && bottom < top) {
+            blitFromScreen(backend, destination, level, new int[]{x + left, y + bottom, x + right, y + top},
+                    new int[]{destinationX + left, destinationY + bottom, destinationX + right, destinationY + top}, false);
+        }
+    }
+
+    VkCommandBuffer openPass() {
+        return passOpen ? resolveCommandBuffer() : null;
+    }
+
+    VkCommandBuffer recording() {
+        ensureFrame();
+        return resolveCommandBuffer();
+    }
+
     private void blitToScreen(VulkanBackend backend, ActiniumGLState.GLFramebuffer source, int[] from, int[] to, int mask, int filter) {
         ActiniumGLState.GLTexture texture = FramebufferCache.readSource(source, false);
         VkCommandBuffer cmd = resolveCommandBuffer();
@@ -234,8 +295,9 @@ public final class ActiniumTranslator {
             return;
         }
         if (texture.samples > 1) {
-            ActiniumGL.reportOnce("multisample blit to the screen");
-            return;
+            TextureUploader.resolveTarget(backend, resolved, texture);
+            FramebufferCache.resolve(cmd, texture, resolved);
+            texture = resolved;
         }
         for (int i = 0; i < 4; i++) {
             from[i] = Math.clamp(from[i], 0, i % 2 == 0 ? texture.width : texture.height);
@@ -339,6 +401,7 @@ public final class ActiniumTranslator {
                 currentRenderPass = pass;
                 activeFramebuffer = target;
                 passOpen = true;
+                GpuQueries.passStarted(cmd);
                 return true;
             }
         }
@@ -353,6 +416,7 @@ public final class ActiniumTranslator {
         currentRenderPass = pass;
         activeFramebuffer = 0;
         passOpen = true;
+        GpuQueries.passStarted(resolveCommandBuffer());
         return true;
     }
 
@@ -366,6 +430,7 @@ public final class ActiniumTranslator {
         if (backend == null || !backend.ownsRenderPasses()) {
             return;
         }
+        GpuQueries.passEnding(resolveCommandBuffer());
         if (activeFramebuffer > 0) {
             VkCommandBuffer cmd = resolveCommandBuffer();
             ActiniumGLState.GLFramebuffer framebuffer =

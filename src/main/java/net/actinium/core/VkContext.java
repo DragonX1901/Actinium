@@ -14,6 +14,8 @@ import org.lwjgl.vulkan.VkInstanceCreateInfo;
 import org.lwjgl.vulkan.VkLayerProperties;
 import org.lwjgl.vulkan.VkPhysicalDevice;
 import org.lwjgl.vulkan.VkPhysicalDeviceFeatures;
+import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2;
+import org.lwjgl.vulkan.VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT;
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
 import org.lwjgl.vulkan.VkQueue;
 import org.lwjgl.vulkan.VkQueueFamilyProperties;
@@ -37,6 +39,7 @@ import static org.lwjgl.vulkan.KHRSurface.vkGetPhysicalDeviceSurfaceSupportKHR;
 import static org.lwjgl.vulkan.KHRSwapchain.VK_KHR_SWAPCHAIN_EXTENSION_NAME;
 import static org.lwjgl.vulkan.VK10.*;
 import static org.lwjgl.vulkan.VK11.VK_API_VERSION_1_1;
+import static org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2;
 import static org.lwjgl.vulkan.VK12.VK_API_VERSION_1_2;
 
 public final class VkContext {
@@ -45,6 +48,7 @@ public final class VkContext {
     private static final String VK_KHR_DYNAMIC_RENDERING = "VK_KHR_dynamic_rendering";
     private static final String VK_EXT_EXTERNAL_MEMORY_HOST = "VK_EXT_external_memory_host";
 
+    private static final String VK_EXT_VERTEX_ATTRIBUTE_DIVISOR = "VK_EXT_vertex_attribute_divisor";
     private static final String VK_KHR_EXTERNAL_MEMORY = "VK_KHR_external_memory";
     private static final String VK_KHR_EXTERNAL_SEMAPHORE = "VK_KHR_external_semaphore";
 
@@ -54,6 +58,8 @@ public final class VkContext {
     private static boolean depthClamp;
     private static boolean fillModeNonSolid;
     private static boolean wideLines;
+    private static boolean preciseOcclusion;
+    private static boolean vertexDivisor;
 
     private final VkInstance instance;
     private final VkPhysicalDevice physicalDevice;
@@ -310,7 +316,7 @@ public final class VkContext {
         if (!headless) {
             enable.add(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         }
-        for (String opt : List.of(VK_KHR_DYNAMIC_RENDERING, VK_EXT_EXTERNAL_MEMORY_HOST,
+        for (String opt : List.of(VK_KHR_DYNAMIC_RENDERING, VK_EXT_EXTERNAL_MEMORY_HOST, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR,
                 VK_KHR_EXTERNAL_MEMORY, VK_KHR_EXTERNAL_SEMAPHORE)) {
             if (available.contains(opt)) {
                 enable.add(opt);
@@ -365,6 +371,7 @@ public final class VkContext {
                 .fillModeNonSolid(supported.fillModeNonSolid())
                 .wideLines(supported.wideLines())
                 .largePoints(supported.largePoints())
+                .occlusionQueryPrecise(supported.occlusionQueryPrecise())
                 .fragmentStoresAndAtomics(supported.fragmentStoresAndAtomics())
                 .vertexPipelineStoresAndAtomics(supported.vertexPipelineStoresAndAtomics())
                 .shaderStorageImageReadWithoutFormat(supported.shaderStorageImageReadWithoutFormat())
@@ -380,6 +387,14 @@ public final class VkContext {
         depthClamp = supported.depthClamp();
         fillModeNonSolid = supported.fillModeNonSolid();
         wideLines = supported.wideLines();
+        preciseOcclusion = supported.occlusionQueryPrecise();
+
+        VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT divisor = VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT.calloc(stack).sType$Default();
+        if (enabledDeviceExtensions.contains(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR)) {
+            vkGetPhysicalDeviceFeatures2(physicalDevice, VkPhysicalDeviceFeatures2.calloc(stack).sType$Default().pNext(divisor));
+            divisor.vertexAttributeInstanceRateZeroDivisor(false);
+        }
+        vertexDivisor = divisor.vertexAttributeInstanceRateDivisor();
 
         PointerBuffer ppExtensions = stack.mallocPointer(enabledDeviceExtensions.size());
         for (String ext : enabledDeviceExtensions) {
@@ -392,6 +407,9 @@ public final class VkContext {
                 .pQueueCreateInfos(queueInfos)
                 .pEnabledFeatures(features)
                 .ppEnabledExtensionNames(ppExtensions);
+        if (vertexDivisor) {
+            createInfo.pNext(divisor);
+        }
 
         PointerBuffer pDevice = stack.mallocPointer(1);
         check(vkCreateDevice(physicalDevice, createInfo, null, pDevice), "vkCreateDevice");
@@ -427,6 +445,14 @@ public final class VkContext {
 
     public static boolean supportsFillModeNonSolid() {
         return fillModeNonSolid;
+    }
+
+    public static boolean supportsPreciseOcclusion() {
+        return preciseOcclusion;
+    }
+
+    public static boolean supportsVertexDivisor() {
+        return vertexDivisor;
     }
 
     public static boolean supportsWideLines() {
@@ -486,7 +512,7 @@ public final class VkContext {
         return enabledDeviceExtensions.contains(name);
     }
 
-    static void check(int result, String call) {
+    public static void check(int result, String call) {
         if (result != VK_SUCCESS) {
             throw new IllegalStateException(call + " failed: " + VkResults.describe(result));
         }

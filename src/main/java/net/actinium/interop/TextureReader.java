@@ -65,28 +65,69 @@ final class TextureReader {
         ByteBuffer pixels = MemoryUtil.memAlloc(columns * rows * texel);
         try {
             copy(ctx, texture, level, left, bottom, columns, rows, pixels);
-            int stride = stride(width, format, type);
-            int pixel = GLPixelConverter.bytesPerPixel(format, type);
-            long source = MemoryUtil.memAddress(pixels);
-            long target = out + (long) (skipRows + bottom - y) * stride + (long) (skipPixels + left - x) * pixel;
-            boolean direct = PixelCodec.sameLayout(vkFormat, format, type);
-            float[] colour = new float[4];
-            for (int row = 0; row < rows; row++) {
-                if (direct) {
-                    MemoryUtil.memCopy(source + (long) row * columns * texel, target + (long) row * stride, (long) columns * texel);
-                    continue;
-                }
-                for (int column = 0; column < columns; column++) {
-                    PixelCodec.load(vkFormat, source + ((long) row * columns + column) * texel, colour);
-                    if (!PixelCodec.storeGL(format, type, target + (long) row * stride + (long) column * pixel, colour)) {
-                        return false;
-                    }
-                }
-            }
-            return true;
+            return convert(vkFormat, pixels, columns, rows, false, left - x, bottom - y, width, format, type, out);
         } finally {
             MemoryUtil.memFree(pixels);
         }
+    }
+
+    static boolean readScreen(VulkanBackend ctx, int x, int y, int width, int height, int format, int type, long out) {
+        int vkFormat = ctx.screenFormat();
+        int[] screen = ctx.screenSize();
+        if (!PixelCodec.supports(vkFormat)) {
+            return false;
+        }
+        int left = Math.max(0, x);
+        int bottom = Math.max(0, y);
+        int right = Math.min(screen[0], x + width);
+        int top = Math.min(screen[1], y + height);
+        if (left >= right || bottom >= top) {
+            return true;
+        }
+        int columns = right - left;
+        int rows = top - bottom;
+        ByteBuffer pixels = MemoryUtil.memAlloc(columns * rows * PixelCodec.bytes(vkFormat));
+        ActiniumGLState.GLBuffer staging = new ActiniumGLState.GLBuffer(-5);
+        BufferUploader.createReadback(ctx, staging, pixels.remaining());
+        try {
+            VkCommandBuffer cmd = ActiniumTranslator.get().interruptPass();
+            if (cmd == null) {
+                return false;
+            }
+            ctx.copyScreen(staging.vkBuffer, left, screen[1] - top, columns, rows);
+            TransferQueue.fullBarrier(cmd);
+            ActiniumTranslator.get().flushForReadback();
+            BufferUploader.read(ctx, staging, 0L, pixels);
+            return convert(vkFormat, pixels, columns, rows, true, left - x, bottom - y, width, format, type, out);
+        } finally {
+            BufferUploader.destroy(ctx, staging);
+            MemoryUtil.memFree(pixels);
+        }
+    }
+
+    private static boolean convert(int vkFormat, ByteBuffer pixels, int columns, int rows, boolean topDown, int offsetX, int offsetY,
+                                   int width, int format, int type, long out) {
+        int texel = PixelCodec.bytes(vkFormat);
+        int stride = stride(width, format, type);
+        int pixel = GLPixelConverter.bytesPerPixel(format, type);
+        long start = MemoryUtil.memAddress(pixels);
+        long target = out + (long) (skipRows + offsetY) * stride + (long) (skipPixels + offsetX) * pixel;
+        boolean direct = PixelCodec.sameLayout(vkFormat, format, type);
+        float[] colour = new float[4];
+        for (int row = 0; row < rows; row++) {
+            long source = start + (long) (topDown ? rows - 1 - row : row) * columns * texel;
+            if (direct) {
+                MemoryUtil.memCopy(source, target + (long) row * stride, (long) columns * texel);
+                continue;
+            }
+            for (int column = 0; column < columns; column++) {
+                PixelCodec.load(vkFormat, source + (long) column * texel, colour);
+                if (!PixelCodec.storeGL(format, type, target + (long) row * stride + (long) column * pixel, colour)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static void copy(VulkanBackend ctx, ActiniumGLState.GLTexture texture, int level, int x, int y,

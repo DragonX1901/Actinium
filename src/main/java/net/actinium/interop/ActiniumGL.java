@@ -236,6 +236,8 @@ public final class ActiniumGL {
             case 0x8895 -> state.boundElementArrayBuffer();
             case 0x8A28 -> state.boundUniformBuffer();
             case 0x85B5 -> state.boundVertexArray();
+            case 0x8CA7 -> boundRenderbuffer;
+            case 0x8D57 -> TextureUploader.supportedSamples(net.actinium.backend.VulkanBackend.require(), org.lwjgl.vulkan.VK10.VK_FORMAT_R8G8B8A8_UNORM, 64);
             default -> null;
         };
     }
@@ -274,6 +276,10 @@ public final class ActiniumGL {
             return;
         }
         ActiniumGLState.GLFramebuffer read = state().framebuffer(state().boundReadFramebuffer());
+        if (read == null && !TextureUploader.isDepth(destination.internalFormat)) {
+            translator().copyScreen(destination, level, x, y, destinationX, destinationY, width, height);
+            return;
+        }
         ActiniumGLState.GLTexture source = FramebufferCache.readSource(read, TextureUploader.isDepth(destination.internalFormat));
         translator().copyImage(source, 0, destination, level, x, y, destinationX, destinationY, width, height);
     }
@@ -303,15 +309,15 @@ public final class ActiniumGL {
         }
         TypedTextures.delete(name);
         ActiniumGLState.GLTexture texture = state().deleteTexture(name);
-        if (texture != null) {
-            FramebufferCache.forgetView(texture.vkImageView);
+        if (texture == null) {
+            return;
         }
-        if (texture != null && !texture.borrowed) {
-            DeferredDestroy.image(texture.vkImage, texture.allocation, texture.vkImageView);
-            texture.vkImage = 0L;
-            texture.vkImageView = 0L;
-            texture.allocation = 0L;
+        for (ActiniumGLState.GLTexture level : texture.levelTextures.values()) {
+            state().deleteTexture(level.name);
+            TextureUploader.release(level);
         }
+        texture.levelTextures.clear();
+        TextureUploader.release(texture);
     }
 
     public static int glGenTextures() {
@@ -869,8 +875,10 @@ public final class ActiniumGL {
         if (typed >= 0) {
             texture = typed;
         }
-        if (typed < 0 && level > 0 && texture != 0) {
-            reportOnce("rendering into a smaller mip level of a 2D texture");
+        ActiniumGLState.GLTexture plain = typed < 0 && level > 0 && texture != 0 ? state().texture(texture) : null;
+        if (plain != null) {
+            ActiniumGLState.GLTexture view = TextureUploader.levelAttachment(net.actinium.backend.VulkanBackend.require(), plain, level);
+            texture = view == null ? 0 : view.name;
         }
         int name = target == GLConstants.GL_READ_FRAMEBUFFER ? state().boundReadFramebuffer() : state().boundDrawFramebuffer();
         ActiniumGLState.GLFramebuffer framebuffer = state().framebuffer(name);
@@ -1134,35 +1142,41 @@ public final class ActiniumGL {
             reportOnce("glGetTexImage on array, cube, 3D or integer textures");
             return;
         }
-        readTexture(texture, level, 0, 0, Math.max(1, texture.width >> level), Math.max(1, texture.height >> level), format, type, pixels);
+        int width = Math.max(1, texture.width >> level);
+        int height = Math.max(1, texture.height >> level);
+        readPixels(width, height, format, type, pixels, "texture format " + texture.internalFormat, out ->
+                TextureReader.read(net.actinium.backend.VulkanBackend.require(), texture, level, 0, 0, width, height, format, type, out));
     }
 
     public static void glReadPixels(int x, int y, int width, int height, int format, int type, long pixels) {
-        ActiniumGLState.GLTexture texture = FramebufferCache.readSource(state().framebuffer(state().boundReadFramebuffer()),
-                format == GLPixelConverter.GL_DEPTH_COMPONENT);
-        if (texture == null) {
-            reportOnce("glReadPixels from the screen or an empty framebuffer");
+        ActiniumGLState.GLFramebuffer framebuffer = state().framebuffer(state().boundReadFramebuffer());
+        boolean depth = format == GLPixelConverter.GL_DEPTH_COMPONENT;
+        ActiniumGLState.GLTexture texture = FramebufferCache.readSource(framebuffer, depth);
+        if (texture == null && (framebuffer != null || depth)) {
+            reportOnce(depth ? "reading depth from a framebuffer without a depth texture" : "glReadPixels from an empty framebuffer");
             return;
         }
-        readTexture(texture, 0, x, y, width, height, format, type, pixels);
+        readPixels(width, height, format, type, pixels, texture == null ? "the screen" : "texture format " + texture.internalFormat, out -> {
+            net.actinium.backend.VulkanBackend backend = net.actinium.backend.VulkanBackend.require();
+            return texture == null ? TextureReader.readScreen(backend, x, y, width, height, format, type, out)
+                    : TextureReader.read(backend, texture, 0, x, y, width, height, format, type, out);
+        });
     }
 
-    private static void readTexture(ActiniumGLState.GLTexture texture, int level, int x, int y, int width, int height,
-                                    int format, int type, long pixels) {
-        net.actinium.backend.VulkanBackend backend = net.actinium.backend.VulkanBackend.get();
-        if (backend == null || width <= 0 || height <= 0) {
+    private static void readPixels(int width, int height, int format, int type, long pixels, String source,
+                                   java.util.function.LongPredicate reader) {
+        if (net.actinium.backend.VulkanBackend.get() == null || width <= 0 || height <= 0) {
             return;
         }
         ActiniumGLState.GLBuffer pack = state().buffer(state().boundBuffer(0x88EB));
         boolean read;
         if (pack == null) {
-            read = pixels == 0L || TextureReader.read(backend, texture, level, x, y, width, height, format, type, pixels);
+            read = pixels == 0L || reader.test(pixels);
         } else {
             int size = (int) Math.min(TextureReader.packedSize(width, height, format, type), pack.size - pixels);
             ByteBuffer packed = org.lwjgl.system.MemoryUtil.memCalloc((int) TextureReader.packedSize(width, height, format, type));
             try {
-                read = TextureReader.read(backend, texture, level, x, y, width, height, format, type,
-                        org.lwjgl.system.MemoryUtil.memAddress(packed));
+                read = reader.test(org.lwjgl.system.MemoryUtil.memAddress(packed));
                 if (read && size > 0) {
                     translator().updateBuffer(pack, pixels, packed.limit(size));
                 }
@@ -1171,8 +1185,31 @@ public final class ActiniumGL {
             }
         }
         if (!read) {
-            reportOnce("reading back texture format " + texture.internalFormat + " as 0x" + Integer.toHexString(format)
+            reportOnce("reading back " + source + " as 0x" + Integer.toHexString(format)
                     + "/0x" + Integer.toHexString(type));
+        }
+    }
+
+    public static void glGetQueryObject(int name, int parameter, long out, boolean wide) {
+        if (parameter == 0x9194 && !GpuQueries.available(name)) {
+            return;
+        }
+        long value = parameter == 0x8867 ? (GpuQueries.available(name) ? 1L : 0L) : GpuQueries.result(name);
+        ByteBuffer bytes = org.lwjgl.system.MemoryUtil.memAlloc(8);
+        try {
+            if (wide) {
+                bytes.putLong(0, value);
+            } else {
+                bytes.putInt(0, (int) Math.min(Integer.MAX_VALUE, value)).limit(4);
+            }
+            ActiniumGLState.GLBuffer target = state().buffer(state().boundBuffer(0x9192));
+            if (target != null) {
+                translator().updateBuffer(target, out, bytes);
+            } else {
+                org.lwjgl.system.MemoryUtil.memCopy(org.lwjgl.system.MemoryUtil.memAddress(bytes), out, bytes.remaining());
+            }
+        } finally {
+            org.lwjgl.system.MemoryUtil.memFree(bytes);
         }
     }
 
@@ -1224,10 +1261,22 @@ public final class ActiniumGL {
         if (texture == null) {
             return;
         }
-        if (samples > 1) {
-            reportOnce("multisample renderbuffers, using one sample");
+        if (width > 0 && height > 0) {
+            TextureUploader.allocate(net.actinium.backend.VulkanBackend.require(), texture, internalFormat, width, height, samples);
         }
-        translator().uploadTexture(texture, 0, internalFormat, width, height, GLPixelConverter.GL_RGBA, GLPixelConverter.GL_UNSIGNED_BYTE, null);
+    }
+
+    public static int glGetRenderbufferParameter(int name) {
+        ActiniumGLState.GLTexture texture = state().texture(boundRenderbuffer);
+        if (texture == null) {
+            return 0;
+        }
+        return switch (name) {
+            case 0x8D42 -> texture.width;
+            case 0x8D43 -> texture.height;
+            case 0x8CAB -> texture.samples > 1 ? texture.samples : 0;
+            default -> 0;
+        };
     }
 
     public static void glFramebufferRenderbuffer(int target, int attachment, int renderbuffer) {

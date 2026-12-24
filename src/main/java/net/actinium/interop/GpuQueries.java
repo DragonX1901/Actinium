@@ -1,0 +1,347 @@
+package net.actinium.interop;
+
+import net.actinium.backend.VulkanBackend;
+import net.actinium.core.VkContext;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.VkCommandBuffer;
+import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
+import org.lwjgl.vulkan.VkQueryPoolCreateInfo;
+import org.lwjgl.vulkan.VkQueueFamilyProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.IntBuffer;
+import java.nio.LongBuffer;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.lwjgl.vulkan.VK10.*;
+
+public final class GpuQueries {
+    private static final Logger LOGGER = LoggerFactory.getLogger("Actinium/Queries");
+
+    private static final int GL_SAMPLES_PASSED = 0x8914;
+    private static final int GL_ANY_SAMPLES_PASSED = 0x8C2F;
+    private static final int GL_ANY_SAMPLES_PASSED_CONSERVATIVE = 0x8D6A;
+    private static final int GL_TIME_ELAPSED = 0x88BF;
+    private static final int GL_TIMESTAMP = 0x8E28;
+
+    private static final int SLOTS_PER_POOL = 128;
+    private static final int POLLS_BEFORE_FLUSH = 64;
+    private static final long TIMEOUT_NANOS = 2_000_000_000L;
+
+    private record Slot(long pool, int index, int type) {
+    }
+
+    private static final class Segment {
+        final Slot slot;
+        final long epoch = TransferQueue.epoch();
+        int users;
+        boolean resolved;
+        long value;
+
+        Segment(Slot slot) {
+            this.slot = slot;
+        }
+    }
+
+    private static final class Query {
+        final int target;
+        final List<Segment> segments = new ArrayList<>();
+        int polls;
+
+        Query(int target) {
+            this.target = target;
+        }
+    }
+
+    private static final Map<Integer, Query> QUERIES = new HashMap<>();
+    private static final Map<Integer, Integer> ACTIVE = new HashMap<>();
+    private static final List<Query> COUNTING = new ArrayList<>();
+    private static final Deque<Slot> FREE_OCCLUSION = new ArrayDeque<>();
+    private static final Deque<Slot> FREE_TIMESTAMPS = new ArrayDeque<>();
+    private static final List<Long> POOLS = new ArrayList<>();
+
+    private static Segment running;
+    private static int nextName = 1;
+    private static double nanosPerTick;
+    private static long timestampMask;
+    private static long clockOffset;
+    private static boolean clockKnown;
+
+    private GpuQueries() {
+    }
+
+    public static int gen() {
+        return nextName++;
+    }
+
+    public static void delete(int name) {
+        Integer target = null;
+        for (Map.Entry<Integer, Integer> active : ACTIVE.entrySet()) {
+            if (active.getValue() == name) {
+                target = active.getKey();
+            }
+        }
+        if (target != null) {
+            end(target);
+        }
+        forget(QUERIES.remove(name));
+    }
+
+    public static boolean exists(int name) {
+        return QUERIES.containsKey(name);
+    }
+
+    private static boolean occlusion(int target) {
+        return target == GL_SAMPLES_PASSED || target == GL_ANY_SAMPLES_PASSED || target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE;
+    }
+
+    public static void begin(int target, int name) {
+        if (name == 0 || ACTIVE.containsKey(target) || ACTIVE.containsValue(name)) {
+            return;
+        }
+        Query query = new Query(target);
+        forget(QUERIES.put(name, query));
+        ACTIVE.put(target, name);
+        if (occlusion(target)) {
+            VkCommandBuffer cmd = ActiniumTranslator.get().openPass();
+            passEnding(cmd);
+            COUNTING.add(query);
+            passStarted(cmd);
+        } else if (target == GL_TIME_ELAPSED) {
+            stamp(query);
+        } else {
+            ActiniumGL.reportOnce("GPU queries for target 0x" + Integer.toHexString(target));
+        }
+    }
+
+    public static void end(int target) {
+        Integer name = ACTIVE.remove(target);
+        Query query = name == null ? null : QUERIES.get(name);
+        if (query == null) {
+            return;
+        }
+        if (occlusion(target)) {
+            VkCommandBuffer cmd = ActiniumTranslator.get().openPass();
+            passEnding(cmd);
+            COUNTING.remove(query);
+            passStarted(cmd);
+        } else if (target == GL_TIME_ELAPSED) {
+            stamp(query);
+        }
+    }
+
+    public static void counter(int name) {
+        if (name == 0 || ACTIVE.containsValue(name)) {
+            return;
+        }
+        Query query = new Query(GL_TIMESTAMP);
+        forget(QUERIES.put(name, query));
+        stamp(query);
+    }
+
+    public static int current(int target) {
+        return ACTIVE.getOrDefault(target, 0);
+    }
+
+    static void passStarted(VkCommandBuffer cmd) {
+        if (cmd == null || COUNTING.isEmpty()) {
+            return;
+        }
+        boolean precise = false;
+        Segment segment = new Segment(take(VK_QUERY_TYPE_OCCLUSION));
+        for (Query query : COUNTING) {
+            query.segments.add(segment);
+            segment.users++;
+            precise |= query.target == GL_SAMPLES_PASSED;
+        }
+        vkCmdBeginQuery(cmd, segment.slot.pool(), segment.slot.index(),
+                precise && VkContext.supportsPreciseOcclusion() ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+        running = segment;
+    }
+
+    static void passEnding(VkCommandBuffer cmd) {
+        if (running != null && cmd != null) {
+            vkCmdEndQuery(cmd, running.slot.pool(), running.slot.index());
+            running = null;
+        }
+    }
+
+    private static void stamp(Query query) {
+        VkCommandBuffer cmd = ActiniumTranslator.get().recording();
+        if (cmd == null || !timestamps()) {
+            return;
+        }
+        Segment segment = new Segment(take(VK_QUERY_TYPE_TIMESTAMP));
+        segment.users = 1;
+        query.segments.add(segment);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, segment.slot.pool(), segment.slot.index());
+    }
+
+    private static boolean timestamps() {
+        if (nanosPerTick == 0.0) {
+            VulkanBackend backend = VulkanBackend.require();
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkPhysicalDeviceProperties properties = VkPhysicalDeviceProperties.malloc(stack);
+                vkGetPhysicalDeviceProperties(backend.physicalDevice(), properties);
+                nanosPerTick = properties.limits().timestampPeriod();
+                IntBuffer count = stack.mallocInt(1);
+                vkGetPhysicalDeviceQueueFamilyProperties(backend.physicalDevice(), count, null);
+                VkQueueFamilyProperties.Buffer families = VkQueueFamilyProperties.malloc(count.get(0), stack);
+                vkGetPhysicalDeviceQueueFamilyProperties(backend.physicalDevice(), count, families);
+                int bits = families.get(backend.graphicsFamily()).timestampValidBits();
+                timestampMask = bits >= 64 ? -1L : (1L << bits) - 1L;
+            }
+        }
+        if (timestampMask == 0L) {
+            ActiniumGL.reportOnce("timer queries on a queue without timestamps");
+        }
+        return timestampMask != 0L;
+    }
+
+    private static Slot take(int type) {
+        VulkanBackend backend = VulkanBackend.require();
+        Deque<Slot> free = type == VK_QUERY_TYPE_OCCLUSION ? FREE_OCCLUSION : FREE_TIMESTAMPS;
+        if (free.isEmpty()) {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                LongBuffer pPool = stack.mallocLong(1);
+                VkContext.check(vkCreateQueryPool(backend.device(), VkQueryPoolCreateInfo.calloc(stack)
+                        .sType$Default()
+                        .queryType(type)
+                        .queryCount(SLOTS_PER_POOL), null, pPool), "vkCreateQueryPool");
+                long pool = pPool.get(0);
+                POOLS.add(pool);
+                for (int i = 0; i < SLOTS_PER_POOL; i++) {
+                    free.add(new Slot(pool, i, type));
+                }
+            }
+        }
+        Slot slot = free.poll();
+        VkCommandBuffer cmd = TransferQueue.begin(backend);
+        vkCmdResetQueryPool(cmd, slot.pool(), slot.index(), 1);
+        TransferQueue.submitAndRetire(backend, cmd, VK_NULL_HANDLE, VK_NULL_HANDLE);
+        return slot;
+    }
+
+    private static void forget(Query query) {
+        if (query == null) {
+            return;
+        }
+        for (Segment segment : query.segments) {
+            if (--segment.users == 0) {
+                Slot slot = segment.slot;
+                DeferredDestroy.run(() -> (slot.type() == VK_QUERY_TYPE_OCCLUSION ? FREE_OCCLUSION : FREE_TIMESTAMPS).add(slot));
+            }
+        }
+    }
+
+    public static boolean available(int name) {
+        Query query = QUERIES.get(name);
+        if (query == null) {
+            return true;
+        }
+        if (ACTIVE.containsValue(name)) {
+            return false;
+        }
+        for (Segment segment : query.segments) {
+            if (segment.epoch == TransferQueue.epoch() && ++query.polls >= POLLS_BEFORE_FLUSH) {
+                ActiniumTranslator.get().flushForReadback();
+            }
+            if (segment.epoch == TransferQueue.epoch() || !poll(segment)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static long result(int name) {
+        Query query = QUERIES.get(name);
+        if (query == null || ACTIVE.containsValue(name)) {
+            return 0L;
+        }
+        for (Segment segment : query.segments) {
+            await(segment);
+        }
+        if (occlusion(query.target)) {
+            long samples = 0L;
+            for (Segment segment : query.segments) {
+                samples += segment.value;
+            }
+            return query.target == GL_SAMPLES_PASSED ? samples : Math.min(1L, samples);
+        }
+        if (query.segments.isEmpty()) {
+            return 0L;
+        }
+        long first = query.segments.getFirst().value;
+        if (query.target == GL_TIME_ELAPSED) {
+            return query.segments.size() < 2 ? 0L : nanos(query.segments.get(1).value - first & timestampMask);
+        }
+        return nanos(first);
+    }
+
+    private static long nanos(long ticks) {
+        return (long) (ticks * nanosPerTick);
+    }
+
+    public static long now() {
+        if (!clockKnown) {
+            int name = gen();
+            counter(name);
+            long gpu = result(name);
+            clockOffset = gpu - System.nanoTime();
+            clockKnown = true;
+            delete(name);
+        }
+        return System.nanoTime() + clockOffset;
+    }
+
+    private static boolean poll(Segment segment) {
+        if (segment.resolved) {
+            return true;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            LongBuffer value = stack.mallocLong(1);
+            int status = vkGetQueryPoolResults(VulkanBackend.require().device(), segment.slot.pool(), segment.slot.index(), 1,
+                    value, Long.BYTES, VK_QUERY_RESULT_64_BIT);
+            if (status == VK_SUCCESS) {
+                segment.value = segment.slot.type() == VK_QUERY_TYPE_TIMESTAMP ? value.get(0) & timestampMask : value.get(0);
+                segment.resolved = true;
+            }
+        }
+        return segment.resolved;
+    }
+
+    private static void await(Segment segment) {
+        if (!segment.resolved && segment.epoch == TransferQueue.epoch()) {
+            ActiniumTranslator.get().flushForReadback();
+        }
+        long deadline = System.nanoTime() + TIMEOUT_NANOS;
+        while (!poll(segment)) {
+            if (System.nanoTime() > deadline) {
+                LOGGER.warn("A GPU query never finished; answering zero");
+                segment.resolved = true;
+                return;
+            }
+            Thread.onSpinWait();
+        }
+    }
+
+    static void destroy(VulkanBackend backend) {
+        for (long pool : POOLS) {
+            vkDestroyQueryPool(backend.device(), pool, null);
+        }
+        POOLS.clear();
+        FREE_OCCLUSION.clear();
+        FREE_TIMESTAMPS.clear();
+        QUERIES.clear();
+        ACTIVE.clear();
+        COUNTING.clear();
+        running = null;
+        clockKnown = false;
+    }
+}

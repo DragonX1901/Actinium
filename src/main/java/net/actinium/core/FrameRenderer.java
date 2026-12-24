@@ -232,6 +232,49 @@ public final class FrameRenderer {
         }
     }
 
+    public void blitFromSwapchain(long image, int layout, int level, int layer, int[] source, int[] target, boolean linear) {
+        int height = swapchain.height();
+        readSwapchain((stack, cmd, screen) -> {
+            org.lwjgl.vulkan.VkImageBlit.Buffer region = org.lwjgl.vulkan.VkImageBlit.calloc(1, stack);
+            region.srcSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).layerCount(1);
+            region.srcOffsets(0).set(source[0], height - source[1], 0);
+            region.srcOffsets(1).set(source[2], height - source[3], 1);
+            region.dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(level).baseArrayLayer(layer).layerCount(1);
+            region.dstOffsets(0).set(target[0], target[1], 0);
+            region.dstOffsets(1).set(target[2], target[3], 1);
+            vkCmdBlitImage(cmd, screen, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, layout, region,
+                    linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        });
+    }
+
+    public void copySwapchain(long buffer, int x, int top, int width, int height) {
+        readSwapchain((stack, cmd, screen) -> {
+            org.lwjgl.vulkan.VkBufferImageCopy.Buffer region = org.lwjgl.vulkan.VkBufferImageCopy.calloc(1, stack);
+            region.imageSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).layerCount(1);
+            region.imageOffset().set(x, top, 0);
+            region.imageExtent().set(width, height, 1);
+            vkCmdCopyImageToBuffer(cmd, screen, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, region);
+        });
+    }
+
+    private interface SwapchainRead {
+        void record(MemoryStack stack, VkCommandBuffer cmd, long image);
+    }
+
+    private void readSwapchain(SwapchainRead read) {
+        if (!swapchainTouched) {
+            beginSwapchainPass();
+        }
+        endPass();
+        VkCommandBuffer cmd = commandBuffers[frameIndex];
+        long image = swapchain.images()[acquiredImage];
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            swapchainBarrier(stack, cmd, image, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            read.record(stack, cmd, image);
+            swapchainBarrier(stack, cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        }
+    }
+
     private static void swapchainBarrier(MemoryStack stack, VkCommandBuffer cmd, long image, int from, int to) {
         org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer barrier = org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack)
                 .sType$Default()

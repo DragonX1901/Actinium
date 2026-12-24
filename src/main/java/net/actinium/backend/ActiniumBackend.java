@@ -93,6 +93,34 @@ final class ActiniumBackend implements VulkanBackend {
     }
 
     @Override
+    public void blitFromScreen(long image, int layout, int level, int layer, int[] source, int[] target, boolean linear) {
+        FrameRenderer renderer = ActiniumClient.renderer();
+        if (renderer != null && ActiniumClient.beginFrameIfNeeded() != null) {
+            renderer.blitFromSwapchain(image, layout, level, layer, source, target, linear);
+        }
+    }
+
+    @Override
+    public void copyScreen(long buffer, int x, int top, int width, int height) {
+        FrameRenderer renderer = ActiniumClient.renderer();
+        if (renderer != null && ActiniumClient.beginFrameIfNeeded() != null) {
+            renderer.copySwapchain(buffer, x, top, width, height);
+        }
+    }
+
+    @Override
+    public int[] screenSize() {
+        FrameRenderer renderer = ActiniumClient.renderer();
+        return renderer == null ? new int[2] : new int[]{renderer.swapchain().width(), renderer.swapchain().height()};
+    }
+
+    @Override
+    public int screenFormat() {
+        FrameRenderer renderer = ActiniumClient.renderer();
+        return renderer == null ? 0 : renderer.swapchain().imageFormat();
+    }
+
+    @Override
     public long currentRenderPass() {
         FrameRenderer renderer = ActiniumClient.renderer();
         return renderer == null ? 0L : renderer.renderPass();
