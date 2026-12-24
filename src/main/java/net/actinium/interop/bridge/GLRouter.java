@@ -2,10 +2,12 @@ package net.actinium.interop.bridge;
 
 import net.actinium.interop.ActiniumGL;
 import net.actinium.interop.ActiniumGLState;
+import net.actinium.interop.ConditionalRender;
 import com.mojang.blaze3d.platform.GlStateManager;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import net.actinium.interop.GLPixelConverter;
 import net.actinium.interop.GpuQueries;
+import net.actinium.interop.TransformFeedback;
 import net.vulkanmod.gl.VkGlBuffer;
 import net.vulkanmod.gl.VkGlFramebuffer;
 import net.vulkanmod.gl.VkGlProgram;
@@ -696,7 +698,11 @@ public final class GLRouter {
         prepare(c, "glClearBufferfi", (ret, a) -> ActiniumGL.glClearBufferfi(f(a, 2), i(a, 3)), v, u, s, fl, s);
         prepare(c, "glReadPixels", (ret, a) -> ActiniumGL.glReadPixels(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), p(a, 6)), v, s, s, s, s, u, u, p);
         prepare(c, "glGetTexImage", (ret, a) -> ActiniumGL.glGetTexImage(i(a, 0), i(a, 1), i(a, 2), i(a, 3), p(a, 4)), v, u, s, u, u, p);
-        prepare(c, "glGetTexLevelParameteriv", (ret, a) -> MemoryUtil.memPutInt(p(a, 3), ActiniumGL.glGetTexLevelParameter(i(a, 1), i(a, 2))), v, u, s, u, p);
+        prepare(c, "glGetTexLevelParameteriv", (ret, a) -> MemoryUtil.memPutInt(p(a, 3), ActiniumGL.glGetTexLevelParameter(i(a, 0), i(a, 1), i(a, 2))), v, u, s, u, p);
+        prepare(c, "glCopyTexImage1D", (ret, a) -> ActiniumGL.glCopyTexImage1D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5)), v, u, s, u, s, s, s, s);
+        prepare(c, "glCopyTexSubImage1D", (ret, a) -> ActiniumGL.glCopyTexSubImage1D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5)), v, u, s, s, s, s, s);
+        prepare(c, "glCopyTexSubImage3D", (ret, a) -> ActiniumGL.glCopyTexSubImage3D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), i(a, 6), i(a, 7), i(a, 8)),
+                v, u, s, s, s, s, s, s, s, s);
         prepare(c, "glCopyTexImage2D", (ret, a) -> ActiniumGL.glCopyTexImage2D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), i(a, 6)),
                 v, u, s, u, s, s, s, s, s);
         prepare(c, "glDeleteFramebuffers", (ret, a) -> {
@@ -720,6 +726,7 @@ public final class GLRouter {
         prepare(c, "glRenderbufferStorageMultisample", (ret, a) -> ActiniumGL.glRenderbufferStorage(i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, u, s, u, s, s);
         prepare(c, "glFramebufferRenderbuffer", (ret, a) -> ActiniumGL.glFramebufferRenderbuffer(i(a, 0), i(a, 1), i(a, 3)), v, u, u, u, u);
         installQueryRoutes(c);
+        installFeedbackRoutes(c);
     }
 
     private static void installQueryRoutes(GLCapabilities c) throws ReflectiveOperationException {
@@ -750,6 +757,8 @@ public final class GLRouter {
         for (String name : new String[]{"glGetQueryObjecti64v", "glGetQueryObjectui64v"}) {
             prepare(c, name, (ret, a) -> ActiniumGL.glGetQueryObject(i(a, 0), i(a, 1), p(a, 2), true), v, u, u, p);
         }
+        prepare(c, "glBeginConditionalRender", (ret, a) -> ConditionalRender.begin(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glEndConditionalRender", (ret, a) -> ConditionalRender.end(), v);
         long driverGetInteger64v = c.glGetInteger64v;
         prepare(c, "glGetInteger64v", (ret, a) -> {
             if (i(a, 0) == GL_TIMESTAMP) {
@@ -758,6 +767,41 @@ public final class GLRouter {
                 JNI.callPV(i(a, 0), p(a, 1), driverGetInteger64v);
             }
         }, v, u, p);
+    }
+
+    private static void installFeedbackRoutes(GLCapabilities c) throws ReflectiveOperationException {
+        FFIType v = ffi_type_void;
+        FFIType u = ffi_type_uint32;
+        FFIType s = ffi_type_sint32;
+        FFIType p = ffi_type_pointer;
+        prepare(c, "glTransformFeedbackVaryings", (ret, a) -> {
+            String[] varyings = new String[i(a, 1)];
+            for (int n = 0; n < varyings.length; n++) {
+                varyings[n] = MemoryUtil.memUTF8(MemoryUtil.memGetAddress(p(a, 2) + (long) n * Pointer.POINTER_SIZE));
+            }
+            ActiniumGL.glTransformFeedbackVaryings(i(a, 0), varyings, i(a, 3));
+        }, v, u, s, p, u);
+        prepare(c, "glGenTransformFeedbacks", (ret, a) -> genFeedbacks(i(a, 0), p(a, 1)), v, s, p);
+        prepare(c, "glCreateTransformFeedbacks", (ret, a) -> genFeedbacks(i(a, 0), p(a, 1)), v, s, p);
+        prepare(c, "glDeleteTransformFeedbacks", (ret, a) -> {
+            for (int n = 0; n < i(a, 0); n++) {
+                TransformFeedback.delete(MemoryUtil.memGetInt(p(a, 1) + n * 4L));
+            }
+        }, v, s, p);
+        prepare(c, "glIsTransformFeedback", (ret, a) -> APIUtil.apiClosureRetP(ret, TransformFeedback.exists(i(a, 0)) ? 1L : 0L), ffi_type_uint8, u);
+        prepare(c, "glBindTransformFeedback", (ret, a) -> TransformFeedback.bind(i(a, 1)), v, u, u);
+        prepare(c, "glBeginTransformFeedback", (ret, a) -> TransformFeedback.begin(), v, u);
+        prepare(c, "glEndTransformFeedback", (ret, a) -> TransformFeedback.end(), v);
+        prepare(c, "glPauseTransformFeedback", (ret, a) -> TransformFeedback.pause(), v);
+        prepare(c, "glResumeTransformFeedback", (ret, a) -> TransformFeedback.resume(), v);
+        prepare(c, "glDrawTransformFeedback", (ret, a) -> TransformFeedback.draw(i(a, 0), i(a, 1), 1), v, u, u);
+        prepare(c, "glDrawTransformFeedbackInstanced", (ret, a) -> TransformFeedback.draw(i(a, 0), i(a, 1), i(a, 2)), v, u, u, s);
+    }
+
+    private static void genFeedbacks(int count, long names) {
+        for (int n = 0; n < count; n++) {
+            MemoryUtil.memPutInt(names + n * 4L, TransformFeedback.gen());
+        }
     }
 
     private static void installRendererDrawRoutes(GLCapabilities c) throws ReflectiveOperationException {

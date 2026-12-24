@@ -1,5 +1,6 @@
 package net.actinium.interop;
 
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.actinium.backend.VulkanBackend;
 import org.lwjgl.system.MemoryUtil;
 
@@ -11,11 +12,15 @@ import java.util.Map;
 final class IndexExpander {
     private static final int MAX_ENTRIES = 256;
     private static final int LOOP_BUFFER = -1;
+    private static final int GL_LINES_ADJACENCY = 0x000A;
+    private static final int GL_TRIANGLES_ADJACENCY = 0x000C;
+    private static final int RESTART = -1;
+    static final long NO_RESTART = -1L;
 
     record Expanded(ActiniumGLState.GLBuffer buffer, int count, long revision) {
     }
 
-    private record Key(int buffer, int mode, int type, long offset, int count, boolean restart) {
+    private record Key(int buffer, int mode, int type, long offset, int count, long restart) {
     }
 
     private static final Map<Key, Expanded> CACHE = new LinkedHashMap<>(16, 0.75f, true);
@@ -27,6 +32,17 @@ final class IndexExpander {
         return mode == GLConstants.GL_QUADS || mode == GLConstants.GL_LINE_LOOP || type == GLConstants.GL_UNSIGNED_BYTE;
     }
 
+    static boolean needed(ActiniumGLState state, int mode, int type) {
+        return needed(mode, type) || state.customRestart() && state.restartIndex() != (type == GLConstants.GL_UNSIGNED_SHORT ? 0xFFFF : -1);
+    }
+
+    private static long restartIndex(ActiniumGLState state, int size) {
+        if (!state.restartEnabled()) {
+            return NO_RESTART;
+        }
+        return state.customRestart() ? state.restartIndex() & 0xFFFFFFFFL : 0xFFFFFFFFL >>> 32 - size * 8;
+    }
+
     static int topology(int mode) {
         return switch (mode) {
             case GLConstants.GL_QUADS -> GLConstants.GL_TRIANGLES;
@@ -36,7 +52,7 @@ final class IndexExpander {
     }
 
     static Expanded loop(VulkanBackend ctx, int count) {
-        Key key = new Key(LOOP_BUFFER, GLConstants.GL_LINE_LOOP, GLConstants.GL_UNSIGNED_INT, 0L, count, false);
+        Key key = new Key(LOOP_BUFFER, GLConstants.GL_LINE_LOOP, GLConstants.GL_UNSIGNED_INT, 0L, count, NO_RESTART);
         Expanded cached = CACHE.get(key);
         if (cached != null) {
             return cached;
@@ -48,7 +64,7 @@ final class IndexExpander {
         return store(ctx, key, indices, 0L);
     }
 
-    static Expanded expand(VulkanBackend ctx, ActiniumGLState.GLBuffer source, int mode, int type, long offset, int count, boolean restart) {
+    static Expanded expand(VulkanBackend ctx, ActiniumGLState.GLBuffer source, int mode, int type, long offset, int count) {
         int size = switch (type) {
             case GLConstants.GL_UNSIGNED_BYTE -> 1;
             case GLConstants.GL_UNSIGNED_SHORT -> 2;
@@ -57,6 +73,7 @@ final class IndexExpander {
         if (offset < 0 || count <= 0 || offset + (long) count * size > source.size) {
             return null;
         }
+        long restart = restartIndex(ActiniumGLState.get(), size);
         Key key = new Key(source.name, mode, type, offset, count, restart);
         Expanded cached = CACHE.get(key);
         if (cached != null && cached.revision() == source.revision) {
@@ -70,51 +87,75 @@ final class IndexExpander {
         ByteBuffer raw = MemoryUtil.memAlloc(count * size);
         int[] indices = new int[count];
         try {
-            if (!source.persistentlyMapped || BufferUploader.busy(source)) {
-                ActiniumTranslator.get().flushForReadback();
-            }
-            if (!BufferUploader.read(ctx, source, offset, raw)) {
+            if (!BufferUploader.readBack(ctx, source, offset, raw)) {
                 return null;
             }
             for (int i = 0; i < count; i++) {
-                indices[i] = switch (size) {
-                    case 1 -> widen(raw.get(i) & 0xFF, 0xFF, restart);
-                    case 2 -> widen(raw.getShort(i * 2) & 0xFFFF, 0xFFFF, restart);
+                int index = switch (size) {
+                    case 1 -> raw.get(i) & 0xFF;
+                    case 2 -> raw.getShort(i * 2) & 0xFFFF;
                     default -> raw.getInt(i * 4);
                 };
+                indices[i] = (index & 0xFFFFFFFFL) == restart ? RESTART : index;
             }
         } finally {
             MemoryUtil.memFree(raw);
         }
-        return store(ctx, key, assemble(mode, indices), source.revision);
+        return store(ctx, key, assemble(mode, indices, restart != NO_RESTART), source.revision);
     }
 
-    private static int widen(int index, int restartIndex, boolean restart) {
-        return restart && index == restartIndex ? -1 : index;
+    private static int verticesPerPrimitive(int mode) {
+        return switch (mode) {
+            case GLConstants.GL_POINTS -> 1;
+            case GLConstants.GL_LINES -> 2;
+            case GLConstants.GL_TRIANGLES -> 3;
+            case GLConstants.GL_QUADS, GL_LINES_ADJACENCY -> 4;
+            case GL_TRIANGLES_ADJACENCY -> 6;
+            default -> 0;
+        };
     }
 
-    private static int[] assemble(int mode, int[] indices) {
-        if (mode == GLConstants.GL_QUADS) {
-            int quads = indices.length / 4;
-            int[] triangles = new int[quads * 6];
-            for (int quad = 0; quad < quads; quad++) {
-                int from = quad * 4;
-                int to = quad * 6;
-                triangles[to] = indices[from];
-                triangles[to + 1] = indices[from + 1];
-                triangles[to + 2] = indices[from + 2];
-                triangles[to + 3] = indices[from + 2];
-                triangles[to + 4] = indices[from + 3];
-                triangles[to + 5] = indices[from];
+    private static int[] assemble(int mode, int[] indices, boolean restart) {
+        int primitive = verticesPerPrimitive(mode);
+        if (primitive == 0 && mode != GLConstants.GL_LINE_LOOP || !restart && primitive != 0 && mode != GLConstants.GL_QUADS) {
+            return indices;
+        }
+        IntArrayList out = new IntArrayList(indices.length * 3 / 2 + 1);
+        int start = 0;
+        for (int i = 0; i <= indices.length; i++) {
+            if (i < indices.length && !(restart && indices[i] == RESTART)) {
+                continue;
             }
-            return triangles;
+            if (mode == GLConstants.GL_LINE_LOOP) {
+                closeLoop(indices, start, i, out);
+            } else {
+                for (int at = start; at + primitive <= i; at += primitive) {
+                    appendPrimitive(mode, indices, at, primitive, out);
+                }
+            }
+            start = i + 1;
         }
-        if (mode == GLConstants.GL_LINE_LOOP) {
-            int[] strip = java.util.Arrays.copyOf(indices, indices.length + 1);
-            strip[indices.length] = indices[0];
-            return strip;
+        return out.toIntArray();
+    }
+
+    private static void closeLoop(int[] indices, int start, int end, IntArrayList out) {
+        if (end - start < 2) {
+            return;
         }
-        return indices;
+        if (!out.isEmpty()) {
+            out.add(RESTART);
+        }
+        out.addElements(out.size(), indices, start, end - start);
+        out.add(indices[start]);
+    }
+
+    private static void appendPrimitive(int mode, int[] indices, int at, int size, IntArrayList out) {
+        out.addElements(out.size(), indices, at, mode == GLConstants.GL_QUADS ? 3 : size);
+        if (mode == GLConstants.GL_QUADS) {
+            out.add(indices[at + 2]);
+            out.add(indices[at + 3]);
+            out.add(indices[at]);
+        }
     }
 
     private static Expanded store(VulkanBackend ctx, Key key, int[] indices, long revision) {

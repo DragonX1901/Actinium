@@ -23,23 +23,23 @@ import java.util.Arrays;
 final class ConverterSelfTest {
     private static final Logger LOGGER = LoggerFactory.getLogger("Actinium/ConverterSelfTest");
 
-    private static final int VERTEX = 0x8B31;
-    private static final int FRAGMENT = 0x8B30;
-    private static final int COMPUTE = 0x91B9;
-    private static final int TEXTURE_2D = 0x0DE1;
-    private static final int ARRAY = 0x8892;
-    private static final int STORAGE = 0x90D2;
-    private static final int FRAMEBUFFER = 0x8D40;
-    private static final int STATIC_DRAW = 0x88E4;
-    private static final int DYNAMIC_DRAW = 0x88E8;
+    static final int VERTEX = 0x8B31;
+    static final int FRAGMENT = 0x8B30;
+    static final int COMPUTE = 0x91B9;
+    static final int TEXTURE_2D = 0x0DE1;
+    static final int ARRAY = 0x8892;
+    static final int STORAGE = 0x90D2;
+    static final int FRAMEBUFFER = 0x8D40;
+    static final int STATIC_DRAW = 0x88E4;
+    static final int DYNAMIC_DRAW = 0x88E8;
 
-    private static final int RED = 0xFF0000FF;
-    private static final int GREEN = 0xFF00FF00;
-    private static final int BLUE = 0xFFFF0000;
-    private static final int WHITE = 0xFFFFFFFF;
-    private static final int SIZE = 16;
+    static final int RED = 0xFF0000FF;
+    static final int GREEN = 0xFF00FF00;
+    static final int BLUE = 0xFFFF0000;
+    static final int WHITE = 0xFFFFFFFF;
+    static final int SIZE = 16;
 
-    private static final String CLIP_VERTEX = """
+    static final String CLIP_VERTEX = """
             #version 150
             in vec3 Position;
             void main() { gl_Position = vec4(Position, 1.0); }
@@ -51,12 +51,12 @@ final class ConverterSelfTest {
 
     private static int reader;
     private static int results;
-    private static int copyProgram;
-    private static int triangle;
-    private static int vertices;
-    private static int source;
-    private static int target;
-    private static int framebuffer;
+    static int copyProgram;
+    static int triangle;
+    static int vertices;
+    static int source;
+    static int target;
+    static int framebuffer;
 
     private ConverterSelfTest() {
     }
@@ -116,6 +116,7 @@ final class ConverterSelfTest {
         run("multisample depth", ConverterSelfTest::multisampleDepth);
         run("read from the screen", ConverterSelfTest::readScreen);
         run("instanced attribute with divisor 2", ConverterSelfTest::divisorTwo);
+        ConverterFeatureTest.runAll();
         tearDown();
         if (failed == 0) {
             LOGGER.info("converter self-test PASSED: {} checks", passed);
@@ -124,7 +125,7 @@ final class ConverterSelfTest {
         }
     }
 
-    private static void run(String name, Runnable check) {
+    static void run(String name, Runnable check) {
         try {
             check.run();
             passed++;
@@ -315,7 +316,7 @@ final class ConverterSelfTest {
         expect(GREEN, texel(target, 1, 1, 0));
     }
 
-    private static int pixel(int x, int y) {
+    static int pixel(int x, int y) {
         int[] value = new int[1];
         GL30.glBindFramebuffer(FRAMEBUFFER, framebuffer);
         GL11.glReadPixels(x, y, 1, 1, 0x1908, 0x1401, value);
@@ -387,7 +388,7 @@ final class ConverterSelfTest {
         expect(GREEN, pixel(3, 3));
     }
 
-    private static void withDepth(Runnable check) {
+    static void withDepth(Runnable check) {
         int depth = GL11.glGenTextures();
         GL11.glBindTexture(TEXTURE_2D, depth);
         GL11.glTexParameteri(TEXTURE_2D, 0x2801, 0x2600);
@@ -494,7 +495,7 @@ final class ConverterSelfTest {
         expect(0x00FFFF00, pixel(2, 2));
     }
 
-    private static int elements(int target, java.util.function.IntConsumer fill) {
+    static int elements(int target, java.util.function.IntConsumer fill) {
         int buffer = GL15.glGenBuffers();
         GL30.glBindVertexArray(triangle);
         GL15.glBindBuffer(target, buffer);
@@ -502,13 +503,13 @@ final class ConverterSelfTest {
         return buffer;
     }
 
-    private static void vertexData(float... positions) {
+    static void vertexData(float... positions) {
         GL30.glBindVertexArray(triangle);
         GL15.glBindBuffer(ARRAY, vertices);
         GL15.glBufferData(ARRAY, positions, STATIC_DRAW);
     }
 
-    private static void bindForDraw() {
+    static void bindForDraw() {
         GL30.glBindFramebuffer(FRAMEBUFFER, framebuffer);
         GL11.glViewport(0, 0, SIZE, SIZE);
         GL30.glBindVertexArray(triangle);
@@ -770,7 +771,7 @@ final class ConverterSelfTest {
         GL20.glDeleteProgram(program);
     }
 
-    private static void expectValue(String what, long expected, long actual) {
+    static void expectValue(String what, long expected, long actual) {
         if (expected != actual) {
             throw new AssertionError(what + " is " + actual + ", expected " + expected);
         }
@@ -894,7 +895,7 @@ final class ConverterSelfTest {
         GL11.glDeleteTextures(texture);
     }
 
-    private static int multisampleBuffer(int format, int attachment) {
+    static int multisampleBuffer(int format, int attachment) {
         int buffer = GL30.glGenRenderbuffers();
         GL30.glBindRenderbuffer(0x8D41, buffer);
         GL30.glRenderbufferStorageMultisample(0x8D41, 4, format, SIZE, SIZE);
@@ -1032,14 +1033,14 @@ final class ConverterSelfTest {
         expect(GREEN, fourth);
     }
 
-    private static int shader(int type, String text) {
+    static int shader(int type, String text) {
         int shader = GL20.glCreateShader(type);
         GL20.glShaderSource(shader, text);
         GL20.glCompileShader(shader);
         return shader;
     }
 
-    private static int program(int... shaders) {
+    static int program(int... shaders) {
         int program = GL20.glCreateProgram();
         for (int shader : shaders) {
             GL20.glAttachShader(program, shader);
@@ -1051,7 +1052,7 @@ final class ConverterSelfTest {
         return program;
     }
 
-    private static void fullscreen(int usage) {
+    static void fullscreen(int usage) {
         if (vertices != 0) {
             GL15.glDeleteBuffers(vertices);
         }
@@ -1064,7 +1065,7 @@ final class ConverterSelfTest {
         GL20.glVertexAttribPointer(position, 3, 0x1406, false, 12, 0L);
     }
 
-    private static void draw(int program) {
+    static void draw(int program) {
         GL30.glBindFramebuffer(FRAMEBUFFER, framebuffer);
         GL11.glViewport(0, 0, SIZE, SIZE);
         GL30.glBindVertexArray(triangle);
@@ -1077,7 +1078,7 @@ final class ConverterSelfTest {
         GL11.glDrawArrays(4, 0, 3);
     }
 
-    private static int texture(int size, int colour) {
+    static int texture(int size, int colour) {
         int texture = GL11.glGenTextures();
         GL13.glActiveTexture(0x84C0);
         GL11.glBindTexture(TEXTURE_2D, texture);
@@ -1088,11 +1089,11 @@ final class ConverterSelfTest {
         return texture;
     }
 
-    private static void paint(int texture, int colour) {
+    static void paint(int texture, int colour) {
         upload(texture, 0, SIZE, colour);
     }
 
-    private static void upload(int texture, int level, int size, int colour) {
+    static void upload(int texture, int level, int size, int colour) {
         ByteBuffer pixels = MemoryUtil.memAlloc(size * size * 4);
         try {
             for (int i = 0; i < size * size; i++) {
@@ -1109,7 +1110,7 @@ final class ConverterSelfTest {
         }
     }
 
-    private static int texel(int texture, int x, int y, int level) {
+    static int texel(int texture, int x, int y, int level) {
         GL15.glBindBuffer(STORAGE, results);
         GL15.glBufferData(STORAGE, new int[4], 0x88EA);
         GL30.glBindBufferBase(STORAGE, 3, results);
@@ -1125,19 +1126,19 @@ final class ConverterSelfTest {
         return value[0] | value[1] << 8 | value[2] << 16 | value[3] << 24;
     }
 
-    private static int[] ints(int binding) {
+    static int[] ints(int binding) {
         int[] values = new int[4];
         GL15.glGetBufferSubData(binding, 0, values);
         return values;
     }
 
-    private static void expect(int colour, int actual) {
+    static void expect(int colour, int actual) {
         if (colour != actual) {
             throw new AssertionError(String.format("got ABGR %08x, expected %08x", actual, colour));
         }
     }
 
-    private static void expectInts(int[] expected, int[] actual) {
+    static void expectInts(int[] expected, int[] actual) {
         if (!Arrays.equals(expected, actual)) {
             throw new AssertionError("got " + Arrays.toString(actual) + ", expected " + Arrays.toString(expected));
         }

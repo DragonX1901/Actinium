@@ -22,9 +22,14 @@ public final class GLPixelConverter {
     public static final int GL_BGRA = 0x80E1;
     public static final int GL_RG = 0x8227;
     public static final int GL_DEPTH_COMPONENT = 0x1902;
+    public static final int GL_RG_INTEGER = 0x8228;
     public static final int GL_RED_INTEGER = 0x8D94;
+    public static final int GL_GREEN_INTEGER = 0x8D95;
+    public static final int GL_BLUE_INTEGER = 0x8D96;
     public static final int GL_RGB_INTEGER = 0x8D98;
     public static final int GL_RGBA_INTEGER = 0x8D99;
+    public static final int GL_BGR_INTEGER = 0x8D9A;
+    public static final int GL_BGRA_INTEGER = 0x8D9B;
 
     public static final int GL_BYTE = 0x1400;
     public static final int GL_UNSIGNED_BYTE = 0x1401;
@@ -69,9 +74,9 @@ public final class GLPixelConverter {
     public static int components(int format) {
         return switch (format) {
             case GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA, GL_LUMINANCE,
-                 GL_DEPTH_COMPONENT, GL_RED_INTEGER -> 1;
-            case GL_RG, GL_LUMINANCE_ALPHA -> 2;
-            case GL_RGB, GL_BGR, GL_RGB_INTEGER -> 3;
+                 GL_DEPTH_COMPONENT, GL_RED_INTEGER, GL_GREEN_INTEGER, GL_BLUE_INTEGER -> 1;
+            case GL_RG, GL_RG_INTEGER, GL_LUMINANCE_ALPHA -> 2;
+            case GL_RGB, GL_BGR, GL_RGB_INTEGER, GL_BGR_INTEGER -> 3;
             default -> 4;
         };
     }

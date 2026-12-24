@@ -55,21 +55,26 @@ final class PipelineBuilder {
         long start = System.nanoTime();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             boolean geometry = program.geometryModule != VK_NULL_HANDLE;
-            VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(geometry ? 3 : 2, stack);
-            stages.get(0).sType$Default()
+            VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(3, stack);
+            int stage = 0;
+            stages.get(stage++).sType$Default()
                     .stage(VK_SHADER_STAGE_VERTEX_BIT)
                     .module(program.vertexModule)
                     .pName(stack.UTF8("main"));
-            stages.get(1).sType$Default()
-                    .stage(VK_SHADER_STAGE_FRAGMENT_BIT)
-                    .module(program.fragmentModule)
-                    .pName(stack.UTF8("main"));
+            if (!key.discard()) {
+                stages.get(stage++).sType$Default()
+                        .stage(VK_SHADER_STAGE_FRAGMENT_BIT)
+                        .module(program.fragmentModule)
+                        .pName(stack.UTF8("main"));
+            }
             if (geometry) {
-                stages.get(2).sType$Default()
+                stages.get(stage++).sType$Default()
                         .stage(VK_SHADER_STAGE_GEOMETRY_BIT)
                         .module(program.geometryModule)
                         .pName(stack.UTF8("main"));
             }
+
+            stages.limit(stage);
 
             VkPipelineVertexInputStateCreateInfo vertexInput = vertexInputState(stack, state, program);
 
@@ -87,7 +92,7 @@ final class PipelineBuilder {
             VkPipelineRasterizationStateCreateInfo raster = VkPipelineRasterizationStateCreateInfo.calloc(stack)
                     .sType$Default()
                     .depthClampEnable(key.depthClamp() && VkContext.supportsDepthClamp())
-                    .rasterizerDiscardEnable(false)
+                    .rasterizerDiscardEnable(key.discard())
                     .polygonMode(VkContext.supportsFillModeNonSolid() ? polygonMode(key.polygonMode()) : VK_POLYGON_MODE_FILL)
                     .cullMode(key.cull() ? cullMode(key.cullFace()) : VK_CULL_MODE_NONE)
 

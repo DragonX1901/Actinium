@@ -80,6 +80,7 @@ public final class ActiniumGLState {
     private boolean restartEnabled;
     private boolean restartFixed;
     private int restartIndex;
+    private boolean rasterizerDiscard;
     private boolean stencilEnabled;
     private int clearStencil;
     private final StencilFace stencilFront = new StencilFace();
@@ -192,6 +193,8 @@ public final class ActiniumGLState {
         public boolean borrowed;
         public int baseLayer;
         public int baseLevel;
+        int slice;
+        boolean volume;
         public int layers = 1;
         public int samples = 1;
         public int mipLevels = 1;
@@ -235,6 +238,7 @@ public final class ActiniumGLState {
         public long mapLength;
         public boolean mapTemporary;
         public int mapAccess;
+        int extraUsage;
         boolean blank;
         long usedEpoch = Long.MIN_VALUE / 2;
         long stagedEpoch = Long.MIN_VALUE / 2;
@@ -353,6 +357,9 @@ public final class ActiniumGLState {
         public boolean linked;
         public String infoLog = "";
         ShaderConverter.Pending pending;
+        public String[] feedbackVaryings = new String[0];
+        public boolean feedbackSeparate;
+        int[] feedbackStrides = new int[0];
         List<int[]> movedLocations;
 
         GLProgram(int name) {
@@ -633,6 +640,10 @@ public final class ActiniumGLState {
             return;
         }
         bindBuffer(target, name);
+        if (target == TransformFeedback.GL_TRANSFORM_FEEDBACK_BUFFER) {
+            TransformFeedback.bindBuffer(index, name, offset, size);
+            return;
+        }
         indexedBuffers.computeIfAbsent(target, t -> new long[96][])[index] = name == 0 ? null : new long[]{name, offset, size};
     }
 
@@ -754,6 +765,7 @@ public final class ActiniumGLState {
             case 0x864F -> depthClampEnabled = on;
             case 0x8F9D -> restartEnabled = on;
             case 0x8D69 -> restartFixed = on;
+            case 0x8C89 -> rasterizerDiscard = on;
             default -> {
                 LOGGER.debug("Ignoring glEnable/Disable(0x{})", Integer.toHexString(cap));
                 return;
@@ -826,6 +838,10 @@ public final class ActiniumGLState {
     public void primitiveRestartIndex(int index) {
         restartIndex = index;
         generation++;
+    }
+
+    boolean rasterizerDiscard() {
+        return rasterizerDiscard;
     }
 
     int restartIndex() {
@@ -928,6 +944,7 @@ public final class ActiniumGLState {
             case 0x864F -> depthClampEnabled;
             case 0x8F9D -> restartEnabled;
             case 0x8D69 -> restartFixed;
+            case 0x8C89 -> rasterizerDiscard;
             default -> false;
         };
     }
@@ -1257,7 +1274,8 @@ public final class ActiniumGLState {
                 logicOpEnabled ? logicOp : -1,
                 polygonOffsetEnabled(),
                 depthClampEnabled,
-                restartEnabled());
+                restartEnabled(),
+                rasterizerDiscard);
     }
 
     private int packColorMask() {
@@ -1309,6 +1327,7 @@ public final class ActiniumGLState {
             boolean depthTest, boolean depthWrite, int depthFunc,
             boolean cull, int cullFace, int frontFace, int polygonMode,
             int colorMask, int vertexLayout, java.util.List<Integer> bufferState,
-            int blendEqAlpha, StencilOps stencil, int logicOp, boolean depthBias, boolean depthClamp, boolean restart) {
+            int blendEqAlpha, StencilOps stencil, int logicOp, boolean depthBias, boolean depthClamp, boolean restart,
+            boolean discard) {
     }
 }

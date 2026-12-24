@@ -15,6 +15,11 @@ import org.lwjgl.vulkan.VkLayerProperties;
 import org.lwjgl.vulkan.VkPhysicalDevice;
 import org.lwjgl.vulkan.VkPhysicalDeviceFeatures;
 import org.lwjgl.vulkan.VkPhysicalDeviceFeatures2;
+import org.lwjgl.vulkan.VkPhysicalDeviceConditionalRenderingFeaturesEXT;
+import org.lwjgl.vulkan.VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT;
+import org.lwjgl.vulkan.VkPhysicalDeviceProperties2;
+import org.lwjgl.vulkan.VkPhysicalDeviceTransformFeedbackFeaturesEXT;
+import org.lwjgl.vulkan.VkPhysicalDeviceTransformFeedbackPropertiesEXT;
 import org.lwjgl.vulkan.VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT;
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
 import org.lwjgl.vulkan.VkQueue;
@@ -40,6 +45,7 @@ import static org.lwjgl.vulkan.KHRSwapchain.VK_KHR_SWAPCHAIN_EXTENSION_NAME;
 import static org.lwjgl.vulkan.VK10.*;
 import static org.lwjgl.vulkan.VK11.VK_API_VERSION_1_1;
 import static org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2;
+import static org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2;
 import static org.lwjgl.vulkan.VK12.VK_API_VERSION_1_2;
 
 public final class VkContext {
@@ -49,6 +55,9 @@ public final class VkContext {
     private static final String VK_EXT_EXTERNAL_MEMORY_HOST = "VK_EXT_external_memory_host";
 
     private static final String VK_EXT_VERTEX_ATTRIBUTE_DIVISOR = "VK_EXT_vertex_attribute_divisor";
+    private static final String VK_EXT_TRANSFORM_FEEDBACK = "VK_EXT_transform_feedback";
+    private static final String VK_EXT_CONDITIONAL_RENDERING = "VK_EXT_conditional_rendering";
+    private static final String VK_EXT_PRIMITIVES_GENERATED_QUERY = "VK_EXT_primitives_generated_query";
     private static final String VK_KHR_EXTERNAL_MEMORY = "VK_KHR_external_memory";
     private static final String VK_KHR_EXTERNAL_SEMAPHORE = "VK_KHR_external_semaphore";
 
@@ -60,6 +69,10 @@ public final class VkContext {
     private static boolean wideLines;
     private static boolean preciseOcclusion;
     private static boolean vertexDivisor;
+    private static boolean transformFeedback;
+    private static boolean transformFeedbackDraw;
+    private static boolean conditionalRendering;
+    private static boolean primitivesQuery;
 
     private final VkInstance instance;
     private final VkPhysicalDevice physicalDevice;
@@ -317,7 +330,8 @@ public final class VkContext {
             enable.add(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         }
         for (String opt : List.of(VK_KHR_DYNAMIC_RENDERING, VK_EXT_EXTERNAL_MEMORY_HOST, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR,
-                VK_KHR_EXTERNAL_MEMORY, VK_KHR_EXTERNAL_SEMAPHORE)) {
+                VK_EXT_TRANSFORM_FEEDBACK, VK_EXT_CONDITIONAL_RENDERING,
+                VK_EXT_PRIMITIVES_GENERATED_QUERY, VK_KHR_EXTERNAL_MEMORY, VK_KHR_EXTERNAL_SEMAPHORE)) {
             if (available.contains(opt)) {
                 enable.add(opt);
             }
@@ -396,6 +410,30 @@ public final class VkContext {
         }
         vertexDivisor = divisor.vertexAttributeInstanceRateDivisor();
 
+        VkPhysicalDeviceTransformFeedbackFeaturesEXT feedback = VkPhysicalDeviceTransformFeedbackFeaturesEXT.calloc(stack).sType$Default();
+        if (enabledDeviceExtensions.contains(VK_EXT_TRANSFORM_FEEDBACK)) {
+            vkGetPhysicalDeviceFeatures2(physicalDevice, VkPhysicalDeviceFeatures2.calloc(stack).sType$Default().pNext(feedback));
+            feedback.geometryStreams(false);
+            VkPhysicalDeviceTransformFeedbackPropertiesEXT limits = VkPhysicalDeviceTransformFeedbackPropertiesEXT.calloc(stack).sType$Default();
+            vkGetPhysicalDeviceProperties2(physicalDevice, VkPhysicalDeviceProperties2.calloc(stack).sType$Default().pNext(limits));
+            transformFeedbackDraw = feedback.transformFeedback() && limits.transformFeedbackDraw();
+        }
+        transformFeedback = feedback.transformFeedback();
+
+        VkPhysicalDeviceConditionalRenderingFeaturesEXT conditional = VkPhysicalDeviceConditionalRenderingFeaturesEXT.calloc(stack).sType$Default();
+        if (enabledDeviceExtensions.contains(VK_EXT_CONDITIONAL_RENDERING)) {
+            vkGetPhysicalDeviceFeatures2(physicalDevice, VkPhysicalDeviceFeatures2.calloc(stack).sType$Default().pNext(conditional));
+            conditional.inheritedConditionalRendering(false);
+        }
+        conditionalRendering = conditional.conditionalRendering();
+
+        VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT primitives = VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT.calloc(stack).sType$Default();
+        if (transformFeedback && enabledDeviceExtensions.contains(VK_EXT_PRIMITIVES_GENERATED_QUERY)) {
+            vkGetPhysicalDeviceFeatures2(physicalDevice, VkPhysicalDeviceFeatures2.calloc(stack).sType$Default().pNext(primitives));
+            primitives.primitivesGeneratedQueryWithNonZeroStreams(false);
+        }
+        primitivesQuery = primitives.primitivesGeneratedQuery() && primitives.primitivesGeneratedQueryWithRasterizerDiscard();
+
         PointerBuffer ppExtensions = stack.mallocPointer(enabledDeviceExtensions.size());
         for (String ext : enabledDeviceExtensions) {
             ppExtensions.put(stack.UTF8(ext));
@@ -409,6 +447,15 @@ public final class VkContext {
                 .ppEnabledExtensionNames(ppExtensions);
         if (vertexDivisor) {
             createInfo.pNext(divisor);
+        }
+        if (transformFeedback) {
+            createInfo.pNext(feedback);
+        }
+        if (conditionalRendering) {
+            createInfo.pNext(conditional);
+        }
+        if (primitivesQuery) {
+            createInfo.pNext(primitives);
         }
 
         PointerBuffer pDevice = stack.mallocPointer(1);
@@ -449,6 +496,22 @@ public final class VkContext {
 
     public static boolean supportsPreciseOcclusion() {
         return preciseOcclusion;
+    }
+
+    public static boolean supportsTransformFeedback() {
+        return transformFeedback;
+    }
+
+    public static boolean supportsTransformFeedbackDraw() {
+        return transformFeedbackDraw;
+    }
+
+    public static boolean supportsConditionalRendering() {
+        return conditionalRendering;
+    }
+
+    public static boolean supportsPrimitivesQuery() {
+        return primitivesQuery;
     }
 
     public static boolean supportsVertexDivisor() {

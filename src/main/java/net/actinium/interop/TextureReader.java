@@ -15,11 +15,15 @@ final class TextureReader {
     private static final int GL_PACK_SKIP_ROWS = 0x0D03;
     private static final int GL_PACK_SKIP_PIXELS = 0x0D04;
     private static final int GL_PACK_ALIGNMENT = 0x0D05;
+    private static final int GL_PACK_SKIP_IMAGES = 0x806B;
+    private static final int GL_PACK_IMAGE_HEIGHT = 0x806C;
 
     private static int rowLength;
     private static int skipRows;
     private static int skipPixels;
     private static int alignment = 4;
+    private static int imageHeight;
+    private static int skipImages;
 
     private TextureReader() {
     }
@@ -29,6 +33,8 @@ final class TextureReader {
             case GL_PACK_ROW_LENGTH -> rowLength = value;
             case GL_PACK_SKIP_ROWS -> skipRows = value;
             case GL_PACK_SKIP_PIXELS -> skipPixels = value;
+            case GL_PACK_IMAGE_HEIGHT -> imageHeight = value;
+            case GL_PACK_SKIP_IMAGES -> skipImages = value;
             case GL_PACK_ALIGNMENT -> alignment = value <= 0 ? 4 : value;
             default -> {
             }
@@ -43,6 +49,60 @@ final class TextureReader {
     static long packedSize(int width, int height, int format, int type) {
         int pixel = GLPixelConverter.bytesPerPixel(format, type);
         return (long) (skipRows + height - 1) * stride(width, format, type) + (long) (skipPixels + width) * pixel;
+    }
+
+    private static long imageStride(int width, int height, int format, int type) {
+        return (long) (imageHeight != 0 ? imageHeight : height) * stride(width, format, type);
+    }
+
+    static long packedSize(int width, int height, int images, int format, int type) {
+        return (skipImages + images - 1) * imageStride(width, height, format, type) + packedSize(width, height, format, type);
+    }
+
+    static boolean readTyped(VulkanBackend ctx, TypedTextures.Texture texture, int level, int first, int count, boolean images,
+                             int format, int type, long out) {
+        int vkFormat = texture.format();
+        if (level < 0 || level >= texture.levels() || texture.samples() > 1 || !PixelCodec.supports(vkFormat)) {
+            return false;
+        }
+        int width = texture.levelWidth(level);
+        int height = texture.levelHeight(level);
+        long layerBytes = (long) width * height * PixelCodec.bytes(vkFormat);
+        ByteBuffer pixels = MemoryUtil.memAlloc(Math.toIntExact(layerBytes * count));
+        ActiniumGLState.GLBuffer staging = new ActiniumGLState.GLBuffer(-5);
+        BufferUploader.createReadback(ctx, staging, pixels.remaining());
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            ActiniumTranslator.get().flushForReadback();
+            texture.prepareTransfer(false);
+            VkCommandBuffer cmd = TransferQueue.begin(ctx);
+            boolean volume = texture.target == net.vulkanmod.gl.TypedImage.GL_TEXTURE_3D;
+            VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+            region.imageSubresource()
+                    .aspectMask(TextureUploader.sampledAspect(vkFormat))
+                    .mipLevel(level)
+                    .baseArrayLayer(volume ? 0 : first)
+                    .layerCount(volume ? 1 : count);
+            region.imageOffset().set(0, 0, volume ? first : 0);
+            region.imageExtent().set(width, height, volume ? count : 1);
+            TransferQueue.fullBarrier(cmd);
+            vkCmdCopyImageToBuffer(cmd, texture.image(), VK_IMAGE_LAYOUT_GENERAL, staging.vkBuffer, region);
+            TransferQueue.fullBarrier(cmd);
+            TransferQueue.submitAndRetire(ctx, cmd, VK_NULL_HANDLE, VK_NULL_HANDLE);
+            BufferUploader.read(ctx, staging, 0L, pixels);
+
+            long step = images ? imageStride(width, height, format, type) : stride(width, format, type);
+            long start = out + (images ? skipImages * step : 0L);
+            for (int layer = 0; layer < count; layer++) {
+                ByteBuffer slice = pixels.slice((int) (layerBytes * layer), (int) layerBytes);
+                if (!convert(vkFormat, slice, width, height, false, 0, 0, width, format, type, start + layer * step)) {
+                    return false;
+                }
+            }
+            return true;
+        } finally {
+            BufferUploader.destroy(ctx, staging);
+            MemoryUtil.memFree(pixels);
+        }
     }
 
     static boolean read(VulkanBackend ctx, ActiniumGLState.GLTexture texture, int level, int x, int y,
@@ -114,6 +174,11 @@ final class TextureReader {
         long target = out + (long) (skipRows + offsetY) * stride + (long) (skipPixels + offsetX) * pixel;
         boolean direct = PixelCodec.sameLayout(vkFormat, format, type);
         float[] colour = new float[4];
+        long[] whole = new long[4];
+        boolean integer = PixelCodec.integer(vkFormat);
+        if (integer != PixelCodec.integerFormat(format)) {
+            return false;
+        }
         for (int row = 0; row < rows; row++) {
             long source = start + (long) (topDown ? rows - 1 - row : row) * columns * texel;
             if (direct) {
@@ -121,6 +186,13 @@ final class TextureReader {
                 continue;
             }
             for (int column = 0; column < columns; column++) {
+                if (integer) {
+                    PixelCodec.loadInteger(vkFormat, source + (long) column * texel, whole);
+                    if (!PixelCodec.storeInteger(format, type, target + (long) row * stride + (long) column * pixel, whole)) {
+                        return false;
+                    }
+                    continue;
+                }
                 PixelCodec.load(vkFormat, source + (long) column * texel, colour);
                 if (!PixelCodec.storeGL(format, type, target + (long) row * stride + (long) column * pixel, colour)) {
                     return false;
@@ -144,7 +216,7 @@ final class TextureReader {
                     .mipLevel(texture.baseLevel + level)
                     .baseArrayLayer(texture.baseLayer)
                     .layerCount(1);
-            region.imageOffset().set(x, y, 0);
+            region.imageOffset().set(x, y, texture.slice);
             region.imageExtent().set(width, height, 1);
             vkCmdCopyImageToBuffer(cmd, texture.vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging.vkBuffer, region);
         }

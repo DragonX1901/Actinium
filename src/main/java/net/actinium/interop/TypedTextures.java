@@ -94,6 +94,23 @@ final class TypedTextures {
             }
         }
 
+        boolean oneDimensional() {
+            return this.target == GL_TEXTURE_1D || this.target == GL_TEXTURE_1D_ARRAY;
+        }
+
+        void prepareTransfer(boolean inFrame) {
+            if (inFrame) {
+                this.usedEpoch = TransferQueue.epoch();
+            }
+            subject = this;
+            try {
+                this.general = true;
+                this.ensureLayout(VK_IMAGE_LAYOUT_GENERAL);
+            } finally {
+                subject = null;
+            }
+        }
+
         private final Map<Long, Integer> attachments = new HashMap<>();
 
         int attachmentTexture(int level, int layer) {
@@ -119,7 +136,9 @@ final class TypedTextures {
             texture.height = this.levelHeight(level);
             texture.internalFormat = this.format();
             texture.baseLevel = Math.max(0, Math.min(level, this.levels() - 1));
-            texture.baseLayer = layered ? 0 : layer;
+            texture.volume = this.target == GL_TEXTURE_3D;
+            texture.baseLayer = layered || texture.volume ? 0 : layer;
+            texture.slice = layered || !texture.volume ? 0 : layer;
             this.general = true;
             this.ensureLayout(VK_IMAGE_LAYOUT_GENERAL);
             texture.currentLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -313,6 +332,20 @@ final class TypedTextures {
         int id = ActiniumGLState.get().boundTexture(activeUnit());
         Texture texture = id != 0 ? TEXTURES.get(id) : null;
         return texture != null && texture.target == TypedImage.GL_TEXTURE_2D ? texture : null;
+    }
+
+    static Texture find(int id) {
+        Texture texture = TEXTURES.get(id);
+        return texture == null || texture.image() == 0L ? null : texture;
+    }
+
+    static Texture specified(int target) {
+        Texture texture = handles(target) ? bound(target) : existing2D();
+        return texture == null || texture.image() == 0L ? null : texture;
+    }
+
+    static int faceOf(int target) {
+        return TypedImage.isCubeFace(target) ? target - GL_TEXTURE_CUBE_MAP_POSITIVE_X : 0;
     }
 
     static int attachment(int textureTarget, int texture, int level, int layer) {

@@ -19,6 +19,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.lwjgl.vulkan.EXTPrimitivesGeneratedQuery.VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT;
+import static org.lwjgl.vulkan.EXTTransformFeedback.VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT;
 import static org.lwjgl.vulkan.VK10.*;
 
 public final class GpuQueries {
@@ -29,6 +31,8 @@ public final class GpuQueries {
     private static final int GL_ANY_SAMPLES_PASSED_CONSERVATIVE = 0x8D6A;
     private static final int GL_TIME_ELAPSED = 0x88BF;
     private static final int GL_TIMESTAMP = 0x8E28;
+    private static final int GL_PRIMITIVES_GENERATED = 0x8C87;
+    private static final int GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN = 0x8C88;
 
     private static final int SLOTS_PER_POOL = 128;
     private static final int POLLS_BEFORE_FLUSH = 64;
@@ -43,6 +47,7 @@ public final class GpuQueries {
         int users;
         boolean resolved;
         long value;
+        long needed;
 
         Segment(Slot slot) {
             this.slot = slot;
@@ -62,11 +67,10 @@ public final class GpuQueries {
     private static final Map<Integer, Query> QUERIES = new HashMap<>();
     private static final Map<Integer, Integer> ACTIVE = new HashMap<>();
     private static final List<Query> COUNTING = new ArrayList<>();
-    private static final Deque<Slot> FREE_OCCLUSION = new ArrayDeque<>();
-    private static final Deque<Slot> FREE_TIMESTAMPS = new ArrayDeque<>();
+    private static final Map<Integer, Deque<Slot>> FREE = new HashMap<>();
     private static final List<Long> POOLS = new ArrayList<>();
 
-    private static Segment running;
+    private static final List<Segment> RUNNING = new ArrayList<>();
     private static int nextName = 1;
     private static double nanosPerTick;
     private static long timestampMask;
@@ -101,6 +105,33 @@ public final class GpuQueries {
         return target == GL_SAMPLES_PASSED || target == GL_ANY_SAMPLES_PASSED || target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE;
     }
 
+    private static int counterType(int target) {
+        if (occlusion(target)) {
+            return VK_QUERY_TYPE_OCCLUSION;
+        }
+        if (target == GL_PRIMITIVES_GENERATED && VkContext.supportsPrimitivesQuery()) {
+            return VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT;
+        }
+        boolean primitives = target == GL_PRIMITIVES_GENERATED || target == GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN;
+        return primitives && VkContext.supportsTransformFeedback() ? VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT : -1;
+    }
+
+    static boolean occlusionQuery(int name) {
+        Query query = QUERIES.get(name);
+        return query != null && occlusion(query.target);
+    }
+
+    static boolean singleSegment(int name) {
+        Query query = QUERIES.get(name);
+        return query != null && !ACTIVE.containsValue(name) && query.segments.size() == 1;
+    }
+
+    static void copyResult(VkCommandBuffer cmd, int name, ActiniumGLState.GLBuffer target) {
+        Slot slot = QUERIES.get(name).segments.getFirst().slot;
+        target.markUsed();
+        vkCmdCopyQueryPoolResults(cmd, slot.pool(), slot.index(), 1, target.vkBuffer, 0L, Integer.BYTES, VK_QUERY_RESULT_WAIT_BIT);
+    }
+
     public static void begin(int target, int name) {
         if (name == 0 || ACTIVE.containsKey(target) || ACTIVE.containsValue(name)) {
             return;
@@ -108,7 +139,7 @@ public final class GpuQueries {
         Query query = new Query(target);
         forget(QUERIES.put(name, query));
         ACTIVE.put(target, name);
-        if (occlusion(target)) {
+        if (counterType(target) >= 0) {
             VkCommandBuffer cmd = ActiniumTranslator.get().openPass();
             passEnding(cmd);
             COUNTING.add(query);
@@ -126,7 +157,7 @@ public final class GpuQueries {
         if (query == null) {
             return;
         }
-        if (occlusion(target)) {
+        if (counterType(target) >= 0) {
             VkCommandBuffer cmd = ActiniumTranslator.get().openPass();
             passEnding(cmd);
             COUNTING.remove(query);
@@ -154,22 +185,34 @@ public final class GpuQueries {
             return;
         }
         boolean precise = false;
-        Segment segment = new Segment(take(VK_QUERY_TYPE_OCCLUSION));
         for (Query query : COUNTING) {
+            int type = counterType(query.target);
+            Segment segment = null;
+            for (Segment started : RUNNING) {
+                segment = started.slot.type() == type ? started : segment;
+            }
+            if (segment == null) {
+                segment = new Segment(take(type));
+                RUNNING.add(segment);
+            }
             query.segments.add(segment);
             segment.users++;
             precise |= query.target == GL_SAMPLES_PASSED;
         }
-        vkCmdBeginQuery(cmd, segment.slot.pool(), segment.slot.index(),
-                precise && VkContext.supportsPreciseOcclusion() ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
-        running = segment;
+        for (Segment segment : RUNNING) {
+            boolean exact = precise && segment.slot.type() == VK_QUERY_TYPE_OCCLUSION && VkContext.supportsPreciseOcclusion();
+            vkCmdBeginQuery(cmd, segment.slot.pool(), segment.slot.index(), exact ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+        }
     }
 
     static void passEnding(VkCommandBuffer cmd) {
-        if (running != null && cmd != null) {
-            vkCmdEndQuery(cmd, running.slot.pool(), running.slot.index());
-            running = null;
+        if (cmd == null) {
+            return;
         }
+        for (Segment segment : RUNNING) {
+            vkCmdEndQuery(cmd, segment.slot.pool(), segment.slot.index());
+        }
+        RUNNING.clear();
     }
 
     private static void stamp(Query query) {
@@ -206,7 +249,7 @@ public final class GpuQueries {
 
     private static Slot take(int type) {
         VulkanBackend backend = VulkanBackend.require();
-        Deque<Slot> free = type == VK_QUERY_TYPE_OCCLUSION ? FREE_OCCLUSION : FREE_TIMESTAMPS;
+        Deque<Slot> free = FREE.computeIfAbsent(type, unused -> new ArrayDeque<>());
         if (free.isEmpty()) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 LongBuffer pPool = stack.mallocLong(1);
@@ -235,7 +278,7 @@ public final class GpuQueries {
         for (Segment segment : query.segments) {
             if (--segment.users == 0) {
                 Slot slot = segment.slot;
-                DeferredDestroy.run(() -> (slot.type() == VK_QUERY_TYPE_OCCLUSION ? FREE_OCCLUSION : FREE_TIMESTAMPS).add(slot));
+                DeferredDestroy.run(() -> FREE.computeIfAbsent(slot.type(), unused -> new ArrayDeque<>()).add(slot));
             }
         }
     }
@@ -274,6 +317,14 @@ public final class GpuQueries {
             }
             return query.target == GL_SAMPLES_PASSED ? samples : Math.min(1L, samples);
         }
+        if (counterType(query.target) >= 0) {
+            long primitives = 0L;
+            for (Segment segment : query.segments) {
+                boolean needed = query.target == GL_PRIMITIVES_GENERATED && segment.slot.type() == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT;
+                primitives += needed ? segment.needed : segment.value;
+            }
+            return primitives;
+        }
         if (query.segments.isEmpty()) {
             return 0L;
         }
@@ -305,11 +356,12 @@ public final class GpuQueries {
             return true;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            LongBuffer value = stack.mallocLong(1);
+            LongBuffer value = stack.callocLong(segment.slot.type() == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT ? 2 : 1);
             int status = vkGetQueryPoolResults(VulkanBackend.require().device(), segment.slot.pool(), segment.slot.index(), 1,
-                    value, Long.BYTES, VK_QUERY_RESULT_64_BIT);
+                    value, (long) value.capacity() * Long.BYTES, VK_QUERY_RESULT_64_BIT);
             if (status == VK_SUCCESS) {
                 segment.value = segment.slot.type() == VK_QUERY_TYPE_TIMESTAMP ? value.get(0) & timestampMask : value.get(0);
+                segment.needed = value.get(value.capacity() - 1);
                 segment.resolved = true;
             }
         }
@@ -336,12 +388,11 @@ public final class GpuQueries {
             vkDestroyQueryPool(backend.device(), pool, null);
         }
         POOLS.clear();
-        FREE_OCCLUSION.clear();
-        FREE_TIMESTAMPS.clear();
+        FREE.clear();
         QUERIES.clear();
         ACTIVE.clear();
         COUNTING.clear();
-        running = null;
+        RUNNING.clear();
         clockKnown = false;
     }
 }

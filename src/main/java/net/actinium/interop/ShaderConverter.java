@@ -91,6 +91,10 @@ public final class ShaderConverter {
             sources.put(stage, shader.source);
         }
 
+        program.feedbackStrides = new int[0];
+        if (sources.containsKey(ShaderCompiler.Stage.VERTEX)) {
+            sources.putIfAbsent(ShaderCompiler.Stage.FRAGMENT, EMPTY_FRAGMENT);
+        }
         boolean compute = sources.size() == 1 && sources.containsKey(ShaderCompiler.Stage.COMPUTE);
         if (!compute && (!sources.containsKey(ShaderCompiler.Stage.VERTEX)
                 || !sources.containsKey(ShaderCompiler.Stage.FRAGMENT))) {
@@ -133,6 +137,30 @@ public final class ShaderConverter {
             return fail(program, patcherError == null ? e.getMessage()
                     : patcherError + "; the fallback converter also failed: " + e.getMessage());
         }
+    }
+
+    private static final String EMPTY_FRAGMENT = "#version 150\nvoid main() {\n}\n";
+
+    private static boolean captures(ActiniumGLState.GLProgram program) {
+        return program.feedbackVaryings.length > 0 && net.actinium.core.VkContext.supportsTransformFeedback();
+    }
+
+    private static String captureVertex(ActiniumGLState.GLProgram program, String source) {
+        if (!captures(program)) {
+            return source;
+        }
+        FeedbackCapture.Captured captured = FeedbackCapture.vertex(source, program.feedbackVaryings, program.feedbackSeparate);
+        program.feedbackStrides = captured.strides();
+        return captured.source();
+    }
+
+    private static String captureGeometry(ActiniumGLState.GLProgram program, String source) {
+        if (!captures(program)) {
+            return source;
+        }
+        FeedbackCapture.Captured captured = FeedbackCapture.geometry(source, program.feedbackVaryings, program.feedbackSeparate);
+        program.feedbackStrides = captured.strides();
+        return captured.source();
     }
 
     private static void linkPatched(ActiniumGLState.GLProgram program, Map<ShaderCompiler.Stage, String> sources,
@@ -202,7 +230,7 @@ public final class ShaderConverter {
     }
 
     private static Converted convert(ActiniumGLState.GLProgram program, Map<ShaderCompiler.Stage, String> sources) {
-        net.actinium.core.SpirvCache disk = Boolean.getBoolean("actinium.shaderDebug") ? null : diskCache;
+        net.actinium.core.SpirvCache disk = Boolean.getBoolean("actinium.shaderDebug") || captures(program) ? null : diskCache;
         String key = disk == null ? null : ConversionCache.key(sources, program.boundAttributes);
         ConversionCache.Conversion known = disk == null ? null : ConversionCache.load(disk, key);
         if (known != null) {
@@ -227,6 +255,7 @@ public final class ShaderConverter {
         String label = "program" + program.name;
         String vertex = GlslPatcher.patch(label + ".vertex", sources.get(ShaderCompiler.Stage.VERTEX), ShaderCompiler.Stage.VERTEX, iface);
         String fragment = GlslPatcher.patch(label + ".fragment", sources.get(ShaderCompiler.Stage.FRAGMENT), ShaderCompiler.Stage.FRAGMENT, iface);
+        vertex = captureVertex(program, vertex);
         recordInputs(program, vertex);
         recordPatchedSemantics(program, sources.get(ShaderCompiler.Stage.VERTEX), iface.attributes());
         if (disk != null) {
@@ -404,14 +433,14 @@ public final class ShaderConverter {
             } else {
                 String vertexSource = translation.vertexSource((InputLayout) null);
                 if (!translation.hasGeometry()) {
-                    vertexSource = net.actinium.core.GlslPatcher.remapDepthRange(vertexSource);
+                    vertexSource = captureVertex(program, GlslPatcher.remapDepthRange(vertexSource));
                 }
                 CompletableFuture<ByteBuffer> vertex = compileLater(label + ".vertex", vertexSource, ShaderCompiler.Stage.VERTEX);
                 CompletableFuture<ByteBuffer> fragment = compileLater(label + ".fragment", translation.fragmentSource(),
                         ShaderCompiler.Stage.FRAGMENT);
                 if (translation.hasGeometry()) {
                     geometryModule = shaderc.createModule(backend.device(), shaderc.compile(label + ".geometry",
-                            GlslPatcher.remapGeometryDepth(translation.geometrySource()), ShaderCompiler.Stage.GEOMETRY));
+                            captureGeometry(program, GlslPatcher.remapGeometryDepth(translation.geometrySource())), ShaderCompiler.Stage.GEOMETRY));
                 }
                 vertexModule = shaderc.createModule(backend.device(), result(vertex));
                 recordInputs(program, vertexSource);
@@ -1207,7 +1236,7 @@ public final class ShaderConverter {
         diskCache = net.actinium.core.SpirvCache.open(directory);
     }
 
-    private static ShaderCompiler compiler() {
+    static ShaderCompiler compiler() {
         if (compiler == null) {
             compiler = new ShaderCompiler(!Boolean.getBoolean("actinium.shaderDebug"), diskCache);
         }

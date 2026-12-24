@@ -1,5 +1,6 @@
 package net.actinium.interop;
 
+import net.vulkanmod.gl.TypedImage;
 import org.lwjgl.system.MemoryUtil;
 
 import static org.lwjgl.vulkan.VK10.*;
@@ -12,7 +13,71 @@ final class PixelCodec {
     }
 
     static boolean supports(int vkFormat) {
-        return channels(vkFormat) != 0;
+        return channels(vkFormat) != 0 || integer(vkFormat);
+    }
+
+    static boolean integer(int vkFormat) {
+        return TypedImage.kindOf(vkFormat) != 'f';
+    }
+
+    static boolean integerFormat(int format) {
+        return format == GLPixelConverter.GL_RG_INTEGER || format >= GLPixelConverter.GL_RED_INTEGER && format <= GLPixelConverter.GL_BGRA_INTEGER;
+    }
+
+    static void loadInteger(int vkFormat, long address, long[] out) {
+        out[0] = out[1] = out[2] = 0L;
+        out[3] = 1L;
+        if (vkFormat == VK_FORMAT_A2B10G10R10_UINT_PACK32) {
+            int bits = MemoryUtil.memGetInt(address);
+            out[0] = bits & 0x3FF;
+            out[1] = bits >>> 10 & 0x3FF;
+            out[2] = bits >>> 20 & 0x3FF;
+            out[3] = bits >>> 30;
+            return;
+        }
+        int count = TypedImage.components(vkFormat);
+        int size = TypedImage.texelBytes(vkFormat) / count;
+        boolean signed = TypedImage.kindOf(vkFormat) == 'i';
+        for (int c = 0; c < count; c++) {
+            long at = address + (long) c * size;
+            long value = switch (size) {
+                case 1 -> MemoryUtil.memGetByte(at);
+                case 2 -> MemoryUtil.memGetShort(at);
+                default -> MemoryUtil.memGetInt(at);
+            };
+            out[c] = signed ? value : value & 0xFFFFFFFFL >>> 32 - size * 8;
+        }
+    }
+
+    static boolean storeInteger(int format, int type, long address, long[] in) {
+        if (format == GLPixelConverter.GL_BGR_INTEGER || format == GLPixelConverter.GL_BGRA_INTEGER) {
+            long red = in[0];
+            in[0] = in[2];
+            in[2] = red;
+        }
+        if (type == 0x8368) {
+            MemoryUtil.memPutInt(address, (int) (Math.clamp(in[0], 0L, 1023L) | Math.clamp(in[1], 0L, 1023L) << 10
+                    | Math.clamp(in[2], 0L, 1023L) << 20 | Math.clamp(in[3], 0L, 3L) << 30));
+            return true;
+        }
+        int size = typeBytes(type);
+        if (size == 0 || type == GLPixelConverter.GL_FLOAT || type == GLPixelConverter.GL_HALF_FLOAT) {
+            return false;
+        }
+        boolean signed = type == GLPixelConverter.GL_BYTE || type == GLPixelConverter.GL_SHORT || type == GLPixelConverter.GL_INT;
+        long max = (1L << size * 8 - (signed ? 1 : 0)) - 1L;
+        long min = signed ? -max - 1L : 0L;
+        int first = format == GLPixelConverter.GL_GREEN_INTEGER ? 1 : format == GLPixelConverter.GL_BLUE_INTEGER ? 2 : 0;
+        for (int c = 0; c < GLPixelConverter.components(format); c++) {
+            long value = Math.clamp(in[first + c], min, max);
+            long at = address + (long) c * size;
+            switch (size) {
+                case 1 -> MemoryUtil.memPutByte(at, (byte) value);
+                case 2 -> MemoryUtil.memPutShort(at, (short) value);
+                default -> MemoryUtil.memPutInt(at, (int) value);
+            }
+        }
+        return true;
     }
 
     static int channels(int vkFormat) {
@@ -54,7 +119,7 @@ final class PixelCodec {
     }
 
     static int bytes(int vkFormat) {
-        return vkFormat == VK_FORMAT_D32_SFLOAT_S8_UINT ? 4 : net.vulkanmod.gl.TypedImage.texelBytes(vkFormat);
+        return vkFormat == VK_FORMAT_D32_SFLOAT_S8_UINT ? 4 : TypedImage.texelBytes(vkFormat);
     }
 
     static void load(int vkFormat, long address, float[] out) {

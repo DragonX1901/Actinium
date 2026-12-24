@@ -1,6 +1,7 @@
 package net.actinium.interop;
 
 import net.actinium.backend.VulkanBackend;
+import net.actinium.core.VkContext;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.util.vma.Vma;
@@ -13,6 +14,7 @@ import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 
 import static org.lwjgl.system.MemoryUtil.memCopy;
+import static org.lwjgl.vulkan.EXTTransformFeedback.VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
 import static org.lwjgl.vulkan.VK10.*;
 
 final class BufferUploader {
@@ -47,6 +49,17 @@ final class BufferUploader {
         create(ctx, buffer, size, true);
     }
 
+    static void allocate(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer, long size) {
+        create(ctx, buffer, size, false);
+    }
+
+    static boolean readBack(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer, long offset, ByteBuffer out) {
+        if (!buffer.persistentlyMapped || busy(buffer)) {
+            ActiniumTranslator.get().flushForReadback();
+        }
+        return read(ctx, buffer, offset, out);
+    }
+
     private static void create(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer,
                                long size, boolean streaming) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -61,7 +74,9 @@ final class BufferUploader {
                             | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                             | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT
                             | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT
-                            | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
+                            | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
+                            | (VkContext.supportsTransformFeedback() ? VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT : 0)
+                            | buffer.extraUsage)
                     .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
 
             VmaAllocationCreateInfo allocInfo = VmaAllocationCreateInfo.calloc(stack)
