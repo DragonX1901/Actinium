@@ -91,7 +91,10 @@ final class TypedTextures {
             texture.internalFormat = this.format();
             texture.baseLevel = Math.max(0, Math.min(level, this.levels() - 1));
             texture.baseLayer = layered ? 0 : layer;
-            texture.currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            this.general = true;
+            this.ensureLayout(VK_IMAGE_LAYOUT_GENERAL);
+            texture.currentLayout = VK_IMAGE_LAYOUT_GENERAL;
+            texture.storageGeneral = true;
             this.attachments.put(key, name);
             return name;
         }

@@ -17,6 +17,7 @@ public final class GLContextBridge {
     private static long contextWindow;
     private static GLCapabilities capabilities;
     private static boolean attempted;
+    private static org.lwjgl.opengl.GLDebugMessageCallback debugCallback;
     private static boolean active;
 
     private GLContextBridge() {
@@ -54,6 +55,9 @@ public final class GLContextBridge {
             GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR, 2);
             GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_PROFILE, GLFW.GLFW_OPENGL_CORE_PROFILE);
             GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_FORWARD_COMPAT, GLFW.GLFW_TRUE);
+            if (Boolean.getBoolean("actinium.glDebug")) {
+                GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_DEBUG_CONTEXT, GLFW.GLFW_TRUE);
+            }
 
             contextWindow = GLFW.glfwCreateWindow(1, 1, "Actinium GL bridge", 0L, 0L);
             if (contextWindow == 0L) {
@@ -66,6 +70,18 @@ public final class GLContextBridge {
             GLFW.glfwMakeContextCurrent(contextWindow);
             capabilities = GL.createCapabilities();
             active = true;
+            if (Boolean.getBoolean("actinium.glDebug") && capabilities.OpenGL43) {
+                java.util.Set<String> seen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+                debugCallback = org.lwjgl.opengl.GLDebugMessageCallback.create((source, type, id, severity, length, message, user) -> {
+                    String text = org.lwjgl.opengl.GLDebugMessageCallback.getMessage(length, message);
+                    if (type == 0x824C && seen.size() < 200 && seen.add(text.replaceAll("[0-9]+", "#"))) {
+                        LOGGER.warn("Driver GL error in the hidden context: {}", text);
+                    }
+                });
+                org.lwjgl.opengl.GL43C.glDebugMessageCallback(debugCallback, 0L);
+                GL11.glEnable(0x92E0);
+                GL11.glEnable(0x8242);
+            }
             if (setting("glTextureRouting", true)) {
                 GLRouter.install(capabilities);
             }

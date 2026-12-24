@@ -20,6 +20,7 @@ import net.vulkanmod.vulkan.shader.converter.Token;
 import net.vulkanmod.vulkan.shader.converter.Token.TokenType;
 
 public final class GlslTranslator {
+   private static final java.util.regex.Pattern USER_FTRANSFORM = java.util.regex.Pattern.compile("\\bvec4\\s+ftransform\\s*\\(\\s*\\)\\s*\\{");
    public static final int MAX_FRAG_DATA = 8;
 
    private static final Pattern LOCATION = Pattern.compile("\\blocation\\s*=\\s*(\\d+)");
@@ -120,6 +121,7 @@ public final class GlslTranslator {
    private final StageParser vertex;
    private final StageParser geometry;
    private final StageParser fragment;
+   private final StageParser compute;
    private final Map<LegacyUniform, Integer> legacyOffsets = new HashMap<>();
    private final Map<Integer, Integer> nextAtomicOffset = new HashMap<>();
    private int uniformBlockSize;
@@ -142,6 +144,7 @@ public final class GlslTranslator {
       this.vertex = new StageParser(Stage.VERTEX, vertexSource, null, this.front);
       this.geometry = geometrySource != null ? new StageParser(Stage.GEOMETRY, geometrySource, this.front, this.back) : null;
       this.fragment = new StageParser(Stage.FRAGMENT, fragmentSource, geometrySource != null ? this.back : this.front, null);
+      this.compute = null;
       this.vertex.run();
       if (this.geometry != null) {
          this.geometry.run();
@@ -155,6 +158,31 @@ public final class GlslTranslator {
       }
 
       this.assignBindings();
+   }
+
+   private GlslTranslator(String computeSource, Options options) {
+      this.boundAttributes = Map.of();
+      this.options = options;
+      this.back = null;
+      this.vertex = null;
+      this.geometry = null;
+      this.fragment = null;
+      this.compute = new StageParser(Stage.COMPUTE, computeSource, null, null);
+      this.compute.run();
+      this.layoutUniforms();
+      this.assignBindings();
+   }
+
+   public static GlslTranslator translateCompute(String computeSource, Options options) {
+      return new GlslTranslator(computeSource, options);
+   }
+
+   public boolean isCompute() {
+      return this.compute != null;
+   }
+
+   public String computeSource() {
+      return this.compute != null ? this.compute.emit(null) : null;
    }
 
    public static GlslTranslator translate(String vertexSource, String fragmentSource, Map<String, Integer> boundAttributes) {
@@ -250,6 +278,10 @@ public final class GlslTranslator {
    }
 
    public List<String> attributeNames() {
+      if (this.vertex == null) {
+         return List.of();
+      }
+
       List<String> names = new ArrayList<>();
       for (VertexInput input : this.vertex.inputs) {
          if (!input.legacy) {
@@ -261,6 +293,10 @@ public final class GlslTranslator {
    }
 
    public String attributeType(String name) {
+      if (this.vertex == null) {
+         return null;
+      }
+
       for (VertexInput input : this.vertex.inputs) {
          if (!input.legacy && input.name.equals(name)) {
             return input.type;
@@ -271,6 +307,10 @@ public final class GlslTranslator {
    }
 
    public int attributeArraySize(String name) {
+      if (this.vertex == null) {
+         return 0;
+      }
+
       for (VertexInput input : this.vertex.inputs) {
          if (!input.legacy && input.name.equals(name)) {
             return Math.max(1, input.arraySize);
@@ -281,6 +321,10 @@ public final class GlslTranslator {
    }
 
    public int attributeLocation(String name) {
+      if (this.vertex == null) {
+         return -1;
+      }
+
       for (Map.Entry<VertexInput, Integer> entry : this.vertex.resolveInputs(null).entrySet()) {
          if (!entry.getKey().legacy && entry.getKey().name.equals(name)) {
             return entry.getValue();
@@ -448,7 +492,8 @@ public final class GlslTranslator {
    public enum Stage {
       VERTEX,
       GEOMETRY,
-      FRAGMENT
+      FRAGMENT,
+      COMPUTE
    }
 
    public static final class UniformInfo {
@@ -738,6 +783,12 @@ public final class GlslTranslator {
    }
 
    private final class StageParser {
+      private boolean userFtransform;
+
+      private boolean definesFtransform() {
+         return this.userFtransform;
+      }
+
       final Stage stage;
       final String source;
       final Interface input;
@@ -788,6 +839,7 @@ public final class GlslTranslator {
 
       void run() {
          this.tokens = new Lexer(this.source).tokenize();
+         this.userFtransform = USER_FTRANSFORM.matcher(this.source).find();
          this.readVersion();
          this.collectRenames();
          while (this.type(this.pos) != TokenType.EOF) {
@@ -1724,7 +1776,7 @@ public final class GlslTranslator {
             return;
          }
 
-         if (name.equals("ftransform") && this.stage == Stage.VERTEX) {
+         if (name.equals("ftransform") && this.stage == Stage.VERTEX && !this.definesFtransform()) {
             int open = this.skip(this.pos);
             int close = this.skip(open + 1);
             if (this.value(open).equals("(") && this.value(close).equals(")")) {

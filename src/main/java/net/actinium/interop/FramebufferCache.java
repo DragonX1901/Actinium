@@ -137,11 +137,11 @@ final class FramebufferCache {
 
         List<ActiniumGLState.GLTexture> colours = colours(framebuffer);
         for (ActiniumGLState.GLTexture colour : colours) {
-            transition(cmd, colour, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            keepGeneral(cmd, colour);
         }
         ActiniumGLState.GLTexture depth = depthTexture(framebuffer);
         if (depth != null) {
-            transition(cmd, depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+            keepGeneral(cmd, depth);
         }
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -158,6 +158,13 @@ final class FramebufferCache {
     }
 
     static void endedPass(VkCommandBuffer cmd, ActiniumGLState.GLFramebuffer framebuffer) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            org.lwjgl.vulkan.VkMemoryBarrier.Buffer barrier = org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack).sType$Default()
+                    .srcAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                            | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier, null, null);
+        }
         List<ActiniumGLState.GLTexture> colours = colours(framebuffer);
         for (ActiniumGLState.GLTexture colour : colours) {
             transition(cmd, colour, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -191,12 +198,12 @@ final class FramebufferCache {
         }
 
         ActiniumGLState.GLTexture depth = depthTexture(framebuffer);
-        long depthView = depth != null ? depth.vkImageView : VK_NULL_HANDLE;
+        long depthView = depth != null ? attachmentViewOf(depth) : VK_NULL_HANDLE;
         long[] views = new long[colours.size()];
         int[] formats = new int[colours.size()];
         for (int i = 0; i < views.length; i++) {
             ActiniumGLState.GLTexture colour = colours.get(i);
-            views[i] = colour != null ? colour.vkImageView : VK_NULL_HANDLE;
+            views[i] = colour != null ? attachmentViewOf(colour) : VK_NULL_HANDLE;
             formats[i] = colour != null ? colour.internalFormat : VK_FORMAT_UNDEFINED;
         }
         int layers = layers(framebuffer);
@@ -280,9 +287,9 @@ final class FramebufferCache {
                         .storeOp(VK_ATTACHMENT_STORE_OP_STORE)
                         .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
                         .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
-                        .initialLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
-                        .finalLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-                colour.get(i).attachment(index).layout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                        .initialLayout(VK_IMAGE_LAYOUT_GENERAL)
+                        .finalLayout(VK_IMAGE_LAYOUT_GENERAL);
+                colour.get(i).attachment(index).layout(VK_IMAGE_LAYOUT_GENERAL);
                 index++;
             }
             if (hasDepth) {
@@ -293,8 +300,8 @@ final class FramebufferCache {
                         .storeOp(VK_ATTACHMENT_STORE_OP_STORE)
                         .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_LOAD)
                         .stencilStoreOp(VK_ATTACHMENT_STORE_OP_STORE)
-                        .initialLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
-                        .finalLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+                        .initialLayout(VK_IMAGE_LAYOUT_GENERAL)
+                        .finalLayout(VK_IMAGE_LAYOUT_GENERAL);
             }
 
             VkSubpassDescription.Buffer subpass = VkSubpassDescription.calloc(1, stack);
@@ -305,7 +312,7 @@ final class FramebufferCache {
             if (hasDepth) {
                 subpass.get(0).pDepthStencilAttachment(VkAttachmentReference.calloc(stack)
                         .attachment(used)
-                        .layout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL));
+                        .layout(VK_IMAGE_LAYOUT_GENERAL));
             }
 
             VkRenderPassCreateInfo info = VkRenderPassCreateInfo.calloc(stack)
@@ -385,6 +392,110 @@ final class FramebufferCache {
         transition(cmd, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 
+    static void copyImage(VkCommandBuffer cmd, ActiniumGLState.GLTexture source, ActiniumGLState.GLTexture destination,
+                          int sourceX, int sourceY, int destinationX, int destinationY, int width, int height) {
+        if (source == null || destination == null || source == destination || source.vkImage == VK_NULL_HANDLE
+                || destination.vkImage == VK_NULL_HANDLE) {
+            return;
+        }
+        int w = Math.min(width, Math.min(source.width - sourceX, destination.width - destinationX));
+        int h = Math.min(height, Math.min(source.height - sourceY, destination.height - destinationY));
+        if (w <= 0 || h <= 0 || sourceX < 0 || sourceY < 0 || destinationX < 0 || destinationY < 0) {
+            return;
+        }
+        transition(cmd, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        transition(cmd, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            org.lwjgl.vulkan.VkImageCopy.Buffer region = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
+            region.srcSubresource().aspectMask(TextureUploader.aspect(source.internalFormat)).mipLevel(source.baseLevel)
+                    .baseArrayLayer(source.baseLayer).layerCount(1);
+            region.srcOffset().set(sourceX, sourceY, 0);
+            region.dstSubresource().aspectMask(TextureUploader.aspect(destination.internalFormat)).mipLevel(destination.baseLevel)
+                    .baseArrayLayer(destination.baseLayer).layerCount(1);
+            region.dstOffset().set(destinationX, destinationY, 0);
+            region.extent().set(w, h, 1);
+            if (source.internalFormat == destination.internalFormat) {
+                vkCmdCopyImage(cmd, source.vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.vkImage,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+            } else if (!TextureUploader.isDepth(source.internalFormat) && !TextureUploader.isDepth(destination.internalFormat)) {
+                VkImageBlit.Buffer blit = VkImageBlit.calloc(1, stack);
+                blit.srcSubresource().set(region.srcSubresource());
+                blit.srcOffsets(0).set(sourceX, sourceY, 0);
+                blit.srcOffsets(1).set(sourceX + w, sourceY + h, 1);
+                blit.dstSubresource().set(region.dstSubresource());
+                blit.dstOffsets(0).set(destinationX, destinationY, 0);
+                blit.dstOffsets(1).set(destinationX + w, destinationY + h, 1);
+                vkCmdBlitImage(cmd, source.vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.vkImage,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blit, VK_FILTER_NEAREST);
+            }
+        }
+        transition(cmd, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        transition(cmd, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
+    static ActiniumGLState.GLTexture readSource(ActiniumGLState.GLFramebuffer framebuffer, boolean depth) {
+        if (framebuffer == null) {
+            return null;
+        }
+        if (depth) {
+            return depthTexture(framebuffer);
+        }
+        ActiniumGLState state = ActiniumGLState.get();
+        int buffer = framebuffer.readBuffer;
+        int name = buffer == GLConstants.GL_COLOR_ATTACHMENT0 || buffer == 0 ? framebuffer.colorTexture
+                : buffer > GLConstants.GL_COLOR_ATTACHMENT0 && buffer <= GLConstants.GL_COLOR_ATTACHMENT0 + 7
+                ? framebuffer.extraColorTextures[buffer - GLConstants.GL_COLOR_ATTACHMENT0 - 1] : framebuffer.colorTexture;
+        ActiniumGLState.GLTexture texture = name == 0 ? null : state.texture(name);
+        return texture == null || texture.vkImageView == VK_NULL_HANDLE ? null : texture;
+    }
+
+    static long attachmentViewOf(ActiniumGLState.GLTexture texture) {
+        return texture.attachmentView != VK_NULL_HANDLE ? texture.attachmentView : texture.vkImageView;
+    }
+
+    static void generateMipmaps(VkCommandBuffer cmd, ActiniumGLState.GLTexture texture) {
+        if (texture.vkImage == VK_NULL_HANDLE || texture.mipLevels < 2) {
+            return;
+        }
+        int restore = texture.storageGeneral ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        transition(cmd, texture, VK_IMAGE_LAYOUT_GENERAL);
+        int aspect = TextureUploader.aspect(texture.internalFormat);
+        int filter = TextureUploader.isDepth(texture.internalFormat) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            int w = texture.width;
+            int h = texture.height;
+            for (int level = 1; level < texture.mipLevels; level++) {
+                int nw = Math.max(1, w / 2);
+                int nh = Math.max(1, h / 2);
+                VkImageBlit.Buffer blit = VkImageBlit.calloc(1, stack);
+                blit.srcSubresource().aspectMask(aspect).mipLevel(level - 1).baseArrayLayer(0).layerCount(1);
+                blit.srcOffsets(0).set(0, 0, 0);
+                blit.srcOffsets(1).set(w, h, 1);
+                blit.dstSubresource().aspectMask(aspect).mipLevel(level).baseArrayLayer(0).layerCount(1);
+                blit.dstOffsets(0).set(0, 0, 0);
+                blit.dstOffsets(1).set(nw, nh, 1);
+                vkCmdBlitImage(cmd, texture.vkImage, VK_IMAGE_LAYOUT_GENERAL, texture.vkImage, VK_IMAGE_LAYOUT_GENERAL, blit, filter);
+                org.lwjgl.vulkan.VkMemoryBarrier.Buffer barrier = org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack).sType$Default()
+                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        0, barrier, null, null);
+                w = nw;
+                h = nh;
+            }
+        }
+        if (restore != VK_IMAGE_LAYOUT_GENERAL) {
+            transition(cmd, texture, restore);
+        }
+    }
+
+    private static void keepGeneral(VkCommandBuffer cmd, ActiniumGLState.GLTexture texture) {
+        if (texture == null) {
+            return;
+        }
+        texture.storageGeneral = true;
+        transition(cmd, texture, VK_IMAGE_LAYOUT_GENERAL);
+    }
+
     private static int clamp(int value, int max) {
         return Math.max(0, Math.min(value, max));
     }
@@ -415,7 +526,7 @@ final class FramebufferCache {
                     });
             barrier.subresourceRange()
                     .aspectMask(TextureUploader.aspect(texture.internalFormat))
-                    .baseMipLevel(texture.baseLevel).levelCount(1)
+                    .baseMipLevel(texture.baseLevel).levelCount(texture.borrowed ? 1 : VK_REMAINING_MIP_LEVELS)
                     .baseArrayLayer(texture.baseLayer).layerCount(Math.max(1, texture.layers));
 
             vkCmdPipelineBarrier(cmd,

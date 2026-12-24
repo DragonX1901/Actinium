@@ -72,11 +72,147 @@ public final class ActiniumGL {
     }
 
     public static void glGenerateMipmap(int target) {
-        TypedTextures.generateMipmap(target == 0x84F5 ? GLConstants.GL_TEXTURE_2D : target);
+        int resolved = target == 0x84F5 ? GLConstants.GL_TEXTURE_2D : target;
+        TypedTextures.generateMipmap(resolved);
+        if (resolved == GLConstants.GL_TEXTURE_2D && TypedTextures.existing2D() == null) {
+            ActiniumGLState.GLTexture texture = state().texture(state().boundTexture(state().activeTextureUnit()));
+            if (texture != null && !texture.borrowed) {
+                translator().generateMipmaps(texture);
+            }
+        }
     }
 
     public static void glActiveTexture(int unit) {
         state().activeTexture(unit);
+    }
+
+    public static void glDeleteBuffer(int name) {
+        ActiniumGLState.GLBuffer buffer = state().deleteBuffer(name);
+        net.actinium.backend.VulkanBackend backend = net.actinium.backend.VulkanBackend.get();
+        if (buffer != null && backend != null) {
+            if (buffer.mapTemporary && buffer.mapAddress != 0L) {
+                org.lwjgl.system.MemoryUtil.nmemFree(buffer.mapAddress);
+            }
+            BufferUploader.destroy(backend, buffer);
+        }
+    }
+
+    public static void glDeleteVertexArray(int name) {
+        state().deleteVertexArray(name);
+    }
+
+    public static void glBufferStorage(int target, long size, long data, int flags) {
+        ActiniumGLState.GLBuffer buffer = state().buffer(state().boundBuffer(target));
+        if (buffer == null || size <= 0) {
+            return;
+        }
+        buffer.readable |= (flags & 0x1) != 0 || target == GLConstants.GL_UNIFORM_BUFFER || target == 0x90D2 || target == 0x92C0;
+        boolean mapped = (flags & (0x1 | 0x2 | 0x40)) != 0;
+        ByteBuffer contents = data != 0L ? org.lwjgl.system.MemoryUtil.memByteBuffer(data, (int) size) : org.lwjgl.system.MemoryUtil.memCalloc((int) size);
+        try {
+            translator().uploadBuffer(buffer, contents, mapped || buffer.readable ? GLConstants.GL_DYNAMIC_DRAW : GLConstants.GL_STATIC_DRAW);
+        } finally {
+            if (data == 0L) {
+                org.lwjgl.system.MemoryUtil.memFree(contents);
+            }
+        }
+    }
+
+    public static void glCopyBufferSubData(int readTarget, int writeTarget, long readOffset, long writeOffset, long size) {
+        ActiniumGLState.GLBuffer source = state().buffer(state().boundBuffer(readTarget));
+        ActiniumGLState.GLBuffer destination = state().buffer(state().boundBuffer(writeTarget));
+        if (source == null || destination == null) {
+            return;
+        }
+        translator().copyBuffer(source.vkBuffer, destination.vkBuffer, readOffset, writeOffset, size);
+    }
+
+    public static long glMapBufferRange(int target, long offset, long length, int access) {
+        ActiniumGLState.GLBuffer buffer = state().buffer(state().boundBuffer(target));
+        net.actinium.backend.VulkanBackend backend = net.actinium.backend.VulkanBackend.get();
+        if (buffer == null || backend == null || buffer.vkBuffer == 0L || offset < 0 || length <= 0 || offset + length > buffer.size) {
+            return 0L;
+        }
+        long base = BufferUploader.mappedAddress(backend, buffer);
+        if (base != 0L) {
+            if ((access & 0x1) != 0) {
+                translator().flushForReadback();
+                BufferUploader.invalidate(backend, buffer, offset, length);
+            }
+            buffer.mapAddress = base + offset;
+            buffer.mapTemporary = false;
+        } else {
+            buffer.mapAddress = org.lwjgl.system.MemoryUtil.nmemCalloc(1, length);
+            buffer.mapTemporary = true;
+        }
+        buffer.mapOffset = offset;
+        buffer.mapLength = length;
+        return buffer.mapAddress;
+    }
+
+    public static long glMapBuffer(int target, int access) {
+        ActiniumGLState.GLBuffer buffer = state().buffer(state().boundBuffer(target));
+        if (buffer == null) {
+            return 0L;
+        }
+        int rangeAccess = access == 0x88B8 ? 0x1 : access == 0x88B9 ? 0x2 : 0x3;
+        return glMapBufferRange(target, 0, buffer.size, rangeAccess);
+    }
+
+    public static void glFlushMappedBufferRange(int target, long offset, long length) {
+        ActiniumGLState.GLBuffer buffer = state().buffer(state().boundBuffer(target));
+        net.actinium.backend.VulkanBackend backend = net.actinium.backend.VulkanBackend.get();
+        if (buffer == null || backend == null || buffer.mapAddress == 0L) {
+            return;
+        }
+        if (buffer.mapTemporary) {
+            translator().updateBuffer(buffer, buffer.mapOffset + offset,
+                    org.lwjgl.system.MemoryUtil.memByteBuffer(buffer.mapAddress + offset, (int) length));
+        } else {
+            BufferUploader.flush(backend, buffer, buffer.mapOffset + offset, length);
+        }
+    }
+
+    public static boolean glUnmapBuffer(int target) {
+        ActiniumGLState.GLBuffer buffer = state().buffer(state().boundBuffer(target));
+        net.actinium.backend.VulkanBackend backend = net.actinium.backend.VulkanBackend.get();
+        if (buffer == null || buffer.mapAddress == 0L) {
+            return false;
+        }
+        if (buffer.mapTemporary) {
+            translator().updateBuffer(buffer, buffer.mapOffset,
+                    org.lwjgl.system.MemoryUtil.memByteBuffer(buffer.mapAddress, (int) buffer.mapLength));
+            org.lwjgl.system.MemoryUtil.nmemFree(buffer.mapAddress);
+        } else if (backend != null) {
+            BufferUploader.flush(backend, buffer, buffer.mapOffset, buffer.mapLength);
+        }
+        buffer.mapAddress = 0L;
+        buffer.mapTemporary = false;
+        return true;
+    }
+
+    public static void glDrawElementsBaseVertex(int mode, int count, int type, long indices, int baseVertex) {
+        translator().drawElementsBaseVertex(mode, count, type, indices, baseVertex);
+    }
+
+    public static void glMultiDrawElementsBaseVertex(int mode, long counts, int type, long indices, int drawCount, long baseVertices) {
+        translator().multiDrawElementsBaseVertex(mode, counts, type, indices, drawCount, baseVertices);
+    }
+
+    public static Integer stateInteger(int name) {
+        ActiniumGLState state = state();
+        return switch (name) {
+            case 0x8069 -> state.boundTexture(state.activeTextureUnit());
+            case 0x84E0 -> 0x84C0 + state.activeTextureUnit();
+            case 0x8B8D -> state.boundProgram();
+            case 0x8CA6 -> state.boundDrawFramebuffer();
+            case 0x8CAA -> state.boundReadFramebuffer();
+            case 0x8894 -> state.boundArrayBuffer();
+            case 0x8895 -> state.boundElementArrayBuffer();
+            case 0x8A28 -> state.boundUniformBuffer();
+            case 0x85B5 -> state.boundVertexArray();
+            default -> null;
+        };
     }
 
     public static void glBlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
@@ -90,6 +226,46 @@ public final class ActiniumGL {
         }
         translator().framebufferChanged(state().boundDrawFramebuffer());
         framebuffer.drawBuffers = buffers.clone();
+    }
+
+    public static void glCopyImageSubData(int sourceName, int sourceTarget, int sourceLevel, int sourceX, int sourceY, int sourceZ,
+                                          int destinationName, int destinationTarget, int destinationLevel, int destinationX,
+                                          int destinationY, int destinationZ, int width, int height, int depth) {
+        ActiniumGLState.GLTexture source = state().texture(sourceName);
+        ActiniumGLState.GLTexture destination = state().texture(destinationName);
+        if (source == null || destination == null || sourceLevel != 0 || destinationLevel != 0) {
+            return;
+        }
+        translator().copyImage(source, destination, sourceX, sourceY, destinationX, destinationY, width, height);
+    }
+
+    public static void glCopyTexSubImage2D(int target, int level, int destinationX, int destinationY, int x, int y, int width, int height) {
+        ActiniumGLState.GLTexture destination = state().texture(state().boundTexture(state().activeTextureUnit()));
+        if (destination == null || level != 0) {
+            return;
+        }
+        ActiniumGLState.GLFramebuffer read = state().framebuffer(state().boundReadFramebuffer());
+        ActiniumGLState.GLTexture source = FramebufferCache.readSource(read, TextureUploader.isDepth(destination.internalFormat));
+        translator().copyImage(source, destination, x, y, destinationX, destinationY, width, height);
+    }
+
+    public static void glReadBuffer(int buffer) {
+        ActiniumGLState.GLFramebuffer framebuffer = state().framebuffer(state().boundReadFramebuffer());
+        if (framebuffer != null) {
+            framebuffer.readBuffer = buffer;
+        }
+    }
+
+    public static void glDispatchCompute(int x, int y, int z) {
+        translator().dispatchCompute(x, y, z);
+    }
+
+    public static void glDispatchComputeIndirect(long offset) {
+        ActiniumGLState.GLBuffer buffer = state().buffer(state().boundBuffer(0x90EE));
+        if (buffer == null || buffer.vkBuffer == 0L) {
+            return;
+        }
+        translator().dispatchComputeIndirect(buffer.vkBuffer, offset);
     }
 
     public static void glDeleteTexture(int name) {
@@ -131,9 +307,63 @@ public final class ActiniumGL {
             case 0x2800 -> tex.magFilter = param;
             case 0x2802 -> tex.wrapS = param;
             case 0x2803 -> tex.wrapT = param;
+            case 0x8072 -> tex.wrapR = param;
             default -> LOGGER.debug("glTexParameteri pname 0x{} ignored", Integer.toHexString(pname));
         }
 
+        translator().invalidateSampler(tex);
+    }
+
+    public static int glGenSampler() {
+        return state().genSampler();
+    }
+
+    public static void glDeleteSampler(int name) {
+        state().deleteSampler(name);
+    }
+
+    public static void glBindSampler(int unit, int name) {
+        state().bindSampler(unit, name);
+    }
+
+    public static void glSamplerParameter(int name, int pname, float[] values) {
+        ActiniumGLState.GLTexture sampler = state().samplerObject(name);
+        if (sampler == null) {
+            return;
+        }
+        int param = (int) values[0];
+        switch (pname) {
+            case 0x2801 -> sampler.minFilter = param;
+            case 0x2800 -> sampler.magFilter = param;
+            case 0x2802 -> sampler.wrapS = param;
+            case 0x2803 -> sampler.wrapT = param;
+            case 0x8072 -> sampler.wrapR = param;
+            case 0x1004 -> {
+                boolean opaque = values[3] >= 0.5f;
+                boolean white = values[0] >= 0.5f && values[1] >= 0.5f && values[2] >= 0.5f;
+                sampler.border = !opaque ? org.lwjgl.vulkan.VK10.VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK
+                        : white ? org.lwjgl.vulkan.VK10.VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE : org.lwjgl.vulkan.VK10.VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+            }
+            default -> {
+                return;
+            }
+        }
+        sampler.vkSampler = 0L;
+    }
+
+    public static void glTexParameterfv(int target, int pname, float[] values) {
+        if (pname != 0x1004) {
+            glTexParameteri(target, pname, (int) values[0]);
+            return;
+        }
+        ActiniumGLState.GLTexture tex = state().texture(state().boundTexture(state().activeTextureUnit()));
+        if (tex == null) {
+            return;
+        }
+        boolean opaque = values[3] >= 0.5f;
+        boolean white = values[0] >= 0.5f && values[1] >= 0.5f && values[2] >= 0.5f;
+        tex.border = !opaque ? org.lwjgl.vulkan.VK10.VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK
+                : white ? org.lwjgl.vulkan.VK10.VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE : org.lwjgl.vulkan.VK10.VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
         translator().invalidateSampler(tex);
     }
 
@@ -267,6 +497,22 @@ public final class ActiniumGL {
 
     public static void glDisableVertexAttribArray(int index) {
         state().enableVertexAttribArray(index, false);
+    }
+
+    public static void glEnablei(int cap, int index) {
+        state().enablei(cap, index, true);
+    }
+
+    public static void glDisablei(int cap, int index) {
+        state().enablei(cap, index, false);
+    }
+
+    public static void glBlendFuncSeparatei(int index, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        state().blendFuncSeparatei(index, srcRgb, dstRgb, srcAlpha, dstAlpha);
+    }
+
+    public static void glColorMaski(int index, boolean r, boolean g, boolean b, boolean a) {
+        state().colorMaski(index, r, g, b, a);
     }
 
     public static void glEnable(int cap) {

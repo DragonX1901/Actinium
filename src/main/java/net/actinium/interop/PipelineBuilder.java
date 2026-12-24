@@ -108,16 +108,22 @@ final class PipelineBuilder {
             int colours = FramebufferCache.passInfo(renderPass).colours();
             VkPipelineColorBlendAttachmentState.Buffer blendAttachment =
                     VkPipelineColorBlendAttachmentState.calloc(colours, stack);
+            java.util.List<Integer> perBuffer = key.bufferState();
             for (int i = 0; i < colours; i++) {
+                int base = i * 6;
+                boolean overridden = perBuffer != null && i < 8;
+                int enable = overridden ? perBuffer.get(base) : -1;
+                int mask = overridden ? perBuffer.get(base + 1) : -1;
+                boolean ownFunc = overridden && perBuffer.get(base + 2) >= 0;
                 blendAttachment.get(i)
-                        .blendEnable(key.blend())
-                        .srcColorBlendFactor(blendFactor(key.blendSrcRgb()))
-                        .dstColorBlendFactor(blendFactor(key.blendDstRgb()))
+                        .blendEnable(enable >= 0 ? enable == 1 : key.blend())
+                        .srcColorBlendFactor(blendFactor(ownFunc ? perBuffer.get(base + 2) : key.blendSrcRgb()))
+                        .dstColorBlendFactor(blendFactor(ownFunc ? perBuffer.get(base + 3) : key.blendDstRgb()))
                         .colorBlendOp(blendOp(key.blendEq()))
-                        .srcAlphaBlendFactor(blendFactor(key.blendSrcAlpha()))
-                        .dstAlphaBlendFactor(blendFactor(key.blendDstAlpha()))
+                        .srcAlphaBlendFactor(blendFactor(ownFunc ? perBuffer.get(base + 4) : key.blendSrcAlpha()))
+                        .dstAlphaBlendFactor(blendFactor(ownFunc ? perBuffer.get(base + 5) : key.blendDstAlpha()))
                         .alphaBlendOp(blendOp(key.blendEq()))
-                        .colorWriteMask(colorWriteMask(key.colorMask()));
+                        .colorWriteMask(colorWriteMask(mask >= 0 ? mask : key.colorMask()));
             }
 
             VkPipelineColorBlendStateCreateInfo colorBlend = VkPipelineColorBlendStateCreateInfo.calloc(stack)
@@ -227,27 +233,35 @@ final class PipelineBuilder {
                 }
                 if (!provided) {
                     int format = switch (input.getValue()) {
-                        case "i" -> VK_FORMAT_R8G8B8A8_SINT;
-                        case "u" -> VK_FORMAT_R8G8B8A8_UINT;
-                        default -> VK_FORMAT_R8G8B8A8_UNORM;
+                        case "i" -> VK_FORMAT_R32G32B32A32_SINT;
+                        case "u" -> VK_FORMAT_R32G32B32A32_UINT;
+                        default -> VK_FORMAT_R32G32B32A32_SFLOAT;
                     };
-                    attributes.add(new Attribute(input.getKey(), attributes.get(0).binding(), format, firstOffset));
+                    attributes.add(new Attribute(input.getKey(), CONSTANT_BINDING, format, "f".equals(input.getValue()) || input.getValue() == null ? 0 : 16));
                 }
             }
         }
 
         for (int i = 0; i < attributes.size(); i++) {
             Attribute attribute = attributes.get(i);
-            if ("f".equals(program.vertexInputKinds.get(attribute.location()))) {
-                int scaled = scaledFormat(attribute.format());
-                if (scaled != attribute.format()) {
-                    attributes.set(i, new Attribute(attribute.location(), attribute.binding(), scaled, attribute.offset()));
-                }
+            String kind = program.vertexInputKinds.get(attribute.location());
+            int adjusted = "f".equals(kind) ? scaledFormat(attribute.format())
+                    : "i".equals(kind) ? signedFormat(attribute.format())
+                    : "u".equals(kind) ? unsignedFormat(attribute.format()) : attribute.format();
+            if (adjusted != attribute.format()) {
+                attributes.set(i, new Attribute(attribute.location(), attribute.binding(), adjusted, attribute.offset()));
             }
         }
 
+        boolean constants = false;
+        for (Attribute attribute : attributes) {
+            constants |= attribute.binding() == CONSTANT_BINDING;
+        }
         VkVertexInputBindingDescription.Buffer bindings =
-                VkVertexInputBindingDescription.calloc(bindingBuffers.size(), stack);
+                VkVertexInputBindingDescription.calloc(bindingBuffers.size() + (constants ? 1 : 0), stack);
+        if (constants) {
+            bindings.get(bindingBuffers.size()).binding(CONSTANT_BINDING).stride(0).inputRate(VK_VERTEX_INPUT_RATE_VERTEX);
+        }
         for (int i = 0; i < bindingBuffers.size(); i++) {
             int stride = 0;
             int divisor = 0;
@@ -262,6 +276,21 @@ final class PipelineBuilder {
                     .binding(i)
                     .stride(stride)
                     .inputRate(divisor > 0 ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX);
+        }
+
+        if (Boolean.getBoolean("actinium.logPipelines") && program.attributeLocations.containsKey("mc_Entity")) {
+            StringBuilder layout = new StringBuilder();
+            for (Attribute attribute : attributes) {
+                String name = "?";
+                for (Map.Entry<String, Integer> entry : program.attributeLocations.entrySet()) {
+                    if (entry.getValue() == attribute.location()) {
+                        name = entry.getKey();
+                    }
+                }
+                layout.append(name).append('@').append(attribute.location()).append(" fmt=").append(attribute.format())
+                        .append(" off=").append(attribute.offset()).append(" kind=").append(program.vertexInputKinds.get(attribute.location())).append("; ");
+            }
+            LOGGER.info("Program {} vertex inputs: {}", program.name, layout);
         }
 
         VkVertexInputAttributeDescription.Buffer attrs =
@@ -282,6 +311,26 @@ final class PipelineBuilder {
                 .sType$Default()
                 .pVertexBindingDescriptions(bindings)
                 .pVertexAttributeDescriptions(attrs);
+    }
+
+    static final int CONSTANT_BINDING = 15;
+
+    private static int signedFormat(int format) {
+        return switch (format) {
+            case VK_FORMAT_R8_UINT, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8B8_UINT, VK_FORMAT_R8G8B8A8_UINT,
+                 VK_FORMAT_R16_UINT, VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16B16_UINT, VK_FORMAT_R16G16B16A16_UINT,
+                 VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32B32_UINT, VK_FORMAT_R32G32B32A32_UINT -> format + 1;
+            default -> format;
+        };
+    }
+
+    private static int unsignedFormat(int format) {
+        return switch (format) {
+            case VK_FORMAT_R8_SINT, VK_FORMAT_R8G8_SINT, VK_FORMAT_R8G8B8_SINT, VK_FORMAT_R8G8B8A8_SINT,
+                 VK_FORMAT_R16_SINT, VK_FORMAT_R16G16_SINT, VK_FORMAT_R16G16B16_SINT, VK_FORMAT_R16G16B16A16_SINT,
+                 VK_FORMAT_R32_SINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R32G32B32_SINT, VK_FORMAT_R32G32B32A32_SINT -> format - 1;
+            default -> format;
+        };
     }
 
     private static int scaledFormat(int format) {
@@ -454,7 +503,7 @@ final class PipelineBuilder {
         return mask;
     }
 
-    private static long pipelineCache(VulkanBackend ctx) {
+    static long pipelineCache(VulkanBackend ctx) {
         if (pipelineCacheObject == VK_NULL_HANDLE) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 org.lwjgl.vulkan.VkPipelineCacheCreateInfo info =

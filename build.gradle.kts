@@ -87,7 +87,13 @@ neoForge {
             // dev launch should not depend on that hook to test the rest of the engine.
             jvmArgument("-Dorg.lwjgl.system.stackSize=1024")
             // Vulkan validation layers in dev only. Costs ~30% CPU frame time.
-            systemProperty("actinium.validation", "true")
+            systemProperty("actinium.validation", (!project.hasProperty("novalidation")).toString())
+            val profile = project.findProperty("profile") as String?
+            if (profile != null) {
+                jvmArgument("-XX:+UnlockDiagnosticVMOptions")
+                jvmArgument("-XX:+DebugNonSafepoints")
+                jvmArgument("-XX:StartFlightRecording=filename=$profile,settings=profile,delay=60s,duration=60s")
+            }
 
             // Boot straight into a save instead of clicking through menus:
             //   ./gradlew runClient -PquickPlay="New World"
@@ -384,7 +390,7 @@ tasks.register<JavaExec>("smokeTest") {
     classpath = sourceSets.main.get().runtimeClasspath + smokeTestRuntime
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
     // Vulkan needs the loader on the library path and a surface to present to.
-    systemProperty("actinium.validation", "true")
+    systemProperty("actinium.validation", (!project.hasProperty("novalidation")).toString())
     // See ActiniumMixinPlugin: LWJGL reads this once, into a static final, when MemoryStack
     // loads. 64 KB is not enough to enumerate device extensions on a multi-GPU machine.
     systemProperty("org.lwjgl.system.stackSize", "1024")
@@ -518,6 +524,61 @@ val generateModMetadata by tasks.registering(ProcessResources::class) {
 }
 
 sourceSets.main.get().resources.srcDir(generateModMetadata)
+
+val nativeTargets = mapOf(
+    "x86_64-unknown-linux-gnu" to "linux-x86_64",
+    "x86_64-pc-windows-gnu" to "windows-x86_64",
+    "aarch64-unknown-linux-gnu" to "linux-aarch64",
+    "x86_64-apple-darwin" to "macos-x86_64",
+    "aarch64-apple-darwin" to "macos-aarch64",
+)
+
+val buildNative by tasks.registering {
+    val crate = layout.projectDirectory.dir("native")
+    val outputDir = layout.buildDirectory.dir("native-resources")
+    val cargoDir = layout.buildDirectory.dir("cargo")
+    val targets = nativeTargets.toMap()
+    inputs.dir(crate.dir("src"))
+    inputs.file(crate.file("Cargo.toml"))
+    outputs.dir(outputDir)
+    doLast {
+        val target = outputDir.get().asFile
+        target.deleteRecursively()
+        target.mkdirs()
+        val installed = runCatching {
+            val process = ProcessBuilder("rustup", "target", "list", "--installed").start()
+            val lines = process.inputStream.bufferedReader().readLines().map { it.trim() }.toSet()
+            process.waitFor()
+            lines
+        }.getOrElse { emptySet() }
+        if (installed.isEmpty()) {
+            logger.warn("No Rust toolchain found; Actinium ships without the native pixel library")
+        }
+        for ((triple, platform) in targets) {
+            if (triple !in installed) continue
+            val result = ProcessBuilder(
+                "cargo", "build", "--release", "--target", triple,
+                "--manifest-path", crate.file("Cargo.toml").asFile.absolutePath,
+                "--target-dir", cargoDir.get().asFile.absolutePath,
+            ).inheritIO().start().waitFor()
+            if (result != 0) {
+                logger.warn("cargo build for $triple failed; skipping $platform")
+                continue
+            }
+            val name = when {
+                platform.startsWith("windows") -> "actinium_native.dll"
+                platform.startsWith("macos") -> "libactinium_native.dylib"
+                else -> "libactinium_native.so"
+            }
+            val built = File(cargoDir.get().asFile, "$triple/release/$name")
+            val destination = File(target, "natives/$platform/$name")
+            destination.parentFile.mkdirs()
+            built.copyTo(destination, overwrite = true)
+        }
+    }
+}
+
+sourceSets.main.get().resources.srcDir(buildNative)
 neoForge.ideSyncTask(generateModMetadata)
 
 publishing {

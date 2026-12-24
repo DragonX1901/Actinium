@@ -51,6 +51,7 @@ public final class ShaderCompiler {
     private ShadercIncludeResolve resolveCallback;
     private ShadercIncludeResultRelease releaseCallback;
     private long preprocessOptions = NULL;
+    private SpirvCache diskCache;
 
     public ShaderCompiler(boolean optimise, Map<String, String> defines, IncludeSource includes) {
         this(optimise);
@@ -69,6 +70,11 @@ public final class ShaderCompiler {
         if (includes != null) {
             installIncludes(includes);
         }
+    }
+
+    public ShaderCompiler(boolean optimise, SpirvCache diskCache) {
+        this(optimise);
+        this.diskCache = optimise ? diskCache : null;
     }
 
     private void installIncludes(IncludeSource includes) {
@@ -157,8 +163,14 @@ public final class ShaderCompiler {
     }
 
     public ByteBuffer compile(String name, String source, Stage stage) {
-        String key = digest(source) + ':' + stage.name();
+        String key = digest(source) + '-' + stage.name().toLowerCase(java.util.Locale.ROOT);
         ByteBuffer cached = memoryCache.get(key);
+        if (cached == null && diskCache != null) {
+            cached = diskCache.load(key);
+            if (cached != null) {
+                memoryCache.put(key, cached);
+            }
+        }
         if (cached != null) {
             return view(cached);
         }
@@ -188,6 +200,9 @@ public final class ShaderCompiler {
             copy.put(spirv);
             copy.flip();
             memoryCache.put(key, copy);
+            if (diskCache != null) {
+                diskCache.store(key, copy);
+            }
             return view(copy);
         } finally {
             Shaderc.shaderc_result_release(result);

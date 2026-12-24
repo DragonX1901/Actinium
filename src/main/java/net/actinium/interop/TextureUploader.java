@@ -51,7 +51,7 @@ final class TextureUploader {
         if (pixels == null || isDepth(vkFormat)) {
             return;
         }
-        ByteBuffer rgba = GLPixelConverter.toRGBA8(pixels, width, height, format, type);
+        ByteBuffer rgba = pixelsFor(vkFormat, pixels, width, height, format, type);
         if (rgba == null) {
             return;
         }
@@ -97,24 +97,31 @@ final class TextureUploader {
 
             transition(stack, cmd, texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-            TransferQueue.submitAndRetire(ctx, cmd, pStaging.get(0), pStagingAlloc.get(0));
+            TransferQueue.submitAndRetire(ctx, cmd, pStaging.get(0), pStagingAlloc.get(0), rgba.remaining());
         }
     }
 
     private static void createImage(VulkanBackend ctx, ActiniumGLState.GLTexture texture,
                                     int width, int height, int vkFormat) {
         if (texture.vkImage != VK_NULL_HANDLE) {
+            FramebufferCache.forgetView(texture.vkImageView);
+            FramebufferCache.forgetView(texture.attachmentView);
             DeferredDestroy.image(texture.vkImage, texture.allocation, texture.vkImageView);
+            if (texture.attachmentView != VK_NULL_HANDLE) {
+                DeferredDestroy.image(VK_NULL_HANDLE, VK_NULL_HANDLE, texture.attachmentView);
+            }
             texture.vkImageView = VK_NULL_HANDLE;
+            texture.attachmentView = VK_NULL_HANDLE;
             texture.vkImage = VK_NULL_HANDLE;
             texture.allocation = VK_NULL_HANDLE;
         }
+        int levels = texture.mipmapped ? 32 - Integer.numberOfLeadingZeros(Math.max(1, Math.max(width, height))) : 1;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkImageCreateInfo imageInfo = VkImageCreateInfo.calloc(stack)
                     .sType$Default()
                     .imageType(VK_IMAGE_TYPE_2D)
                     .format(vkFormat)
-                    .mipLevels(1)
+                    .mipLevels(levels)
                     .arrayLayers(1)
                     .samples(VK_SAMPLE_COUNT_1_BIT)
                     .tiling(VK_IMAGE_TILING_OPTIMAL)
@@ -137,6 +144,7 @@ final class TextureUploader {
             texture.width = width;
             texture.height = height;
             texture.internalFormat = vkFormat;
+            texture.mipLevels = levels;
             texture.currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             texture.storageCapable = storageSupported(ctx, vkFormat);
             texture.storageGeneral = false;
@@ -148,14 +156,50 @@ final class TextureUploader {
                     .format(vkFormat);
             viewInfo.subresourceRange()
                     .aspectMask(aspect(vkFormat))
-                    .baseMipLevel(0).levelCount(1)
+                    .baseMipLevel(0).levelCount(levels)
                     .baseArrayLayer(0).layerCount(1);
             LongBuffer pView = stack.mallocLong(1);
             vkCreateImageView(ctx.device(), viewInfo, null, pView);
             texture.vkImageView = pView.get(0);
+            if (levels > 1) {
+                viewInfo.subresourceRange().levelCount(1);
+                vkCreateImageView(ctx.device(), viewInfo, null, pView);
+                texture.attachmentView = pView.get(0);
+            }
         }
 
+        zeroFill(ctx, texture);
         makeSampleable(ctx, texture);
+    }
+
+    private static void zeroFill(VulkanBackend ctx, ActiniumGLState.GLTexture texture) {
+        VkCommandBuffer cmd = TransferQueue.begin(ctx);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            transition(stack, cmd, texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            org.lwjgl.vulkan.VkImageSubresourceRange.Buffer range = org.lwjgl.vulkan.VkImageSubresourceRange.calloc(1, stack)
+                    .aspectMask(aspect(texture.internalFormat)).baseMipLevel(0).levelCount(VK_REMAINING_MIP_LEVELS)
+                    .baseArrayLayer(0).layerCount(1);
+            if (isDepth(texture.internalFormat)) {
+                vkCmdClearDepthStencilImage(cmd, texture.vkImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        org.lwjgl.vulkan.VkClearDepthStencilValue.calloc(stack), range);
+            } else {
+                vkCmdClearColorImage(cmd, texture.vkImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        org.lwjgl.vulkan.VkClearColorValue.calloc(stack), range);
+            }
+        }
+        TransferQueue.submitAndRetire(ctx, cmd, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    }
+
+    static void enableMipmaps(VulkanBackend ctx, ActiniumGLState.GLTexture texture) {
+        if (texture.mipmapped || texture.vkImage == VK_NULL_HANDLE || texture.borrowed) {
+            return;
+        }
+        texture.mipmapped = true;
+        boolean general = texture.storageGeneral;
+        createImage(ctx, texture, texture.width, texture.height, texture.internalFormat);
+        if (general) {
+            makeGeneral(ctx, texture);
+        }
     }
 
     static void uploadRegion(VulkanBackend ctx, ActiniumGLState.GLTexture texture, int x, int y,
@@ -166,13 +210,13 @@ final class TextureUploader {
         if (x < 0 || y < 0 || x + width > texture.width || y + height > texture.height) {
             return;
         }
-        ByteBuffer rgba = GLPixelConverter.toRGBA8(pixels, width, height, format, type);
+        ByteBuffer rgba = pixelsFor(texture.internalFormat, pixels, width, height, format, type);
         if (rgba == null) {
             return;
         }
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            long size = (long) width * height * 4;
+            long size = rgba.remaining();
             VkBufferCreateInfo stagingInfo = VkBufferCreateInfo.calloc(stack)
                     .sType$Default()
                     .size(size)
@@ -209,7 +253,7 @@ final class TextureUploader {
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
 
             transition(stack, cmd, texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            TransferQueue.submitAndRetire(ctx, cmd, pStaging.get(0), pStagingAlloc.get(0));
+            TransferQueue.submitAndRetire(ctx, cmd, pStaging.get(0), pStagingAlloc.get(0), rgba.remaining());
         }
     }
 
@@ -270,7 +314,7 @@ final class TextureUploader {
                 .image(texture.vkImage);
         barrier.subresourceRange()
                 .aspectMask(aspect(texture.internalFormat))
-                .baseMipLevel(0).levelCount(1)
+                .baseMipLevel(0).levelCount(VK_REMAINING_MIP_LEVELS)
                 .baseArrayLayer(0).layerCount(1);
 
         int srcStage;
@@ -294,6 +338,22 @@ final class TextureUploader {
         texture.currentLayout = newLayout;
     }
 
+    private static boolean eightBitColour(int vkFormat) {
+        return vkFormat == VK_FORMAT_R8G8B8A8_UNORM || vkFormat == VK_FORMAT_R8G8B8A8_SRGB
+                || vkFormat == VK_FORMAT_B8G8R8A8_UNORM || vkFormat == VK_FORMAT_B8G8R8A8_SRGB;
+    }
+
+    private static ByteBuffer pixelsFor(int vkFormat, ByteBuffer pixels, int width, int height, int format, int type) {
+        if (eightBitColour(vkFormat)) {
+            return GLPixelConverter.toRGBA8(pixels, width, height, format, type);
+        }
+        long expected = (long) width * height * net.vulkanmod.gl.TypedImage.texelBytes(vkFormat);
+        if (pixels.remaining() < expected) {
+            return null;
+        }
+        return pixels.slice(pixels.position(), (int) expected);
+    }
+
     private static int format(int glInternalFormat) {
         return switch (glInternalFormat) {
             case 0x8058, 0x1908 -> VK_FORMAT_R8G8B8A8_UNORM;
@@ -305,7 +365,7 @@ final class TextureUploader {
             case 0x81A5 -> VK_FORMAT_D16_UNORM;
             case 0x81A6, 0x81A7, 0x1902, 0x8CAC -> VK_FORMAT_D32_SFLOAT;
             case 0x84F9, 0x88F0, 0x8CAD -> VK_FORMAT_D32_SFLOAT_S8_UINT;
-            default -> VK_FORMAT_R8G8B8A8_UNORM;
+            default -> net.vulkanmod.gl.TypedImage.vulkanFormat(glInternalFormat);
         };
     }
 }

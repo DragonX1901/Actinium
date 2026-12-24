@@ -206,6 +206,7 @@ public final class GlProgramSelfTest {
          drawBuffers();
          drawTyped();
          drawTargets();
+         runCompute();
          GlStateManager._glUseProgram(0);
          RenderSystem.enableDepthTest();
          if (++frames == 120) {
@@ -554,6 +555,71 @@ public final class GlProgramSelfTest {
       }
       """;
    private static int storeProgram;
+
+   private static final String COMPUTE_SHADER = """
+      #version 430
+      layout(local_size_x = 64) in;
+      layout(std430, binding = 3) buffer Results { uint values[]; };
+      uniform uint uScale;
+      void main() { values[gl_GlobalInvocationID.x] = gl_GlobalInvocationID.x * uScale + 1u; }
+      """;
+   private static int computeFrames;
+
+   private static void reportCompute(String kind, int program, int buffer, int scale) {
+      int[] values = new int[256];
+      org.lwjgl.opengl.GL15.glBindBuffer(0x90D2, buffer);
+      org.lwjgl.opengl.GL15.glGetBufferSubData(0x90D2, 0, values);
+      int wrong = 0;
+      for (int i = 0; i < values.length; i++) {
+         if (values[i] != i * scale + 1) {
+            wrong++;
+         }
+      }
+      LOGGER.info("compute program {} {} dispatch of 256 invocations: values[0]={}, values[255]={}, {} wrong",
+            program, kind, values[0], values[255], wrong);
+   }
+
+   private static void runCompute() {
+      if (++computeFrames != 30 || !net.actinium.ActiniumMixinPlugin.rendererMode()) {
+         return;
+      }
+      try {
+         int shader = org.lwjgl.opengl.GL20.glCreateShader(0x91B9);
+         org.lwjgl.opengl.GL20.glShaderSource(shader, COMPUTE_SHADER);
+         org.lwjgl.opengl.GL20.glCompileShader(shader);
+         int program = org.lwjgl.opengl.GL20.glCreateProgram();
+         org.lwjgl.opengl.GL20.glAttachShader(program, shader);
+         org.lwjgl.opengl.GL20.glLinkProgram(program);
+         if (org.lwjgl.opengl.GL20.glGetProgrami(program, GL_LINK_STATUS) == 0) {
+            LOGGER.error("compute program did not link: {}", org.lwjgl.opengl.GL20.glGetProgramInfoLog(program));
+            return;
+         }
+         int buffer = org.lwjgl.opengl.GL15.glGenBuffers();
+         org.lwjgl.opengl.GL15.glBindBuffer(0x90D2, buffer);
+         org.lwjgl.opengl.GL15.glBufferData(0x90D2, new int[256], 0x88EA);
+         org.lwjgl.opengl.GL30.glBindBufferBase(0x90D2, 3, buffer);
+         org.lwjgl.opengl.GL20.glUseProgram(program);
+         org.lwjgl.opengl.GL30.glUniform1ui(org.lwjgl.opengl.GL20.glGetUniformLocation(program, "uScale"), 3);
+         org.lwjgl.opengl.GL43.glDispatchCompute(4, 1, 1);
+         org.lwjgl.opengl.GL42.glMemoryBarrier(0x2000);
+         org.lwjgl.opengl.GL20.glUseProgram(0);
+         reportCompute("direct", program, buffer, 3);
+
+         int arguments = org.lwjgl.opengl.GL15.glGenBuffers();
+         org.lwjgl.opengl.GL15.glBindBuffer(0x90EE, arguments);
+         org.lwjgl.opengl.GL15.glBufferData(0x90EE, new int[]{0, 4, 1, 1}, 0x88E4);
+         org.lwjgl.opengl.GL20.glUseProgram(program);
+         org.lwjgl.opengl.GL30.glUniform1ui(org.lwjgl.opengl.GL20.glGetUniformLocation(program, "uScale"), 5);
+         org.lwjgl.opengl.GL43.glDispatchComputeIndirect(4L);
+         org.lwjgl.opengl.GL42.glMemoryBarrier(0x2000);
+         org.lwjgl.opengl.GL20.glUseProgram(0);
+         org.lwjgl.opengl.GL15.glBindBuffer(0x90EE, 0);
+         reportCompute("indirect", program, buffer, 5);
+         org.lwjgl.opengl.GL15.glDeleteBuffers(arguments);
+      } catch (RuntimeException | LinkageError e) {
+         LOGGER.error("compute self-test could not run", e);
+      }
+   }
 
    private static int link(String vertexSource, String fragmentSource) {
       int vertex = org.lwjgl.opengl.GL20.glCreateShader(GL_VERTEX_SHADER);

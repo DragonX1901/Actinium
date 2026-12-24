@@ -46,6 +46,7 @@ public final class GLPixelConverter {
     private static int unpackAlignment = 4;
 
     private static ByteBuffer scratch;
+    private static boolean useNative = true;
 
     public static final int GL_UNPACK_ROW_LENGTH = 0x0CF2;
     public static final int GL_UNPACK_SKIP_ROWS = 0x0CF3;
@@ -131,6 +132,29 @@ public final class GLPixelConverter {
                                       int width, int height, int format, int type) {
         ByteBuffer out = scratch(width * height * 4);
 
+        boolean handled;
+        if (useNative && source.isDirect() && source.order() == ByteOrder.nativeOrder()
+                && NativePixels.available()) {
+            handled = NativePixels.convert(MemoryUtil.memAddress0(source), source.limit(),
+                    start, stride, width, height, format, type, MemoryUtil.memAddress(out));
+        } else {
+            handled = convertJava(source, out, start, stride, width, height, format, type);
+        }
+
+        if (!handled) {
+            LOGGER.warn("Unhandled pixel format 0x{} type 0x{}; uploaded as opaque grey",
+                    Integer.toHexString(format).toUpperCase(),
+                    Integer.toHexString(type).toUpperCase());
+        }
+        return out;
+    }
+
+    public static void useNative(boolean enabled) {
+        useNative = enabled;
+    }
+
+    private static boolean convertJava(ByteBuffer source, ByteBuffer out, int start, int stride,
+                                       int width, int height, int format, int type) {
         int pixelBytes = bytesPerPixel(format, type);
         boolean handled = true;
 
@@ -146,13 +170,7 @@ public final class GLPixelConverter {
             }
         }
         out.flip();
-
-        if (!handled) {
-            LOGGER.warn("Unhandled pixel format 0x{} type 0x{}; uploaded as opaque grey",
-                    Integer.toHexString(format).toUpperCase(),
-                    Integer.toHexString(type).toUpperCase());
-        }
-        return out;
+        return handled;
     }
 
     private static boolean writePixel(ByteBuffer out, ByteBuffer src, int at, int format, int type) {

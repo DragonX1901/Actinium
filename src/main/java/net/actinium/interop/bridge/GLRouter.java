@@ -360,6 +360,12 @@ public final class GLRouter {
         prepare(c, "glBindTexture", (ret, a) -> net.actinium.interop.ActiniumGL.glBindTexture(i(a, 0), i(a, 1)), v, u, u);
         prepare(c, "glActiveTexture", (ret, a) -> net.actinium.interop.ActiniumGL.glActiveTexture(i(a, 0)), v, u);
         prepare(c, "glTexParameteri", (ret, a) -> net.actinium.interop.ActiniumGL.glTexParameteri(i(a, 0), i(a, 1), i(a, 2)), v, u, u, s);
+        prepare(c, "glTexParameterfv", (ret, a) -> net.actinium.interop.ActiniumGL.glTexParameterfv(i(a, 0), i(a, 1), new float[]{
+                MemoryUtil.memGetFloat(p(a, 2)), i(a, 1) == 0x1004 ? MemoryUtil.memGetFloat(p(a, 2) + 4) : 0f,
+                i(a, 1) == 0x1004 ? MemoryUtil.memGetFloat(p(a, 2) + 8) : 0f, i(a, 1) == 0x1004 ? MemoryUtil.memGetFloat(p(a, 2) + 12) : 0f}), v, u, u, p);
+        prepare(c, "glTexParameteriv", (ret, a) -> net.actinium.interop.ActiniumGL.glTexParameterfv(i(a, 0), i(a, 1), new float[]{
+                MemoryUtil.memGetInt(p(a, 2)), i(a, 1) == 0x1004 ? MemoryUtil.memGetInt(p(a, 2) + 4) : 0,
+                i(a, 1) == 0x1004 ? MemoryUtil.memGetInt(p(a, 2) + 8) : 0, i(a, 1) == 0x1004 ? MemoryUtil.memGetInt(p(a, 2) + 12) : 0}), v, u, u, p);
         prepare(c, "glTexImage2D", (ret, a) -> net.actinium.interop.ActiniumGL.glTexImage2D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), i(a, 6), i(a, 7),
                 p(a, 8) == 0L ? null : MemoryUtil.memByteBuffer(p(a, 8), pixelBytes(i(a, 3), i(a, 4), i(a, 6), i(a, 7)))),
                 v, u, s, s, s, s, s, u, u, p);
@@ -471,7 +477,12 @@ public final class GLRouter {
             int components = n;
             prepare(c, "glUniform" + n + "fv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1fv(i(a, 0), MemoryUtil.memFloatBuffer(p(a, 2), i(a, 1) * components)), v, s, s, p);
             prepare(c, "glUniform" + n + "iv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1iv(i(a, 0), MemoryUtil.memIntBuffer(p(a, 2), i(a, 1) * components)), v, s, s, p);
+            prepare(c, "glUniform" + n + "uiv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1iv(i(a, 0), MemoryUtil.memIntBuffer(p(a, 2), i(a, 1) * components)), v, s, s, p);
         }
+        prepare(c, "glUniform1ui", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1iv(i(a, 0), java.nio.IntBuffer.wrap(new int[]{i(a, 1)})), v, s, u);
+        prepare(c, "glUniform2ui", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1iv(i(a, 0), java.nio.IntBuffer.wrap(new int[]{i(a, 1), i(a, 2)})), v, s, u, u);
+        prepare(c, "glUniform3ui", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1iv(i(a, 0), java.nio.IntBuffer.wrap(new int[]{i(a, 1), i(a, 2), i(a, 3)})), v, s, u, u, u);
+        prepare(c, "glUniform4ui", (ret, a) -> net.actinium.interop.ActiniumGL.glUniform1iv(i(a, 0), java.nio.IntBuffer.wrap(new int[]{i(a, 1), i(a, 2), i(a, 3), i(a, 4)})), v, s, u, u, u, u);
         prepare(c, "glUniformMatrix2fv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniformMatrix2fv(i(a, 0), (i(a, 2) & 0xFF) != 0, MemoryUtil.memFloatBuffer(p(a, 3), i(a, 1) * 4)), v, s, s, b, p);
         prepare(c, "glUniformMatrix3fv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniformMatrix3fv(i(a, 0), (i(a, 2) & 0xFF) != 0, MemoryUtil.memFloatBuffer(p(a, 3), i(a, 1) * 9)), v, s, s, b, p);
         prepare(c, "glUniformMatrix4fv", (ret, a) -> net.actinium.interop.ActiniumGL.glUniformMatrix4fv(i(a, 0), (i(a, 2) & 0xFF) != 0, MemoryUtil.memFloatBuffer(p(a, 3), i(a, 1) * 16)), v, s, s, b, p);
@@ -517,6 +528,127 @@ public final class GLRouter {
         }, u, u, u, p);
         prepare(c, "glMemoryBarrier", (ret, a) -> { }, v, u);
         prepare(c, "glGetError", (ret, a) -> APIUtil.apiClosureRet(ret, 0), u);
+        installRendererBufferRoutes(c);
+    }
+
+    private static long syncCounter;
+
+    private static void installRendererBufferRoutes(GLCapabilities c) throws ReflectiveOperationException {
+        FFIType v = ffi_type_void;
+        FFIType u = ffi_type_uint32;
+        FFIType s = ffi_type_sint32;
+        FFIType p = ffi_type_pointer;
+        FFIType b = ffi_type_uint8;
+        FFIType w = org.lwjgl.system.libffi.LibFFI.ffi_type_uint64;
+        FFIType fl = ffi_type_float;
+        prepare(c, "glDeleteBuffers", (ret, a) -> {
+            for (int n = 0; n < i(a, 0); n++) {
+                net.actinium.interop.ActiniumGL.glDeleteBuffer(MemoryUtil.memGetInt(p(a, 1) + n * 4L));
+            }
+        }, v, s, p);
+        prepare(c, "glDeleteVertexArrays", (ret, a) -> {
+            for (int n = 0; n < i(a, 0); n++) {
+                net.actinium.interop.ActiniumGL.glDeleteVertexArray(MemoryUtil.memGetInt(p(a, 1) + n * 4L));
+            }
+        }, v, s, p);
+        prepare(c, "glBufferStorage", (ret, a) -> net.actinium.interop.ActiniumGL.glBufferStorage(i(a, 0), p(a, 1), p(a, 2), i(a, 3)), v, u, p, p, u);
+        prepare(c, "glCopyBufferSubData", (ret, a) -> net.actinium.interop.ActiniumGL.glCopyBufferSubData(i(a, 0), i(a, 1), p(a, 2), p(a, 3), p(a, 4)), v, u, u, p, p, p);
+        prepare(c, "glMapBufferRange", (ret, a) -> APIUtil.apiClosureRetP(ret, net.actinium.interop.ActiniumGL.glMapBufferRange(i(a, 0), p(a, 1), p(a, 2), i(a, 3))), p, u, p, p, u);
+        prepare(c, "glMapBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, net.actinium.interop.ActiniumGL.glMapBuffer(i(a, 0), i(a, 1))), p, u, u);
+        prepare(c, "glFlushMappedBufferRange", (ret, a) -> net.actinium.interop.ActiniumGL.glFlushMappedBufferRange(i(a, 0), p(a, 1), p(a, 2)), v, u, p, p);
+        prepare(c, "glUnmapBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, net.actinium.interop.ActiniumGL.glUnmapBuffer(i(a, 0)) ? 1L : 0L), b, u);
+        prepare(c, "glDrawElementsBaseVertex", (ret, a) -> net.actinium.interop.ActiniumGL.glDrawElementsBaseVertex(i(a, 0), i(a, 1), i(a, 2), p(a, 3), i(a, 4)), v, u, s, u, p, s);
+        prepare(c, "glMultiDrawElementsBaseVertex", (ret, a) -> net.actinium.interop.ActiniumGL.glMultiDrawElementsBaseVertex(i(a, 0), p(a, 1), i(a, 2), p(a, 3), i(a, 4), p(a, 5)), v, u, p, u, p, s, p);
+        prepare(c, "glVertexAttribIPointer", (ret, a) -> net.actinium.interop.ActiniumGL.glVertexAttribPointer(i(a, 0), i(a, 1), i(a, 2), false, i(a, 3), p(a, 4)), v, u, s, u, s, p);
+        prepare(c, "glFenceSync", (ret, a) -> APIUtil.apiClosureRetP(ret, ++syncCounter), p, u, u);
+        prepare(c, "glClientWaitSync", (ret, a) -> APIUtil.apiClosureRet(ret, 0x911A), u, p, u, w);
+        prepare(c, "glWaitSync", (ret, a) -> { }, v, p, u, w);
+        prepare(c, "glDeleteSync", (ret, a) -> { }, v, p);
+        prepare(c, "glIsSync", (ret, a) -> APIUtil.apiClosureRetP(ret, p(a, 0) != 0L ? 1L : 0L), b, p);
+        prepare(c, "glGetSynciv", (ret, a) -> {
+            if (i(a, 2) > 0 && p(a, 4) != 0L) {
+                int value = switch (i(a, 1)) {
+                    case 0x9112 -> 0x9116;
+                    case 0x9113 -> 0x9117;
+                    case 0x9115 -> 0;
+                    default -> 0x9119;
+                };
+                MemoryUtil.memPutInt(p(a, 4), value);
+                if (p(a, 3) != 0L) {
+                    MemoryUtil.memPutInt(p(a, 3), 1);
+                }
+            }
+        }, v, p, u, s, p, p);
+        prepare(c, "glGenSamplers", (ret, a) -> {
+            for (int n = 0; n < i(a, 0); n++) {
+                MemoryUtil.memPutInt(p(a, 1) + n * 4L, net.actinium.interop.ActiniumGL.glGenSampler());
+            }
+        }, v, s, p);
+        prepare(c, "glCreateSamplers", (ret, a) -> {
+            for (int n = 0; n < i(a, 0); n++) {
+                MemoryUtil.memPutInt(p(a, 1) + n * 4L, net.actinium.interop.ActiniumGL.glGenSampler());
+            }
+        }, v, s, p);
+        prepare(c, "glDeleteSamplers", (ret, a) -> {
+            for (int n = 0; n < i(a, 0); n++) {
+                net.actinium.interop.ActiniumGL.glDeleteSampler(MemoryUtil.memGetInt(p(a, 1) + n * 4L));
+            }
+        }, v, s, p);
+        prepare(c, "glBindSampler", (ret, a) -> net.actinium.interop.ActiniumGL.glBindSampler(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glBindSamplers", (ret, a) -> {
+            for (int n = 0; n < i(a, 1); n++) {
+                net.actinium.interop.ActiniumGL.glBindSampler(i(a, 0) + n, p(a, 2) == 0L ? 0 : MemoryUtil.memGetInt(p(a, 2) + n * 4L));
+            }
+        }, v, u, s, p);
+        prepare(c, "glSamplerParameteri", (ret, a) -> net.actinium.interop.ActiniumGL.glSamplerParameter(i(a, 0), i(a, 1), new float[]{i(a, 2), 0, 0, 0}), v, u, u, s);
+        prepare(c, "glSamplerParameterf", (ret, a) -> net.actinium.interop.ActiniumGL.glSamplerParameter(i(a, 0), i(a, 1), new float[]{f(a, 2), 0, 0, 0}), v, u, u, fl);
+        prepare(c, "glSamplerParameterfv", (ret, a) -> net.actinium.interop.ActiniumGL.glSamplerParameter(i(a, 0), i(a, 1), new float[]{
+                MemoryUtil.memGetFloat(p(a, 2)), i(a, 1) == 0x1004 ? MemoryUtil.memGetFloat(p(a, 2) + 4) : 0f,
+                i(a, 1) == 0x1004 ? MemoryUtil.memGetFloat(p(a, 2) + 8) : 0f, i(a, 1) == 0x1004 ? MemoryUtil.memGetFloat(p(a, 2) + 12) : 0f}), v, u, u, p);
+        prepare(c, "glSamplerParameteriv", (ret, a) -> net.actinium.interop.ActiniumGL.glSamplerParameter(i(a, 0), i(a, 1), new float[]{
+                MemoryUtil.memGetInt(p(a, 2)), i(a, 1) == 0x1004 ? MemoryUtil.memGetInt(p(a, 2) + 4) : 0,
+                i(a, 1) == 0x1004 ? MemoryUtil.memGetInt(p(a, 2) + 8) : 0, i(a, 1) == 0x1004 ? MemoryUtil.memGetInt(p(a, 2) + 12) : 0}), v, u, u, p);
+        prepare(c, "glDispatchCompute", (ret, a) -> net.actinium.interop.ActiniumGL.glDispatchCompute(i(a, 0), i(a, 1), i(a, 2)), v, u, u, u);
+        prepare(c, "glDispatchComputeIndirect", (ret, a) -> net.actinium.interop.ActiniumGL.glDispatchComputeIndirect(p(a, 0)), v, p);
+        prepare(c, "glEnablei", (ret, a) -> net.actinium.interop.ActiniumGL.glEnablei(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glDisablei", (ret, a) -> net.actinium.interop.ActiniumGL.glDisablei(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glBlendFuncSeparatei", (ret, a) -> net.actinium.interop.ActiniumGL.glBlendFuncSeparatei(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, u, u, u, u, u);
+        prepare(c, "glBlendFunci", (ret, a) -> net.actinium.interop.ActiniumGL.glBlendFuncSeparatei(i(a, 0), i(a, 1), i(a, 2), i(a, 1), i(a, 2)), v, u, u, u);
+        prepare(c, "glBlendFuncSeparateiARB", (ret, a) -> net.actinium.interop.ActiniumGL.glBlendFuncSeparatei(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, u, u, u, u, u);
+        prepare(c, "glColorMaski", (ret, a) -> net.actinium.interop.ActiniumGL.glColorMaski(i(a, 0), (i(a, 1) & 0xFF) != 0, (i(a, 2) & 0xFF) != 0,
+                (i(a, 3) & 0xFF) != 0, (i(a, 4) & 0xFF) != 0), v, u, b, b, b, b);
+        prepare(c, "glCopyImageSubData", (ret, a) -> net.actinium.interop.ActiniumGL.glCopyImageSubData(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5),
+                i(a, 6), i(a, 7), i(a, 8), i(a, 9), i(a, 10), i(a, 11), i(a, 12), i(a, 13), i(a, 14)), v, u, u, s, s, s, s, u, u, s, s, s, s, s, s, s);
+        prepare(c, "glCopyTexSubImage2D", (ret, a) -> net.actinium.interop.ActiniumGL.glCopyTexSubImage2D(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), i(a, 6), i(a, 7)),
+                v, u, s, s, s, s, s, s, s);
+        prepare(c, "glReadBuffer", (ret, a) -> net.actinium.interop.ActiniumGL.glReadBuffer(i(a, 0)), v, u);
+        prepare(c, "glCheckFramebufferStatus", (ret, a) -> APIUtil.apiClosureRet(ret, 0x8CD5), u, u);
+        long driverGetIntegerv = c.glGetIntegerv;
+        prepare(c, "glGetIntegerv", (ret, a) -> {
+            Integer value = net.actinium.interop.ActiniumGL.stateInteger(i(a, 0));
+            if (value != null) {
+                MemoryUtil.memPutInt(p(a, 1), value);
+            } else {
+                JNI.callPV(i(a, 0), p(a, 1), driverGetIntegerv);
+            }
+        }, v, u, p);
+        if (net.actinium.ActiniumMixinPlugin.shadersMode()) {
+            hideCapabilities(c, "OpenGL44", "OpenGL45", "OpenGL46", "GL_ARB_buffer_storage", "GL_ARB_direct_state_access");
+        }
+    }
+
+    private static void hideCapabilities(GLCapabilities capabilities, String... names) {
+        for (String name : names) {
+            try {
+                Field field = GLCapabilities.class.getField(name);
+                field.setAccessible(true);
+                field.setBoolean(capabilities, false);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                LOGGER.warn("Could not hide {} from mods; they may take a path the renderer does not support", name, e);
+            }
+        }
+        LOGGER.info("Reporting OpenGL 4.3 to mods: buffer storage and direct state access stay hidden, so Sodium and Iris "
+                + "use plain buffer uploads and bind-based calls the renderer translates");
     }
 
     private static void installShaderRoutes(GLCapabilities c) throws ReflectiveOperationException {

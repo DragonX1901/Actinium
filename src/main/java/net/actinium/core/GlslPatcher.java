@@ -45,6 +45,7 @@ public final class GlslPatcher {
     private static final Pattern LEGACY_SHADOW = Pattern.compile("\\bshadow2D\\s*\\(");
 
     private static final Pattern FTRANSFORM = Pattern.compile("\\bftransform\\s*\\(\\s*\\)");
+    private static final Pattern USER_FTRANSFORM = Pattern.compile("\\bvec4\\s+ftransform\\s*\\(\\s*\\)\\s*\\{");
     private static final Pattern FOG_STATE =
             Pattern.compile("\\bgl_Fog\\s*\\.\\s*(color|start|end|density|scale)\\b");
     private static final Pattern PINNED_INPUT = Pattern.compile(
@@ -173,7 +174,7 @@ public final class GlslPatcher {
             return normalised;
         }
 
-        String out = FTRANSFORM.matcher(normalised)
+        String out = USER_FTRANSFORM.matcher(normalised).find() ? normalised : FTRANSFORM.matcher(normalised)
                 .replaceAll("(gl_ModelViewProjectionMatrix * gl_Vertex)");
         out = LEGACY_ATTRIBUTE.matcher(out).replaceAll("$1in");
         out = LEGACY_VARYING.matcher(out)
@@ -391,7 +392,7 @@ public final class GlslPatcher {
                 || source.contains("gl_Color")
                 || source.contains("gl_Fog")
                 || source.contains("gl_FogFragCoord")
-                || FTRANSFORM.matcher(source).find();
+                || FTRANSFORM.matcher(source).find() && !USER_FTRANSFORM.matcher(source).find();
     }
 
     private static boolean usesIdentifier(String source, String identifier) {
@@ -457,8 +458,13 @@ public final class GlslPatcher {
         assignAttributes(declarations(vertex, "in"), attributes);
 
         Map<String, Integer> varyings = new LinkedHashMap<>();
-        assignSequential(declarations(vertex, "out"), varyings);
-        assignSequential(declarations(fragment, "in"), varyings);
+        STRUCT_SLOTS.set(structSlots(vertex, fragment));
+        try {
+            assignSequential(declarations(vertex, "out"), varyings);
+            assignSequential(declarations(fragment, "in"), varyings);
+        } finally {
+            STRUCT_SLOTS.remove();
+        }
 
         Map<String, Integer> fragmentOutputs = new LinkedHashMap<>();
         assignSequential(declarations(fragment, "out"), fragmentOutputs);
@@ -511,7 +517,7 @@ public final class GlslPatcher {
         return out;
     }
 
-    private static String remapDepthRange(String source) {
+    public static String remapDepthRange(String source) {
         Matcher main = MAIN_FUNCTION.matcher(source);
         if (!main.find()) {
             return source;
@@ -519,6 +525,11 @@ public final class GlslPatcher {
         return main.replaceFirst("void actiniumMain()")
                 + "\nvoid main() {\n    actiniumMain();\n"
                 + "    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n}\n";
+    }
+
+    public static String remapGeometryDepth(String source) {
+        return source.replaceAll("\\bEmitVertex\\s*\\(\\s*\\)",
+                "{ gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; EmitVertex(); }");
     }
 
     private static String replaceUniforms(String source, ProgramInterface iface) {
@@ -665,14 +676,51 @@ public final class GlslPatcher {
         }
     }
 
+    private static final ThreadLocal<Map<String, Integer>> STRUCT_SLOTS = new ThreadLocal<>();
+    private static final Pattern STRUCT = Pattern.compile("\\bstruct\\s+(\\w+)\\s*\\{([^}]*)}");
+    private static final Pattern MEMBER = Pattern.compile("(\\w+)\\s+([^;]+);");
+
+    private static Map<String, Integer> structSlots(String... sources) {
+        Map<String, Integer> slots = new java.util.HashMap<>();
+        for (String source : sources) {
+            if (source == null) {
+                continue;
+            }
+            Matcher struct = STRUCT.matcher(source);
+            while (struct.find()) {
+                int total = 0;
+                Matcher member = MEMBER.matcher(struct.group(2));
+                while (member.find()) {
+                    String type = member.group(1);
+                    for (String declarator : member.group(2).split(",")) {
+                        String array = declarator.contains("[") ? declarator.substring(declarator.indexOf('[')) : null;
+                        total += typeSlots(type, slots) * arrayCount(array);
+                    }
+                }
+                slots.put(struct.group(1), Math.max(1, total));
+            }
+        }
+        return slots;
+    }
+
+    private static int typeSlots(String type, Map<String, Integer> structs) {
+        if (structs != null && structs.containsKey(type)) {
+            return structs.get(type);
+        }
+        if (type.startsWith("mat") || type.startsWith("dmat")) {
+            String shape = type.substring(type.indexOf("mat") + 3);
+            int columns = shape.isEmpty() ? 4 : shape.charAt(0) - '0';
+            int rows = shape.contains("x") ? shape.charAt(shape.length() - 1) - '0' : columns;
+            return columns * (type.startsWith("d") && rows > 2 ? 2 : 1);
+        }
+        if (type.equals("dvec3") || type.equals("dvec4")) {
+            return 2;
+        }
+        return 1;
+    }
+
     private static int locationsConsumed(Declaration declaration) {
-        int perElement = switch (declaration.type()) {
-            case "mat2" -> 2;
-            case "mat3" -> 3;
-            case "mat4" -> 4;
-            default -> 1;
-        };
-        return perElement * arrayCount(declaration.array());
+        return typeSlots(declaration.type(), STRUCT_SLOTS.get()) * arrayCount(declaration.array());
     }
 
     private static int arrayCount(String array) {

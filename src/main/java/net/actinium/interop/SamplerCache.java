@@ -21,6 +21,10 @@ final class SamplerCache {
             vkDestroySampler(ctx.device(), sampler, null);
         }
         CACHE.clear();
+        for (long sampler : COMPARE.values()) {
+            vkDestroySampler(ctx.device(), sampler, null);
+        }
+        COMPARE.clear();
     }
 
     static long forTexture(ActiniumGLState.GLTexture texture) {
@@ -43,13 +47,13 @@ final class SamplerCache {
                     .mipmapMode(mipmapMode(texture.minFilter))
                     .addressModeU(addressMode(texture.wrapS))
                     .addressModeV(addressMode(texture.wrapT))
-                    .addressModeW(VK_SAMPLER_ADDRESS_MODE_REPEAT)
+                    .addressModeW(addressMode(texture.wrapR))
                     .anisotropyEnable(false)
                     .maxAnisotropy(1.0f)
                     .compareEnable(false)
                     .minLod(0.0f)
                     .maxLod(VK_LOD_CLAMP_NONE)
-                    .borderColor(VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK)
+                    .borderColor(texture.border)
                     .unnormalizedCoordinates(false);
 
             LongBuffer pSampler = stack.mallocLong(1);
@@ -61,8 +65,40 @@ final class SamplerCache {
         }
     }
 
+    private static final Map<Long, Long> COMPARE = new HashMap<>();
+
+    static long comparingFor(ActiniumGLState.GLTexture texture) {
+        long key = key(texture);
+        Long existing = COMPARE.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        VulkanBackend ctx = VulkanBackend.require();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkSamplerCreateInfo info = VkSamplerCreateInfo.calloc(stack)
+                    .sType$Default()
+                    .magFilter(filter(texture.magFilter))
+                    .minFilter(filter(texture.minFilter))
+                    .mipmapMode(VK_SAMPLER_MIPMAP_MODE_NEAREST)
+                    .addressModeU(addressMode(texture.wrapS))
+                    .addressModeV(addressMode(texture.wrapT))
+                    .addressModeW(addressMode(texture.wrapR))
+                    .maxAnisotropy(1.0f)
+                    .compareEnable(true)
+                    .compareOp(VK_COMPARE_OP_LESS_OR_EQUAL)
+                    .minLod(0.0f)
+                    .maxLod(0.25f)
+                    .borderColor(texture.border);
+            LongBuffer pSampler = stack.mallocLong(1);
+            vkCreateSampler(ctx.device(), info, null, pSampler);
+            COMPARE.put(key, pSampler.get(0));
+            return pSampler.get(0);
+        }
+    }
+
     private static long key(ActiniumGLState.GLTexture t) {
-        return ((long) t.minFilter << 48) ^ ((long) t.magFilter << 32) ^ ((long) t.wrapS << 16) ^ t.wrapT;
+        return ((long) t.minFilter << 48) ^ ((long) t.magFilter << 32) ^ ((long) t.wrapS << 16) ^ t.wrapT
+                ^ ((long) t.wrapR << 24) ^ ((long) t.border << 56);
     }
 
     private static int filter(int glFilter) {
@@ -84,7 +120,8 @@ final class SamplerCache {
 
     private static int addressMode(int glWrap) {
         return switch (glWrap) {
-            case GLConstants.GL_CLAMP_TO_EDGE -> VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            case GLConstants.GL_CLAMP_TO_EDGE, 0x2900 -> VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            case 0x812D -> VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
             case GLConstants.GL_MIRRORED_REPEAT -> VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
             default -> VK_SAMPLER_ADDRESS_MODE_REPEAT;
         };

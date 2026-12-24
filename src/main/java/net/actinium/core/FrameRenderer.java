@@ -59,9 +59,49 @@ public final class FrameRenderer {
         createFramebuffers();
         createCommandBuffers();
         createSyncObjects();
+        if (FRAME_STATS) {
+            gpuTimer = GpuPassTimer.create(ctx, FRAMES_IN_FLIGHT);
+        }
         LOGGER.info("Frame renderer ready ({} frames in flight)", FRAMES_IN_FLIGHT);
     }
 
+    private static final boolean FRAME_STATS = Boolean.getBoolean("actinium.frameStats");
+    private long statWait;
+    private long statPresent;
+    private long statFrames;
+    private long statLastEnd;
+    private long statWindowStart;
+    private long statFlushes;
+    private long statFlushWait;
+
+    private void recordFrame(long presentStart, long presentEnd) {
+        if (statLastEnd == 0L) {
+            statLastEnd = presentEnd;
+            statWindowStart = presentEnd;
+            statWait = 0L;
+            return;
+        }
+        statPresent += presentEnd - presentStart;
+        statLastEnd = presentEnd;
+        if (++statFrames == 600) {
+            double frames = statFrames;
+            double total = (presentEnd - statWindowStart) / frames / 1e6;
+            double present = statPresent / frames / 1e6;
+            double wait = statWait / frames / 1e6;
+            double flushWait = statFlushWait / frames / 1e6;
+            LOGGER.info("frame timing over {} frames: {} ms total, {} ms cpu, {} ms gpu wait, {} ms present, {} flushes, {} ms flush wait",
+                    statFrames, String.format("%.2f", total), String.format("%.2f", total - present - wait - flushWait),
+                    String.format("%.2f", wait), String.format("%.2f", present), statFlushes, String.format("%.2f", flushWait));
+            statFlushes = 0L;
+            statFlushWait = 0L;
+            statFrames = 0L;
+            statPresent = 0L;
+            statWait = 0L;
+            statWindowStart = presentEnd;
+        }
+    }
+
+    private GpuPassTimer gpuTimer;
     private long flushFence = VK_NULL_HANDLE;
     private boolean acquireWaited;
 
@@ -88,12 +128,16 @@ public final class FrameRenderer {
                         .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT));
                 acquireWaited = true;
             }
+            net.actinium.interop.TransferQueue.flushPending();
             vkResetFences(ctx.device(), flushFence);
             int result = vkQueueSubmit(ctx.graphicsQueue(), submit, flushFence);
             if (result != VK_SUCCESS) {
                 throw new IllegalStateException("vkQueueSubmit: " + VkResults.describe(result));
             }
+            long flushStart = System.nanoTime();
             vkWaitForFences(ctx.device(), flushFence, true, Long.MAX_VALUE);
+            statFlushWait += System.nanoTime() - flushStart;
+            statFlushes++;
             vkResetCommandBuffer(cmd, 0);
             vkBeginCommandBuffer(cmd, VkCommandBufferBeginInfo.calloc(stack)
                     .sType$Default()
@@ -107,9 +151,11 @@ public final class FrameRenderer {
             return null;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
+            long waitStart = System.nanoTime();
             vkWaitForFences(ctx.device(), inFlightFences[frameIndex], true, Long.MAX_VALUE);
 
             acquiredImage = swapchain.acquire(imageAvailable[frameIndex], VK_NULL_HANDLE);
+            statWait += System.nanoTime() - waitStart;
             if (acquiredImage < 0) {
                 needsRecreate = true;
                 return null;
@@ -121,6 +167,9 @@ public final class FrameRenderer {
             vkBeginCommandBuffer(cmd, VkCommandBufferBeginInfo.calloc(stack)
                     .sType$Default()
                     .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT));
+            if (gpuTimer != null) {
+                gpuTimer.begin(cmd, frameIndex);
+            }
 
             clearColour[0] = r;
             clearColour[1] = g;
@@ -152,6 +201,7 @@ public final class FrameRenderer {
             beginInfo.renderArea().offset().set(0, 0);
             beginInfo.renderArea().extent().set(swapchain.width(), swapchain.height());
 
+            GpuPassTimer.mark(commandBuffers[frameIndex], "swapchain");
             vkCmdBeginRenderPass(commandBuffers[frameIndex], beginInfo, VK_SUBPASS_CONTENTS_INLINE);
             passOpen = true;
             swapchainTouched = true;
@@ -201,6 +251,9 @@ public final class FrameRenderer {
             FrameCapture.record(ctx, cmd, swapchain.images()[acquiredImage],
                     swapchain.width(), swapchain.height());
         }
+        if (gpuTimer != null) {
+            gpuTimer.end();
+        }
         vkEndCommandBuffer(cmd);
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -214,6 +267,7 @@ public final class FrameRenderer {
                         .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT));
             }
 
+            net.actinium.interop.TransferQueue.flushPending();
             int result = vkQueueSubmit(ctx.graphicsQueue(), submit, inFlightFences[frameIndex]);
             if (result != VK_SUCCESS) {
                 throw new IllegalStateException("vkQueueSubmit: " + VkResults.describe(result));
@@ -227,14 +281,23 @@ public final class FrameRenderer {
                             || swapchain.imageFormat() == VK_FORMAT_B8G8R8A8_SRGB);
         }
 
+        long presentStart = System.nanoTime();
         if (!swapchain.present(acquiredImage, renderFinished[frameIndex])) {
             needsRecreate = true;
+        }
+        long presentEnd = System.nanoTime();
+        if (FRAME_STATS) {
+            recordFrame(presentStart, presentEnd);
         }
 
         frameActive = false;
         acquiredImage = -1;
         presentedFrames++;
         frameIndex = (frameIndex + 1) % FRAMES_IN_FLIGHT;
+    }
+
+    public boolean vsync() {
+        return swapchain.vsync();
     }
 
     public void resize(int width, int height, boolean vsync) {
@@ -386,6 +449,10 @@ public final class FrameRenderer {
 
     public void destroy() {
         vkDeviceWaitIdle(ctx.device());
+        if (gpuTimer != null) {
+            gpuTimer.destroy();
+            gpuTimer = null;
+        }
         for (int i = 0; i < FRAMES_IN_FLIGHT; i++) {
             vkDestroySemaphore(ctx.device(), imageAvailable[i], null);
             vkDestroySemaphore(ctx.device(), renderFinished[i], null);

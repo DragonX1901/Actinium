@@ -8,33 +8,63 @@ import org.lwjgl.vulkan.VkCommandBufferAllocateInfo;
 import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
 import org.lwjgl.vulkan.VkCommandPoolCreateInfo;
 import org.lwjgl.vulkan.VkCommandBuffer;
+import org.lwjgl.vulkan.VkFenceCreateInfo;
+import org.lwjgl.vulkan.VkMemoryBarrier;
 import org.lwjgl.vulkan.VkSubmitInfo;
 
 import java.nio.LongBuffer;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 
 import static org.lwjgl.vulkan.VK10.*;
 
-final class TransferQueue {
-    private record Pending(long fence, VkCommandBuffer cmd, long buffer, long allocation) {
+public final class TransferQueue {
+    private static final long FLUSH_BYTES = 64L << 20;
+    private static final boolean BATCH = Boolean.parseBoolean(System.getProperty("actinium.batchUploads", "true"));
+
+    private record Staging(long buffer, long allocation) {
+    }
+
+    private record Batch(long fence, VkCommandBuffer cmd, List<Staging> staging) {
     }
 
     private static long pool = VK_NULL_HANDLE;
-    private static final Deque<Pending> IN_FLIGHT = new ArrayDeque<>();
+    private static final Deque<Batch> IN_FLIGHT = new ArrayDeque<>();
+    private static final Deque<Long> FREE_FENCES = new ArrayDeque<>();
+    private static final Deque<VkCommandBuffer> FREE_COMMANDS = new ArrayDeque<>();
+
+    private static VkCommandBuffer open;
+    private static List<Staging> openStaging = new ArrayList<>();
+    private static long openBytes;
 
     private TransferQueue() {
     }
 
+    public static void flushPending() {
+        if (open != null) {
+            VulkanBackend ctx = VulkanBackend.get();
+            if (ctx != null) {
+                flush(ctx);
+            }
+        }
+    }
+
     static void destroy(VulkanBackend ctx) {
+        flush(ctx);
         vkDeviceWaitIdle(ctx.device());
         reclaim(ctx);
-        for (Pending pending : IN_FLIGHT) {
-            Vma.vmaDestroyBuffer(ctx.allocator(), pending.buffer(), pending.allocation());
-            vkFreeCommandBuffers(ctx.device(), pool, pending.cmd());
-            vkDestroyFence(ctx.device(), pending.fence(), null);
+        for (Batch batch : IN_FLIGHT) {
+            release(ctx, batch.staging());
+            vkDestroyFence(ctx.device(), batch.fence(), null);
         }
         IN_FLIGHT.clear();
+        for (long fence : FREE_FENCES) {
+            vkDestroyFence(ctx.device(), fence, null);
+        }
+        FREE_FENCES.clear();
+        FREE_COMMANDS.clear();
         if (pool != VK_NULL_HANDLE) {
             vkDestroyCommandPool(ctx.device(), pool, null);
             pool = VK_NULL_HANDLE;
@@ -42,62 +72,113 @@ final class TransferQueue {
     }
 
     static VkCommandBuffer begin(VulkanBackend ctx) {
+        if (open != null) {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkMemoryBarrier.Buffer barrier = VkMemoryBarrier.calloc(1, stack)
+                        .sType$Default()
+                        .srcAccessMask(VK_ACCESS_MEMORY_WRITE_BIT)
+                        .dstAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+                vkCmdPipelineBarrier(open, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier, null, null);
+            }
+            return open;
+        }
         reclaim(ctx);
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            if (pool == VK_NULL_HANDLE) {
-                VkCommandPoolCreateInfo poolInfo = VkCommandPoolCreateInfo.calloc(stack)
-                        .sType$Default()
-                        .flags(VK_COMMAND_POOL_CREATE_TRANSIENT_BIT
-                                | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
-                        .queueFamilyIndex(ctx.graphicsFamily());
-                LongBuffer pPool = stack.mallocLong(1);
-                vkCreateCommandPool(ctx.device(), poolInfo, null, pPool);
-                pool = pPool.get(0);
+            VkCommandBuffer cmd = FREE_COMMANDS.poll();
+            if (cmd == null) {
+                cmd = allocate(ctx, stack);
+            } else {
+                vkResetCommandBuffer(cmd, 0);
             }
-
-            VkCommandBufferAllocateInfo allocInfo = VkCommandBufferAllocateInfo.calloc(stack)
+            vkBeginCommandBuffer(cmd, VkCommandBufferBeginInfo.calloc(stack)
                     .sType$Default()
-                    .commandPool(pool)
-                    .level(VK_COMMAND_BUFFER_LEVEL_PRIMARY)
-                    .commandBufferCount(1);
-            PointerBuffer pCmd = stack.mallocPointer(1);
-            vkAllocateCommandBuffers(ctx.device(), allocInfo, pCmd);
-            VkCommandBuffer cmd = new VkCommandBuffer(pCmd.get(0), ctx.device());
-
-            VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
-                    .sType$Default()
-                    .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
-            vkBeginCommandBuffer(cmd, beginInfo);
+                    .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT));
+            open = cmd;
             return cmd;
         }
     }
 
     static void submitAndRetire(VulkanBackend ctx, VkCommandBuffer cmd, long stagingBuffer, long stagingAllocation) {
+        submitAndRetire(ctx, cmd, stagingBuffer, stagingAllocation, 0L);
+    }
+
+    static void submitAndRetire(VulkanBackend ctx, VkCommandBuffer cmd, long stagingBuffer,
+                                long stagingAllocation, long bytes) {
+        if (stagingBuffer != VK_NULL_HANDLE) {
+            openStaging.add(new Staging(stagingBuffer, stagingAllocation));
+            openBytes += bytes;
+        }
+        if (!BATCH || openBytes >= FLUSH_BYTES) {
+            flush(ctx);
+        }
+    }
+
+    static void flush(VulkanBackend ctx) {
+        if (open == null) {
+            return;
+        }
+        VkCommandBuffer cmd = open;
+        open = null;
         vkEndCommandBuffer(cmd);
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            LongBuffer pFence = stack.mallocLong(1);
-            vkCreateFence(ctx.device(), org.lwjgl.vulkan.VkFenceCreateInfo.calloc(stack).sType$Default(),
-                    null, pFence);
-
+            Long reused = FREE_FENCES.poll();
+            long fence;
+            if (reused != null) {
+                fence = reused;
+                vkResetFences(ctx.device(), fence);
+            } else {
+                LongBuffer pFence = stack.mallocLong(1);
+                vkCreateFence(ctx.device(), VkFenceCreateInfo.calloc(stack).sType$Default(), null, pFence);
+                fence = pFence.get(0);
+            }
             VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
                     .sType$Default()
                     .pCommandBuffers(stack.pointers(cmd));
-            vkQueueSubmit(ctx.graphicsQueue(), submit, pFence.get(0));
-
-            IN_FLIGHT.add(new Pending(pFence.get(0), cmd, stagingBuffer, stagingAllocation));
+            vkQueueSubmit(ctx.graphicsQueue(), submit, fence);
+            IN_FLIGHT.add(new Batch(fence, cmd, openStaging));
         }
+        openStaging = new ArrayList<>();
+        openBytes = 0L;
+    }
+
+    private static VkCommandBuffer allocate(VulkanBackend ctx, MemoryStack stack) {
+        if (pool == VK_NULL_HANDLE) {
+            VkCommandPoolCreateInfo poolInfo = VkCommandPoolCreateInfo.calloc(stack)
+                    .sType$Default()
+                    .flags(VK_COMMAND_POOL_CREATE_TRANSIENT_BIT
+                            | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
+                    .queueFamilyIndex(ctx.graphicsFamily());
+            LongBuffer pPool = stack.mallocLong(1);
+            vkCreateCommandPool(ctx.device(), poolInfo, null, pPool);
+            pool = pPool.get(0);
+        }
+        VkCommandBufferAllocateInfo allocInfo = VkCommandBufferAllocateInfo.calloc(stack)
+                .sType$Default()
+                .commandPool(pool)
+                .level(VK_COMMAND_BUFFER_LEVEL_PRIMARY)
+                .commandBufferCount(1);
+        PointerBuffer pCmd = stack.mallocPointer(1);
+        vkAllocateCommandBuffers(ctx.device(), allocInfo, pCmd);
+        return new VkCommandBuffer(pCmd.get(0), ctx.device());
     }
 
     private static void reclaim(VulkanBackend ctx) {
         while (!IN_FLIGHT.isEmpty()) {
-            Pending head = IN_FLIGHT.peek();
+            Batch head = IN_FLIGHT.peek();
             if (vkGetFenceStatus(ctx.device(), head.fence()) != VK_SUCCESS) {
                 break;
             }
             IN_FLIGHT.poll();
-            Vma.vmaDestroyBuffer(ctx.allocator(), head.buffer(), head.allocation());
-            vkFreeCommandBuffers(ctx.device(), pool, head.cmd());
-            vkDestroyFence(ctx.device(), head.fence(), null);
+            release(ctx, head.staging());
+            FREE_FENCES.add(head.fence());
+            FREE_COMMANDS.add(head.cmd());
+        }
+    }
+
+    private static void release(VulkanBackend ctx, List<Staging> staging) {
+        for (Staging s : staging) {
+            Vma.vmaDestroyBuffer(ctx.allocator(), s.buffer(), s.allocation());
         }
     }
 }

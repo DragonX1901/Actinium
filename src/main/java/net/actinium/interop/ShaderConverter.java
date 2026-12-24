@@ -36,6 +36,7 @@ public final class ShaderConverter {
 
     private static final int SHADER_STAGES = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
+    private static net.actinium.core.SpirvCache diskCache;
     private static final Set<String> REPORTED = ConcurrentHashMap.newKeySet();
 
     private static final String BUILTIN_PREFIX = "actinium_";
@@ -84,14 +85,24 @@ public final class ShaderConverter {
             sources.put(stage, shader.source);
         }
 
-        if (!sources.containsKey(ShaderCompiler.Stage.VERTEX)
-                || !sources.containsKey(ShaderCompiler.Stage.FRAGMENT)) {
+        boolean compute = sources.size() == 1 && sources.containsKey(ShaderCompiler.Stage.COMPUTE);
+        if (!compute && (!sources.containsKey(ShaderCompiler.Stage.VERTEX)
+                || !sources.containsKey(ShaderCompiler.Stage.FRAGMENT))) {
             return fail(program, "needs both a vertex and a fragment shader attached");
         }
 
         VulkanBackend backend = VulkanBackend.get();
         if (backend == null) {
             return fail(program, "no Vulkan backend is available to hold the converted shaders");
+        }
+
+        if (compute) {
+            try {
+                linkTranslated(program, sources, backend);
+                return true;
+            } catch (RuntimeException e) {
+                return fail(program, e.getMessage());
+            }
         }
 
         String patcherError = null;
@@ -107,7 +118,9 @@ public final class ShaderConverter {
         try {
             linkTranslated(program, sources, backend);
             if (patcherError != null) {
-                LOGGER.info("Program {} needed the fallback GL converter: {}", program.name, patcherError);
+                LOGGER.info("Program {} needed the fallback GL converter: {}", program.name,
+                        patcherError.lines().limit(2).collect(java.util.stream.Collectors.joining(" ")));
+                LOGGER.debug("Program {} patcher output: {}", program.name, patcherError);
             }
             return true;
         } catch (RuntimeException e) {
@@ -149,6 +162,7 @@ public final class ShaderConverter {
 
             release(backend.device(), program);
 
+            program.translated = false;
             program.vertexModule = vertexModule;
             program.fragmentModule = fragmentModule;
             program.attributeLocations.clear();
@@ -199,25 +213,36 @@ public final class ShaderConverter {
 
     private static void linkTranslated(ActiniumGLState.GLProgram program, Map<ShaderCompiler.Stage, String> sources,
                                        VulkanBackend backend) {
-        GlslTranslator translation = GlslTranslator.translate(sources.get(ShaderCompiler.Stage.VERTEX),
+        boolean compute = sources.containsKey(ShaderCompiler.Stage.COMPUTE);
+        GlslTranslator.Options options = new GlslTranslator.Options(true, RENDERER_LEGACY_LOCATIONS);
+        GlslTranslator translation = compute ? GlslTranslator.translateCompute(sources.get(ShaderCompiler.Stage.COMPUTE), options)
+                : GlslTranslator.translate(sources.get(ShaderCompiler.Stage.VERTEX),
                 sources.get(ShaderCompiler.Stage.GEOMETRY), sources.get(ShaderCompiler.Stage.FRAGMENT),
-                program.boundAttributes, new GlslTranslator.Options(true, RENDERER_LEGACY_LOCATIONS));
+                program.boundAttributes, options);
         ShaderCompiler shaderc = compiler();
         String label = "program" + program.name;
         long vertexModule = VK_NULL_HANDLE;
         long fragmentModule = VK_NULL_HANDLE;
         long geometryModule = VK_NULL_HANDLE;
         try {
-            String vertexSource = translation.vertexSource((InputLayout) null);
-            vertexModule = shaderc.createModule(backend.device(),
-                    shaderc.compile(label + ".vertex", vertexSource, ShaderCompiler.Stage.VERTEX));
-            recordInputs(program, vertexSource);
-            recordTranslatedSemantics(program, translation);
-            fragmentModule = shaderc.createModule(backend.device(),
-                    shaderc.compile(label + ".fragment", translation.fragmentSource(), ShaderCompiler.Stage.FRAGMENT));
+            if (compute) {
+                vertexModule = shaderc.createModule(backend.device(),
+                        shaderc.compile(label + ".compute", translation.computeSource(), ShaderCompiler.Stage.COMPUTE));
+            } else {
+                String vertexSource = translation.vertexSource((InputLayout) null);
+                if (!translation.hasGeometry()) {
+                    vertexSource = net.actinium.core.GlslPatcher.remapDepthRange(vertexSource);
+                }
+                vertexModule = shaderc.createModule(backend.device(),
+                        shaderc.compile(label + ".vertex", vertexSource, ShaderCompiler.Stage.VERTEX));
+                recordInputs(program, vertexSource);
+                recordTranslatedSemantics(program, translation);
+                fragmentModule = shaderc.createModule(backend.device(),
+                        shaderc.compile(label + ".fragment", translation.fragmentSource(), ShaderCompiler.Stage.FRAGMENT));
+            }
             if (translation.hasGeometry()) {
                 geometryModule = shaderc.createModule(backend.device(),
-                        shaderc.compile(label + ".geometry", translation.geometrySource(), ShaderCompiler.Stage.GEOMETRY));
+                        shaderc.compile(label + ".geometry", net.actinium.core.GlslPatcher.remapGeometryDepth(translation.geometrySource()), ShaderCompiler.Stage.GEOMETRY));
             }
 
             List<GlslPatcher.UniformMember> members = new ArrayList<>();
@@ -287,7 +312,10 @@ public final class ShaderConverter {
                 applyDefaults(program, iface);
             }
 
-            int stages = SHADER_STAGES | (geometryModule != VK_NULL_HANDLE ? VK_SHADER_STAGE_GEOMETRY_BIT : 0);
+            int stages = compute ? VK_SHADER_STAGE_COMPUTE_BIT
+                    : SHADER_STAGES | (geometryModule != VK_NULL_HANDLE ? VK_SHADER_STAGE_GEOMETRY_BIT : 0);
+            program.compute = compute;
+            program.translated = true;
             resetResources(program);
             recordResources(program, translation);
             createLayouts(backend.device(), program, iface, stages);
@@ -597,6 +625,9 @@ public final class ShaderConverter {
         return out;
     }
 
+    private static final String TRACE = System.getProperty("actinium.traceUniform");
+    private static final java.util.Set<String> TRACE_SEEN = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     static int uniformLocation(ActiniumGLState.GLProgram program, String name) {
         Integer image = program.imageLocations.get(name);
         if (image != null) {
@@ -730,6 +761,12 @@ public final class ShaderConverter {
     }
 
     static void writeInts(ActiniumGLState.GLProgram program, int location, IntBuffer values) {
+        if (TRACE != null && TRACE_SEEN.size() < 64) {
+            Integer at = program.uniformOffsets.get(TRACE);
+            if (at != null && at == location && TRACE_SEEN.add(program.name + ":" + values.get(values.position()) + ":" + values.get(values.limit() - 1))) {
+                LOGGER.info("trace {} program {} = {}", TRACE, program.name, java.util.Arrays.toString(java.util.stream.IntStream.range(values.position(), values.limit()).map(values::get).toArray()));
+            }
+        }
         ByteBuffer staging = staging(program, location, Integer.BYTES);
         if (staging == null) {
             return;
@@ -918,6 +955,10 @@ public final class ShaderConverter {
         }
         vkDeviceWaitIdle(device);
 
+        if (program.computePipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, program.computePipeline, null);
+            program.computePipeline = VK_NULL_HANDLE;
+        }
         if (program.vertexModule != VK_NULL_HANDLE) {
             vkDestroyShaderModule(device, program.vertexModule, null);
             program.vertexModule = VK_NULL_HANDLE;
@@ -954,9 +995,13 @@ public final class ShaderConverter {
         }
     }
 
+    public static void useDiskCache(java.nio.file.Path directory) {
+        diskCache = net.actinium.core.SpirvCache.open(directory);
+    }
+
     private static ShaderCompiler compiler() {
         if (compiler == null) {
-            compiler = new ShaderCompiler(!Boolean.getBoolean("actinium.shaderDebug"));
+            compiler = new ShaderCompiler(!Boolean.getBoolean("actinium.shaderDebug"), diskCache);
         }
         return compiler;
     }

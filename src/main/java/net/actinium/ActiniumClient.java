@@ -45,6 +45,10 @@ public final class ActiniumClient {
 
         renderer = new FrameRenderer(ctx, width[0], height[0], true);
         shaderCompiler = new ShaderCompiler(!Boolean.getBoolean("actinium.shaderDebug"));
+        if (!"false".equals(System.getProperty("actinium.shaderCache"))) {
+            net.actinium.interop.ShaderConverter.useDiskCache(
+                    net.neoforged.fml.loading.FMLPaths.GAMEDIR.get().resolve("actinium").resolve("shader-cache"));
+        }
 
         interopMode = InteropMode.valueOf(
                 System.getProperty("actinium.interopMode", InteropMode.BRIDGE.name()).toUpperCase());
@@ -82,7 +86,7 @@ public final class ActiniumClient {
         if (frameOpen) {
             return renderer.currentCommandBuffer();
         }
-        if (renderer.needsRecreate()) {
+        if (renderer.needsRecreate() || renderer.vsync() != currentVsync()) {
             resizeFromWindow();
         }
 

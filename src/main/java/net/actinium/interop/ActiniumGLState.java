@@ -151,6 +151,8 @@ public final class ActiniumGLState {
         public int magFilter = GLConstants.GL_LINEAR;
         public int wrapS = GLConstants.GL_REPEAT;
         public int wrapT = GLConstants.GL_REPEAT;
+        public int wrapR = GLConstants.GL_REPEAT;
+        public int border = org.lwjgl.vulkan.VK10.VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
 
         public int currentLayout;
         public boolean storageCapable;
@@ -160,6 +162,9 @@ public final class ActiniumGLState {
         public int baseLevel;
         public int layers = 1;
         public int samples = 1;
+        public int mipLevels = 1;
+        public boolean mipmapped;
+        public long attachmentView;
 
         GLTexture(int name) {
             this.name = name;
@@ -176,6 +181,10 @@ public final class ActiniumGLState {
 
         public boolean persistentlyMapped;
         public boolean readable;
+        public long mapAddress;
+        public long mapOffset;
+        public long mapLength;
+        public boolean mapTemporary;
 
         GLBuffer(int name) {
             this.name = name;
@@ -223,6 +232,9 @@ public final class ActiniumGLState {
         public long vertexModule;
         public long fragmentModule;
         public long geometryModule;
+        public boolean compute;
+        public boolean translated;
+        public long computePipeline;
         public long descriptorSetLayout;
         public long pipelineLayout;
 
@@ -239,6 +251,9 @@ public final class ActiniumGLState {
         long[] boundViews = new long[0];
         long[] boundSamplers = new long[0];
         int[] boundBindings = new int[0];
+        boolean[] boundGeneral = new boolean[0];
+        long[] boundResources = new long[0];
+        long[] resolvedResources = new long[0];
         public final Map<String, Integer> uniformOffsets = new HashMap<>();
 
         public final List<Integer> attachedShaders = new ArrayList<>();
@@ -274,6 +289,7 @@ public final class ActiniumGLState {
         public int colorTexture;
         public final int[] extraColorTextures = new int[7];
         public int[] drawBuffers = {GLConstants.GL_COLOR_ATTACHMENT0};
+        public int readBuffer = GLConstants.GL_COLOR_ATTACHMENT0;
         public int depthTexture;
         public long vkRenderPass;
         public long vkFramebuffer;
@@ -323,6 +339,30 @@ public final class ActiniumGLState {
         return name;
     }
 
+    public GLBuffer deleteBuffer(int name) {
+        GLBuffer buffer = buffers.remove(name);
+        if (buffer == null) {
+            return null;
+        }
+        if (boundArrayBuffer == name) {
+            boundArrayBuffer = 0;
+        }
+        if (boundElementArrayBuffer == name) {
+            boundElementArrayBuffer = 0;
+        }
+        if (boundUniformBuffer == name) {
+            boundUniformBuffer = 0;
+        }
+        boundOtherBuffers.values().removeIf(bound -> bound == name);
+        return buffer;
+    }
+
+    public void deleteVertexArray(int name) {
+        if (name != 0 && vertexArrays.remove(name) != null && boundVertexArray == name) {
+            boundVertexArray = 0;
+        }
+    }
+
     public GLTexture deleteTexture(int name) {
         GLTexture texture = textures.remove(name);
         if (texture == null) {
@@ -339,6 +379,47 @@ public final class ActiniumGLState {
             }
         }
         return texture;
+    }
+
+    private final Map<Integer, GLTexture> samplerObjects = new HashMap<>();
+    private final int[] boundSamplerObjects = new int[MAX_TEXTURE_UNITS];
+    private int nextSamplerName = 1;
+
+    public int genSampler() {
+        int name = nextSamplerName++;
+        GLTexture sampler = new GLTexture(-name);
+        sampler.minFilter = GLConstants.GL_NEAREST_MIPMAP_LINEAR;
+        samplerObjects.put(name, sampler);
+        return name;
+    }
+
+    public void deleteSampler(int name) {
+        if (samplerObjects.remove(name) != null) {
+            for (int unit = 0; unit < boundSamplerObjects.length; unit++) {
+                if (boundSamplerObjects[unit] == name) {
+                    boundSamplerObjects[unit] = 0;
+                }
+            }
+        }
+    }
+
+    public void bindSampler(int unit, int name) {
+        if (unit >= 0 && unit < boundSamplerObjects.length) {
+            boundSamplerObjects[unit] = name;
+        }
+    }
+
+    public GLTexture samplerObject(int name) {
+        return samplerObjects.get(name);
+    }
+
+    public GLTexture boundSamplerObject(int unit) {
+        return unit >= 0 && unit < boundSamplerObjects.length && boundSamplerObjects[unit] != 0
+                ? samplerObjects.get(boundSamplerObjects[unit]) : null;
+    }
+
+    public java.util.List<GLTexture> allTextures() {
+        return new ArrayList<>(textures.values());
     }
 
     public GLTexture texture(int name) {
@@ -486,9 +567,60 @@ public final class ActiniumGLState {
         setCap(cap, false);
     }
 
+    private final int[] bufferBlend = {-1, -1, -1, -1, -1, -1, -1, -1};
+    private final int[][] bufferFunc = new int[8][];
+    private final int[] bufferMask = {-1, -1, -1, -1, -1, -1, -1, -1};
+    private boolean bufferOverrides;
+
+    public void enablei(int cap, int index, boolean on) {
+        if (cap != GLConstants.GL_BLEND || index < 0 || index >= 8) {
+            return;
+        }
+        bufferBlend[index] = on ? 1 : 0;
+        bufferOverrides = true;
+        generation++;
+    }
+
+    public void blendFuncSeparatei(int index, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        if (index < 0 || index >= 8) {
+            return;
+        }
+        bufferFunc[index] = new int[]{srcRgb, dstRgb, srcAlpha, dstAlpha};
+        bufferOverrides = true;
+        generation++;
+    }
+
+    public void colorMaski(int index, boolean r, boolean g, boolean b, boolean a) {
+        if (index < 0 || index >= 8) {
+            return;
+        }
+        bufferMask[index] = (r ? 1 : 0) | (g ? 2 : 0) | (b ? 4 : 0) | (a ? 8 : 0);
+        bufferOverrides = true;
+        generation++;
+    }
+
+    private java.util.List<Integer> bufferState() {
+        if (!bufferOverrides) {
+            return null;
+        }
+        java.util.List<Integer> list = new java.util.ArrayList<>(48);
+        for (int i = 0; i < 8; i++) {
+            list.add(bufferBlend[i]);
+            list.add(bufferMask[i]);
+            int[] func = bufferFunc[i];
+            for (int j = 0; j < 4; j++) {
+                list.add(func == null ? -1 : func[j]);
+            }
+        }
+        return java.util.List.copyOf(list);
+    }
+
     private void setCap(int cap, boolean on) {
         switch (cap) {
-            case GLConstants.GL_BLEND -> blendEnabled = on;
+            case GLConstants.GL_BLEND -> {
+                blendEnabled = on;
+                java.util.Arrays.fill(bufferBlend, -1);
+            }
             case GLConstants.GL_DEPTH_TEST -> depthTestEnabled = on;
             case GLConstants.GL_CULL_FACE -> cullEnabled = on;
             case GLConstants.GL_SCISSOR_TEST -> scissorEnabled = on;
@@ -501,6 +633,7 @@ public final class ActiniumGLState {
     }
 
     public void blendFuncSeparate(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        java.util.Arrays.fill(bufferFunc, null);
         blendSrcRgb = srcRgb;
         blendDstRgb = dstRgb;
         blendSrcAlpha = srcAlpha;
@@ -524,6 +657,7 @@ public final class ActiniumGLState {
     }
 
     public void colorMask(boolean r, boolean g, boolean b, boolean a) {
+        java.util.Arrays.fill(bufferMask, -1);
         colorMask[0] = r;
         colorMask[1] = g;
         colorMask[2] = b;
@@ -630,6 +764,8 @@ public final class ActiniumGLState {
     }
 
     public void destroyObjects(net.actinium.backend.VulkanBackend backend) {
+        TransferQueue.flush(backend);
+        org.lwjgl.vulkan.VK10.vkDeviceWaitIdle(backend.device());
         for (GLProgram program : new ArrayList<>(programs.values())) {
             ShaderConverter.destroy(program);
         }
@@ -816,7 +952,8 @@ public final class ActiniumGLState {
                 depthTestEnabled, depthWriteEnabled, depthFunc,
                 cullEnabled, cullFace, frontFace, polygonMode,
                 packColorMask(),
-                vertexLayoutHash());
+                vertexLayoutHash(),
+                bufferState());
     }
 
     private int packColorMask() {
@@ -867,6 +1004,6 @@ public final class ActiniumGLState {
             boolean blend, int blendSrcRgb, int blendDstRgb, int blendSrcAlpha, int blendDstAlpha, int blendEq,
             boolean depthTest, boolean depthWrite, int depthFunc,
             boolean cull, int cullFace, int frontFace, int polygonMode,
-            int colorMask, int vertexLayout) {
+            int colorMask, int vertexLayout, java.util.List<Integer> bufferState) {
     }
 }

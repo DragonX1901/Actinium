@@ -95,7 +95,13 @@ public abstract class TypedImage {
       };
    }
 
+   private static final java.util.Map<String, Integer> TARGETS = new java.util.concurrent.ConcurrentHashMap<>();
+
    public static int targetOf(String glslType) {
+      return TARGETS.computeIfAbsent(glslType, TypedImage::resolveTarget);
+   }
+
+   private static int resolveTarget(String glslType) {
       String dim = glslType.replaceFirst("^[iu]?(sampler|image)", "").replace("Shadow", "");
       return switch (dim) {
          case "1D" -> GL_TEXTURE_1D;
@@ -486,7 +492,15 @@ public abstract class TypedImage {
    protected void transitionAll(int layout) {
       try (MemoryStack stack = MemoryStack.stackPush()) {
          VkCommandBuffer cmd = this.host().begin(stack);
-         this.barrier(stack, cmd, VK_IMAGE_LAYOUT_UNDEFINED, layout);
+         this.barrier(stack, cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+         org.lwjgl.vulkan.VkImageSubresourceRange.Buffer range = org.lwjgl.vulkan.VkImageSubresourceRange.calloc(1, stack)
+            .aspectMask(this.aspect()).baseMipLevel(0).levelCount(VK_REMAINING_MIP_LEVELS).baseArrayLayer(0).layerCount(VK_REMAINING_ARRAY_LAYERS);
+         if (this.aspect() == VK_IMAGE_ASPECT_COLOR_BIT) {
+            vkCmdClearColorImage(cmd, this.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, org.lwjgl.vulkan.VkClearColorValue.calloc(stack), range);
+         } else {
+            vkCmdClearDepthStencilImage(cmd, this.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, org.lwjgl.vulkan.VkClearDepthStencilValue.calloc(stack), range);
+         }
+         this.barrier(stack, cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, layout);
          this.host().submit(stack, cmd, 0L, 0L);
       }
    }

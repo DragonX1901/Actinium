@@ -30,6 +30,7 @@ final class DeferredDestroy {
     }
 
     static void beginFrame(VulkanBackend ctx) {
+        TransferQueue.flush(ctx);
         frame++;
         while (!QUEUE.isEmpty() && frame - QUEUE.peek().frame() > FRAMES_HELD) {
             Pending pending = QUEUE.poll();

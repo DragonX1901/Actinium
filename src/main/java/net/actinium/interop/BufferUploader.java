@@ -53,7 +53,8 @@ final class BufferUploader {
                             | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
                             | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                             | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT
-                            | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT)
+                            | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT
+                            | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
                     .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
 
             VmaAllocationCreateInfo allocInfo = VmaAllocationCreateInfo.calloc(stack)
@@ -89,6 +90,29 @@ final class BufferUploader {
             writeMapped(ctx, buffer, offset, data);
         } else {
             stagedCopy(ctx, buffer, offset, data);
+        }
+    }
+
+    static long mappedAddress(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer) {
+        if (buffer.vkBuffer == VK_NULL_HANDLE || !buffer.persistentlyMapped) {
+            return 0L;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            org.lwjgl.util.vma.VmaAllocationInfo info = org.lwjgl.util.vma.VmaAllocationInfo.calloc(stack);
+            Vma.vmaGetAllocationInfo(ctx.allocator(), buffer.allocation, info);
+            return info.pMappedData();
+        }
+    }
+
+    static void flush(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer, long offset, long size) {
+        if (buffer.vkBuffer != VK_NULL_HANDLE && buffer.persistentlyMapped) {
+            Vma.vmaFlushAllocation(ctx.allocator(), buffer.allocation, offset, size);
+        }
+    }
+
+    static void invalidate(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer, long offset, long size) {
+        if (buffer.vkBuffer != VK_NULL_HANDLE && buffer.persistentlyMapped) {
+            Vma.vmaInvalidateAllocation(ctx.allocator(), buffer.allocation, offset, size);
         }
     }
 
@@ -145,7 +169,7 @@ final class BufferUploader {
                     .size(data.remaining());
             vkCmdCopyBuffer(cmd, pStaging.get(0), buffer.vkBuffer, region);
 
-            TransferQueue.submitAndRetire(ctx, cmd, pStaging.get(0), pStagingAlloc.get(0));
+            TransferQueue.submitAndRetire(ctx, cmd, pStaging.get(0), pStagingAlloc.get(0), data.remaining());
         }
     }
 

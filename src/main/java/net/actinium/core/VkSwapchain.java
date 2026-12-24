@@ -238,6 +238,10 @@ public final class VkSwapchain {
         return imageFormat;
     }
 
+    public boolean vsync() {
+        return vsync;
+    }
+
     public int width() {
         return width;
     }

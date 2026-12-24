@@ -30,8 +30,10 @@ public final class VulkanSmokeTest {
         System.setProperty("actinium.validation", "true");
 
         run("pixel converter", VulkanSmokeTest::testPixelConverter);
+        run("native pixel converter", VulkanSmokeTest::testNativePixels);
         run("bytecode transformer", VulkanSmokeTest::testTransformer);
         run("GLSL patch + SPIR-V compile", VulkanSmokeTest::testShaderPipeline);
+        run("SPIR-V disk cache", VulkanSmokeTest::testSpirvCache);
         run("GL program conversion", VulkanSmokeTest::testProgramConversion);
         run("GL shader objects", VulkanSmokeTest::testShaderObjects);
         run("legacy GLSL conversion", VulkanSmokeTest::testLegacyConversion);
@@ -151,6 +153,100 @@ public final class VulkanSmokeTest {
             t.printStackTrace(System.out);
         }
         System.out.println();
+    }
+
+    private static void testNativePixels() {
+        if (!net.actinium.interop.NativePixels.available()) {
+            System.out.println("  native library not packaged for this platform; skipped");
+            return;
+        }
+        int[] formats = {0x1903, 0x1904, 0x1905, 0x1906, 0x1907, 0x1908, 0x1909, 0x190A,
+                0x80E0, 0x80E1, 0x8227, 0x1902, 0x8D94, 0x8D98, 0x8D99};
+        int[] types = {0x1400, 0x1401, 0x1402, 0x1403, 0x1404, 0x1405, 0x1406,
+                0x8363, 0x8033, 0x8034, 0x8035, 0x8367};
+        int[][] stores = {{0, 0, 0, 4}, {0, 0, 0, 1}, {40, 2, 3, 8}};
+        java.util.Random random = new java.util.Random(7);
+        java.nio.ByteBuffer src = org.lwjgl.system.MemoryUtil.memAlloc(1 << 16);
+        int cases = 0;
+        try {
+            for (int format : formats) {
+                for (int type : types) {
+                    for (int[] store : stores) {
+                        int width = 1 + random.nextInt(31);
+                        int height = 1 + random.nextInt(9);
+                        for (int i = 0; i < src.capacity(); i++) {
+                            src.put(i, (byte) random.nextInt());
+                        }
+                        if (type == 0x1406) {
+                            for (int i = 0; i + 4 <= src.capacity(); i += 4) {
+                                src.putFloat(i, random.nextFloat() * 1.4f - 0.2f);
+                            }
+                        }
+                        net.actinium.interop.GLPixelConverter.reset();
+                        net.actinium.interop.GLPixelConverter.pixelStore(0x0CF2, store[0]);
+                        net.actinium.interop.GLPixelConverter.pixelStore(0x0CF3, store[1]);
+                        net.actinium.interop.GLPixelConverter.pixelStore(0x0CF4, store[2]);
+                        net.actinium.interop.GLPixelConverter.pixelStore(0x0CF5, store[3]);
+                        int needed = net.actinium.interop.GLPixelConverter.startOffset(width, format, type)
+                                + (height - 1) * net.actinium.interop.GLPixelConverter.rowStride(width, format, type)
+                                + width * net.actinium.interop.GLPixelConverter.bytesPerPixel(format, type);
+                        java.nio.ByteBuffer view = src.duplicate().order(java.nio.ByteOrder.nativeOrder());
+                        view.limit(Math.min(src.capacity(), needed - random.nextInt(2) * 3));
+
+                        net.actinium.interop.GLPixelConverter.useNative(false);
+                        java.nio.ByteBuffer expected = net.actinium.interop.GLPixelConverter.toRGBA8(
+                                view, width, height, format, type);
+                        byte[] want = new byte[expected.remaining()];
+                        expected.get(want);
+
+                        net.actinium.interop.GLPixelConverter.useNative(true);
+                        java.nio.ByteBuffer actual = net.actinium.interop.GLPixelConverter.toRGBA8(
+                                view, width, height, format, type);
+                        byte[] got = new byte[actual.remaining()];
+                        actual.get(got);
+
+                        assertTrue(java.util.Arrays.equals(want, got),
+                                "native differs for format 0x" + Integer.toHexString(format)
+                                        + " type 0x" + Integer.toHexString(type)
+                                        + " store " + java.util.Arrays.toString(store));
+                        cases++;
+                    }
+                }
+            }
+        } finally {
+            net.actinium.interop.GLPixelConverter.useNative(true);
+            net.actinium.interop.GLPixelConverter.reset();
+            org.lwjgl.system.MemoryUtil.memFree(src);
+        }
+        System.out.println("  " + cases + " format/type/unpack cases match the Java converter");
+
+        int size = 1024;
+        java.nio.ByteBuffer big = org.lwjgl.system.MemoryUtil.memAlloc(size * size * 4);
+        try {
+            int[][] bench = {{0x1908, 0x1401}, {0x80E1, 0x1401}, {0x1907, 0x1401}, {0x1908, 0x1406}};
+            for (int[] pair : bench) {
+                int bpp = net.actinium.interop.GLPixelConverter.bytesPerPixel(pair[0], pair[1]);
+                int side = (int) Math.sqrt((double) big.capacity() / bpp);
+                long java = timeConvert(big, side, pair[0], pair[1], false);
+                long rust = timeConvert(big, side, pair[0], pair[1], true);
+                System.out.printf("  %dx%d format 0x%X type 0x%X: java %.2f ms, native %.2f ms%n",
+                        side, side, pair[0], pair[1], java / 1e6, rust / 1e6);
+            }
+        } finally {
+            net.actinium.interop.GLPixelConverter.useNative(true);
+            org.lwjgl.system.MemoryUtil.memFree(big);
+        }
+    }
+
+    private static long timeConvert(java.nio.ByteBuffer source, int side, int format, int type, boolean useNative) {
+        net.actinium.interop.GLPixelConverter.useNative(useNative);
+        long best = Long.MAX_VALUE;
+        for (int i = 0; i < 30; i++) {
+            long start = System.nanoTime();
+            net.actinium.interop.GLPixelConverter.toRGBA8(source, side, side, format, type);
+            best = Math.min(best, System.nanoTime() - start);
+        }
+        return best;
     }
 
     private static void testPixelConverter() {
@@ -380,6 +476,60 @@ public final class VulkanSmokeTest {
             }
         } finally {
             compiler.destroy();
+        }
+    }
+
+    private static void testSpirvCache() {
+        String source = "#version 450\nlayout(location = 0) out vec4 c;\nvoid main() { c = vec4(0.25); }\n";
+        java.nio.file.Path root = null;
+        try {
+            root = java.nio.file.Files.createTempDirectory("actinium-spirv");
+            byte[] first = compileCached(root, source);
+            java.nio.file.Path file = cachedShader(root);
+            byte[] stored = java.nio.file.Files.readAllBytes(file);
+            java.nio.file.Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(0L));
+            assertTrue(java.util.Arrays.equals(first, compileCached(root, source)), "cached SPIR-V must match");
+            assertTrue(java.nio.file.Files.getLastModifiedTime(file).toMillis() > 0L, "second compile must hit the cache");
+
+            byte[] damaged = stored.clone();
+            damaged[40] ^= 1;
+            java.nio.file.Files.write(file, damaged);
+            assertTrue(java.util.Arrays.equals(first, compileCached(root, source)), "damaged entry must be recompiled");
+            assertTrue(java.util.Arrays.equals(stored, java.nio.file.Files.readAllBytes(file)), "damaged entry must be replaced");
+            java.nio.file.Files.write(file, new byte[7]);
+            assertTrue(java.util.Arrays.equals(first, compileCached(root, source)), "truncated entry must be recompiled");
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        } finally {
+            if (root != null) {
+                deleteTree(root);
+            }
+        }
+    }
+
+    private static byte[] compileCached(java.nio.file.Path root, String source) {
+        ShaderCompiler compiler = new ShaderCompiler(true, net.actinium.core.SpirvCache.open(root));
+        try {
+            ByteBuffer spirv = compiler.compile("cache.fsh", source, ShaderCompiler.Stage.FRAGMENT);
+            byte[] bytes = new byte[spirv.remaining()];
+            spirv.get(bytes);
+            return bytes;
+        } finally {
+            compiler.destroy();
+        }
+    }
+
+    private static java.nio.file.Path cachedShader(java.nio.file.Path root) throws java.io.IOException {
+        try (java.util.stream.Stream<java.nio.file.Path> files = java.nio.file.Files.walk(root)) {
+            return files.filter(f -> f.toString().endsWith(".spv")).findFirst()
+                    .orElseThrow(() -> new AssertionError("no cache entry was written"));
+        }
+    }
+
+    private static void deleteTree(java.nio.file.Path root) {
+        try (java.util.stream.Stream<java.nio.file.Path> files = java.nio.file.Files.walk(root)) {
+            files.sorted(java.util.Comparator.reverseOrder()).forEach(f -> f.toFile().delete());
+        } catch (java.io.IOException ignored) {
         }
     }
 

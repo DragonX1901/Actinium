@@ -406,6 +406,7 @@ public class Renderer {
 
             VK10.vkResetFences(device, this.inFlightFences.get(currentFrame));
             int vkResult;
+            net.actinium.interop.TransferQueue.flushPending();
             if ((vkResult = VK10.vkQueueSubmit(DeviceManager.getGraphicsQueue().vkQueue(), submitInfo, this.inFlightFences.get(currentFrame))) != 0) {
                VK10.vkResetFences(device, this.inFlightFences.get(currentFrame));
                throw new RuntimeException("Failed to submit draw command buffer: %s".formatted(VkResult.decode(vkResult)));
@@ -485,6 +486,7 @@ public class Renderer {
             this.waitFences();
             VK10.vkResetFences(device, this.inFlightFences.get(currentFrame));
             int vkResult;
+            net.actinium.interop.TransferQueue.flushPending();
             if ((vkResult = VK10.vkQueueSubmit(DeviceManager.getGraphicsQueue().vkQueue(), submitInfo, this.inFlightFences.get(currentFrame))) != 0) {
                VK10.vkResetFences(device, this.inFlightFences.get(currentFrame));
                throw new RuntimeException("Failed to submit draw command buffer: %s".formatted(VkResult.decode(vkResult)));
@@ -576,6 +578,7 @@ public class Renderer {
          }
 
          VK10.vkResetFences(device, this.flushFence);
+         net.actinium.interop.TransferQueue.flushPending();
          int vkResult = VK10.vkQueueSubmit(DeviceManager.getGraphicsQueue().vkQueue(), submitInfo, this.flushFence);
          if (vkResult != 0) {
             throw new RuntimeException("Failed to submit part of a frame: %s".formatted(VkResult.decode(vkResult)));
@@ -746,6 +749,7 @@ public class Renderer {
             .sType$Default()
             .pWaitSemaphores(stack.longs(this.imageAvailableSemaphores.get(currentFrame)))
             .pWaitDstStageMask(stack.ints(65536));
+         net.actinium.interop.TransferQueue.flushPending();
          VK10.vkQueueSubmit(DeviceManager.getGraphicsQueue().vkQueue(), info, this.inFlightFences.get(currentFrame));
          VK10.vkWaitForFences(device, this.inFlightFences.get(currentFrame), true, -1L);
       } catch (Throwable var5) {
