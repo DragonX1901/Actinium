@@ -248,7 +248,7 @@ public final class ShaderUniforms {
     }
 
     private static boolean needed(String source, String name) {
-        if (!Pattern.compile("\\b" + name + "\\b").matcher(source).find()) {
+        if (!source.contains(name) || !Pattern.compile("\\b" + name + "\\b").matcher(source).find()) {
             return false;
         }
         return !Pattern.compile("(?:^|[;{}\\n])[ \\t]*(?:\\w+[ \\t]+)*"

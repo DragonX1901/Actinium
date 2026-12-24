@@ -162,15 +162,38 @@ public final class ShaderCompiler {
         return out.toString();
     }
 
-    public ByteBuffer compile(String name, String source, Stage stage) {
-        String key = digest(source) + '-' + stage.name().toLowerCase(java.util.Locale.ROOT);
+    public ByteBuffer cached(String source, Stage stage) {
+        ByteBuffer cached = lookup(key(source, stage));
+        return cached == null ? null : view(cached);
+    }
+
+    private static String key(String source, Stage stage) {
+        return digest(source) + '-' + stage.name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private ByteBuffer lookup(String key) {
         ByteBuffer cached = memoryCache.get(key);
         if (cached == null && diskCache != null) {
             cached = diskCache.load(key);
             if (cached != null) {
-                memoryCache.put(key, cached);
+                cached = remember(key, cached);
             }
         }
+        return cached;
+    }
+
+    private ByteBuffer remember(String key, ByteBuffer spirv) {
+        ByteBuffer earlier = memoryCache.putIfAbsent(key, spirv);
+        if (earlier == null) {
+            return spirv;
+        }
+        org.lwjgl.system.MemoryUtil.memFree(spirv);
+        return earlier;
+    }
+
+    public ByteBuffer compile(String name, String source, Stage stage) {
+        String key = key(source, stage);
+        ByteBuffer cached = lookup(key);
         if (cached != null) {
             return view(cached);
         }
@@ -199,11 +222,10 @@ public final class ShaderCompiler {
             ByteBuffer copy = org.lwjgl.system.MemoryUtil.memAlloc(spirv.remaining());
             copy.put(spirv);
             copy.flip();
-            memoryCache.put(key, copy);
             if (diskCache != null) {
                 diskCache.store(key, copy);
             }
-            return view(copy);
+            return view(remember(key, copy));
         } finally {
             Shaderc.shaderc_result_release(result);
         }

@@ -25,7 +25,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import static org.lwjgl.vulkan.VK10.*;
 
@@ -33,6 +37,7 @@ public final class ShaderConverter {
     private static final Logger LOGGER = LoggerFactory.getLogger("Actinium/ShaderConverter");
 
     private static final int SAMPLER_LOCATION_BASE = 1 << 24;
+    private static final int RELINKED = 1 << 22;
 
     private static final int SHADER_STAGES = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
@@ -142,6 +147,7 @@ public final class ShaderConverter {
                 }
             }
             ShaderCompiler shaderc = compiler();
+            Map<ShaderCompiler.Stage, CompletableFuture<ByteBuffer>> compiled = new EnumMap<>(ShaderCompiler.Stage.class);
 
             for (Map.Entry<ShaderCompiler.Stage, String> entry : sources.entrySet()) {
                 ShaderCompiler.Stage stage = entry.getKey();
@@ -151,18 +157,20 @@ public final class ShaderConverter {
                     recordInputs(program, patched);
                     recordPatchedSemantics(program, entry.getValue(), iface.attributes());
                 }
-                ByteBuffer spirv = shaderc.compile(label, patched, stage);
-                long module = shaderc.createModule(backend.device(), spirv);
-                if (stage == ShaderCompiler.Stage.VERTEX) {
-                    vertexModule = module;
-                } else {
-                    fragmentModule = module;
-                }
+                compiled.put(stage, compileLater(label, patched, stage));
+            }
+            CompletableFuture<ByteBuffer> vertex = compiled.get(ShaderCompiler.Stage.VERTEX);
+            CompletableFuture<ByteBuffer> fragment = compiled.get(ShaderCompiler.Stage.FRAGMENT);
+            boolean ready = vertex.isDone() && fragment.isDone();
+            if (ready) {
+                vertexModule = shaderc.createModule(backend.device(), result(vertex));
+                fragmentModule = shaderc.createModule(backend.device(), result(fragment));
             }
 
             release(backend.device(), program);
 
             program.translated = false;
+            program.pending = ready ? null : new Pending(vertex, fragment, sources);
             program.vertexModule = vertexModule;
             program.fragmentModule = fragmentModule;
             program.attributeLocations.clear();
@@ -204,6 +212,109 @@ public final class ShaderConverter {
         }
     }
 
+    record Pending(CompletableFuture<ByteBuffer> vertex, CompletableFuture<ByteBuffer> fragment,
+                   Map<ShaderCompiler.Stage, String> sources) {
+    }
+
+    private static final int COMPILER_THREADS = Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 1, 8);
+    private static final ExecutorService COMPILERS = Executors.newFixedThreadPool(COMPILER_THREADS, task -> {
+        Thread thread = new Thread(task, "Actinium shader compiler");
+        thread.setDaemon(true);
+        thread.setPriority(Thread.NORM_PRIORITY - 1);
+        return thread;
+    });
+
+    private static CompletableFuture<ByteBuffer> compileLater(String label, String source, ShaderCompiler.Stage stage) {
+        ShaderCompiler shaderc = compiler();
+        ByteBuffer cached = shaderc.cached(source, stage);
+        return cached != null ? CompletableFuture.completedFuture(cached)
+                : CompletableFuture.supplyAsync(() -> shaderc.compile(label, source, stage), COMPILERS);
+    }
+
+    private static ByteBuffer result(CompletableFuture<ByteBuffer> compiled) {
+        try {
+            return compiled.join();
+        } catch (CompletionException e) {
+            throw e.getCause() instanceof RuntimeException cause ? cause : e;
+        }
+    }
+
+    static boolean finish(ActiniumGLState.GLProgram program) {
+        if (program == null || program.pending == null) {
+            return program == null || program.vertexModule != VK_NULL_HANDLE;
+        }
+        Pending pending = program.pending;
+        program.pending = null;
+        VulkanBackend backend = VulkanBackend.require();
+        try {
+            ByteBuffer vertex = result(pending.vertex());
+            ByteBuffer fragment = result(pending.fragment());
+            program.vertexModule = compiler().createModule(backend.device(), vertex);
+            program.fragmentModule = compiler().createModule(backend.device(), fragment);
+            return true;
+        } catch (RuntimeException e) {
+            return relink(program, pending.sources(), backend, e);
+        }
+    }
+
+    private static boolean relink(ActiniumGLState.GLProgram program, Map<ShaderCompiler.Stage, String> sources,
+                                  VulkanBackend backend, RuntimeException reason) {
+        Map<String, Integer> offsets = new java.util.HashMap<>(program.uniformOffsets);
+        Map<String, Integer> samplers = new java.util.HashMap<>(program.samplerBindings);
+        List<int[]> layout = new ArrayList<>(program.uniformLayout);
+        int[] units = program.samplerUnits;
+        ByteBuffer values = program.uniformStaging;
+        program.uniformStaging = null;
+        try {
+            linkTranslated(program, sources, backend);
+        } catch (RuntimeException e) {
+            fail(program, reason.getMessage() + "; the fallback converter also failed: " + e.getMessage());
+            LOGGER.error("Program {} cannot be drawn: {}", program.name, program.infoLog);
+            MemoryUtil.memFree(values);
+            return false;
+        }
+        LOGGER.info("Program {} needed the fallback GL converter after compiling: {}", program.name,
+                reason.getMessage().lines().limit(2).collect(java.util.stream.Collectors.joining(" ")));
+
+        List<int[]> moved = new ArrayList<>();
+        offsets.forEach((name, from) -> {
+            Integer to = program.uniformOffsets.get(name);
+            int[] before = layout.stream().filter(member -> member[0] == from).findFirst().orElse(null);
+            if (to == null || before == null || program.uniformStaging == null) {
+                return;
+            }
+            int size = Math.min(before[3], memberAt(program, to)[3]);
+            MemoryUtil.memCopy(MemoryUtil.memAddress0(values) + from, MemoryUtil.memAddress0(program.uniformStaging) + to, size);
+            moved.add(new int[]{from, size, to});
+        });
+        samplers.forEach((name, from) -> {
+            Integer to = program.samplerBindings.get(name);
+            if (to != null) {
+                program.samplerUnits[to] = units[from];
+                moved.add(new int[]{SAMPLER_LOCATION_BASE + from, 1, SAMPLER_LOCATION_BASE + to});
+            }
+        });
+        program.movedLocations = moved;
+        program.uniformsDirty = true;
+        MemoryUtil.memFree(values);
+        return true;
+    }
+
+    private static int currentLocation(ActiniumGLState.GLProgram program, int location) {
+        if (program.movedLocations == null || location < 0) {
+            return location;
+        }
+        if ((location & RELINKED) != 0) {
+            return location & ~RELINKED;
+        }
+        for (int[] range : program.movedLocations) {
+            if (location >= range[0] && location < range[0] + range[1]) {
+                return range[2] + location - range[0];
+            }
+        }
+        return -1;
+    }
+
     private static final Map<String, Integer> RENDERER_LEGACY_LOCATIONS = Map.ofEntries(
             Map.entry("vk_Vertex", 0), Map.entry("vk_Color", 1), Map.entry("vk_Normal", 2),
             Map.entry("vk_MultiTexCoord0", 3), Map.entry("vk_MultiTexCoord1", 4), Map.entry("vk_MultiTexCoord2", 5),
@@ -233,16 +344,17 @@ public final class ShaderConverter {
                 if (!translation.hasGeometry()) {
                     vertexSource = net.actinium.core.GlslPatcher.remapDepthRange(vertexSource);
                 }
-                vertexModule = shaderc.createModule(backend.device(),
-                        shaderc.compile(label + ".vertex", vertexSource, ShaderCompiler.Stage.VERTEX));
+                CompletableFuture<ByteBuffer> vertex = compileLater(label + ".vertex", vertexSource, ShaderCompiler.Stage.VERTEX);
+                CompletableFuture<ByteBuffer> fragment = compileLater(label + ".fragment", translation.fragmentSource(),
+                        ShaderCompiler.Stage.FRAGMENT);
+                if (translation.hasGeometry()) {
+                    geometryModule = shaderc.createModule(backend.device(), shaderc.compile(label + ".geometry",
+                            GlslPatcher.remapGeometryDepth(translation.geometrySource()), ShaderCompiler.Stage.GEOMETRY));
+                }
+                vertexModule = shaderc.createModule(backend.device(), result(vertex));
                 recordInputs(program, vertexSource);
                 recordTranslatedSemantics(program, translation);
-                fragmentModule = shaderc.createModule(backend.device(),
-                        shaderc.compile(label + ".fragment", translation.fragmentSource(), ShaderCompiler.Stage.FRAGMENT));
-            }
-            if (translation.hasGeometry()) {
-                geometryModule = shaderc.createModule(backend.device(),
-                        shaderc.compile(label + ".geometry", net.actinium.core.GlslPatcher.remapGeometryDepth(translation.geometrySource()), ShaderCompiler.Stage.GEOMETRY));
+                fragmentModule = shaderc.createModule(backend.device(), result(fragment));
             }
 
             List<GlslPatcher.UniformMember> members = new ArrayList<>();
@@ -365,7 +477,7 @@ public final class ShaderConverter {
         String[][] legacy = {{"gl_Vertex", "0", "Position"}, {"gl_Color", "1", "Color"}, {"gl_Normal", "2", "Normal"},
                 {"gl_MultiTexCoord0", "3", "UV0"}, {"gl_MultiTexCoord1", "4", "UV1"}, {"gl_MultiTexCoord2", "5", "UV2"}};
         for (String[] entry : legacy) {
-            if (java.util.regex.Pattern.compile("\\b" + entry[0] + "\\b").matcher(source).find()
+            if (source.contains(entry[0]) && java.util.regex.Pattern.compile("\\b" + entry[0] + "\\b").matcher(source).find()
                     || entry[0].equals("gl_Vertex") && source.contains("ftransform")) {
                 program.vertexInputSemantics.putIfAbsent(Integer.parseInt(entry[1]), entry[2]);
             }
@@ -633,6 +745,11 @@ public final class ShaderConverter {
         if (image != null) {
             return image;
         }
+        int location = valueLocation(program, name);
+        return location < 0 || program.movedLocations == null ? location : location | RELINKED;
+    }
+
+    private static int valueLocation(ActiniumGLState.GLProgram program, String name) {
         Integer binding = program.samplerBindings.get(name);
         if (binding != null) {
             return SAMPLER_LOCATION_BASE + binding;
@@ -725,7 +842,7 @@ public final class ShaderConverter {
     }
 
     static void setSamplerUnit(ActiniumGLState.GLProgram program, int location, int unit) {
-        int binding = location - SAMPLER_LOCATION_BASE;
+        int binding = currentLocation(program, location) - SAMPLER_LOCATION_BASE;
         if (binding < 0 || binding >= program.samplerUnits.length) {
             return;
         }
@@ -744,7 +861,8 @@ public final class ShaderConverter {
         writeFloats(program, location, FloatBuffer.wrap(values));
     }
 
-    static void writeFloats(ActiniumGLState.GLProgram program, int location, FloatBuffer values) {
+    static void writeFloats(ActiniumGLState.GLProgram program, int requested, FloatBuffer values) {
+        int location = currentLocation(program, requested);
         ByteBuffer staging = staging(program, location, Float.BYTES);
         if (staging == null) {
             return;
@@ -760,7 +878,8 @@ public final class ShaderConverter {
         program.uniformsDirty = true;
     }
 
-    static void writeInts(ActiniumGLState.GLProgram program, int location, IntBuffer values) {
+    static void writeInts(ActiniumGLState.GLProgram program, int requested, IntBuffer values) {
+        int location = currentLocation(program, requested);
         if (TRACE != null && TRACE_SEEN.size() < 64) {
             Integer at = program.uniformOffsets.get(TRACE);
             if (at != null && at == location && TRACE_SEEN.add(program.name + ":" + values.get(values.position()) + ":" + values.get(values.limit() - 1))) {
@@ -951,6 +1070,8 @@ public final class ShaderConverter {
     }
 
     private static void release(VkDevice device, ActiniumGLState.GLProgram program) {
+        program.pending = null;
+        program.movedLocations = null;
         if (program.geometryModule != VK_NULL_HANDLE) {
             vkDeviceWaitIdle(device);
             vkDestroyShaderModule(device, program.geometryModule, null);

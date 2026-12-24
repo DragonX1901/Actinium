@@ -24,6 +24,8 @@ public final class GlslPatcher {
                     + "uniform\\s+(?:(?:highp|mediump|lowp|readonly|writeonly|coherent|volatile|restrict)\\s+)*"
                     + "(?<type>\\w+)\\s+(?<name>\\w+)\\s*(?<array>\\[\\s*\\d+\\s*])?"
                     + "(?:\\s*=\\s*(?<init>[^;]+))?\\s*;", Pattern.MULTILINE);
+    private static final Pattern UNCONVERTED_BLOCK = Pattern.compile(
+            "^[ \\t]*(?:layout[ \\t]*\\([^)]*\\)[ \\t]*)?(?:\\w+[ \\t]+)*(?:uniform|buffer)[ \\t]+\\w+[^\\n]*", Pattern.MULTILINE);
     private static final Pattern VARYING = Pattern.compile(
             "^[ \\t]*(?:(?:flat|smooth|noperspective|centroid|sample|precise|invariant)[ \\t]+)*"
                     + "(?<dir>in|out)[ \\t]+(?<type>\\w+)[ \\t]+(?<name>\\w+)[ \\t]*(?<array>\\[[^]]*])?[ \\t]*;[ \\t]*$");
@@ -59,11 +61,13 @@ public final class GlslPatcher {
                     + "[ \\t]+(?<names>\\w+[ \\t]*(?:\\[[^]]*])?(?:[ \\t]*,[ \\t]*\\w+[ \\t]*(?:\\[[^]]*])?)+)"
                     + "[ \\t]*;[ \\t]*$", Pattern.MULTILINE);
     private static final Pattern MAIN_FUNCTION = Pattern.compile("\\bvoid\\s+main\\s*\\(\\s*(?:void\\s*)?\\)");
-    private static final Pattern VERTEX_ID = Pattern.compile("\\bgl_VertexID\\b");
-    private static final Pattern INSTANCE_ID = Pattern.compile("\\bgl_InstanceID\\b");
     private static final Pattern FIXED_FUNCTION = Pattern.compile(
             "\\bgl_(LightSource|FrontMaterial|BackMaterial|LightModel|Fog(?!\\s*\\.)|ClipPlane|PointParameters"
                     + "|TextureEnvColor|EyePlane[STRQ]|ObjectPlane[STRQ]|FragDepthEXT)\\b");
+
+    private static final String[] FIXED_FUNCTION_NAMES = {"gl_LightSource", "gl_FrontMaterial", "gl_BackMaterial", "gl_LightModel",
+            "gl_Fog", "gl_ClipPlane", "gl_PointParameters", "gl_TextureEnvColor", "gl_EyePlane", "gl_ObjectPlane", "gl_FragDepthEXT"};
+    private static final String[] LEGACY_LOOKUPS = {"shadow1D", "shadow2D", "texture1D", "texture2D", "texture3D", "textureCube"};
 
     private static final String INTERPOLATION =
             "(?:(?:flat|smooth|noperspective|centroid|sample|invariant|precise)[ \\t]+)*";
@@ -80,6 +84,7 @@ public final class GlslPatcher {
             "sampler", "filter", "common", "partition", "active", "resource", "superp",
             "input", "output");
 
+    private static final Pattern TEXTURE_NAME = Pattern.compile("texture\\s*[;,=\\[]");
     private static final Pattern SHADOWED_TEXTURE =
             Pattern.compile("\\b(?:uniform\\s+\\w+|in|out|attribute|varying)\\s+texture\\s*[;,=\\[]");
 
@@ -164,7 +169,27 @@ public final class GlslPatcher {
         return "#version 450 core\n" + normalised;
     }
 
+    private record Modern(ShaderCompiler.Stage stage, String source) {
+    }
+
+    private static final Map<Modern, String> MODERNISED = Collections.synchronizedMap(new LinkedHashMap<>(32, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Modern, String> eldest) {
+            return size() > 16;
+        }
+    });
+
     public static String modernise(String source, ShaderCompiler.Stage stage) {
+        Modern key = new Modern(stage, source);
+        String cached = MODERNISED.get(key);
+        if (cached == null) {
+            cached = rewrite(source, stage);
+            MODERNISED.put(key, cached);
+        }
+        return cached;
+    }
+
+    private static String rewrite(String source, ShaderCompiler.Stage stage) {
         String normalised = source.indexOf('\r') < 0
                 ? source : source.replace("\r\n", "\n").replace('\r', '\n');
         normalised = statementsPerLine(normalised);
@@ -251,12 +276,6 @@ public final class GlslPatcher {
             out = replaceIdentifier(out, "gl_FogFragCoord", PREFIX + "FogFragCoord");
         }
 
-        if (usesIdentifier(out, "gl_FogFragCoord")) {
-            declarations.append(stage == ShaderCompiler.Stage.VERTEX ? "out" : "in")
-                    .append(" float ").append(PREFIX).append("FogFragCoord;\n");
-            out = replaceIdentifier(out, "gl_FogFragCoord", PREFIX + "FogFragCoord");
-        }
-
         if (TEX_COORD.matcher(out).find()) {
             declarations.append(stage == ShaderCompiler.Stage.VERTEX ? "out" : "in")
                     .append(" vec4 ").append(PREFIX).append("TexCoord[").append(TEX_COORD_COUNT).append("];\n");
@@ -289,6 +308,14 @@ public final class GlslPatcher {
             if (c == '\n') {
                 directive = false;
                 out.append(c);
+                continue;
+            }
+            if (c == '/' && i + 1 < source.length() && (source.charAt(i + 1) == '/' || source.charAt(i + 1) == '*')) {
+                boolean block = source.charAt(i + 1) == '*';
+                int end = block ? source.indexOf("*/", i + 2) + 2 : source.indexOf('\n', i);
+                end = end < i + 2 ? source.length() : end;
+                out.append(source, i, end);
+                i = end - 1;
                 continue;
             }
             if (c == '#' && lineIsBlank(out)) {
@@ -324,7 +351,7 @@ public final class GlslPatcher {
     }
 
     private static String renameReserved(String source) {
-        boolean shadowedTexture = SHADOWED_TEXTURE.matcher(source).find();
+        boolean shadowedTexture = TEXTURE_NAME.matcher(source).find() && SHADOWED_TEXTURE.matcher(source).find();
         String[] lines = source.split("\n", -1);
 
         for (int i = 0; i < lines.length; i++) {
@@ -376,8 +403,8 @@ public final class GlslPatcher {
     }
 
     private static boolean isLegacy(String source) {
-        return LEGACY_ATTRIBUTE.matcher(source).find()
-                || LEGACY_VARYING.matcher(source).find()
+        return source.contains("attribute") && LEGACY_ATTRIBUTE.matcher(source).find()
+                || source.contains("varying") && LEGACY_VARYING.matcher(source).find()
                 || source.contains("gl_ModelView")
                 || source.contains("gl_Projection")
                 || source.contains("gl_NormalMatrix")
@@ -392,15 +419,21 @@ public final class GlslPatcher {
                 || source.contains("gl_Color")
                 || source.contains("gl_Fog")
                 || source.contains("gl_FogFragCoord")
-                || FTRANSFORM.matcher(source).find() && !USER_FTRANSFORM.matcher(source).find();
+                || source.contains("ftransform") && FTRANSFORM.matcher(source).find() && !USER_FTRANSFORM.matcher(source).find();
     }
 
     private static boolean usesIdentifier(String source, String identifier) {
-        return Pattern.compile("\\b" + identifier + "\\b").matcher(source).find();
+        return source.contains(identifier) && word(identifier).matcher(source).find();
     }
 
     private static String replaceIdentifier(String source, String identifier, String replacement) {
-        return Pattern.compile("\\b" + identifier + "\\b").matcher(source).replaceAll(replacement);
+        return source.contains(identifier) ? word(identifier).matcher(source).replaceAll(replacement) : source;
+    }
+
+    private static final Map<String, Pattern> WORDS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static Pattern word(String identifier) {
+        return WORDS.computeIfAbsent(identifier, name -> Pattern.compile("\\b" + name + "\\b"));
     }
 
     public static ProgramInterface inspect(Map<ShaderCompiler.Stage, String> sources,
@@ -479,10 +512,12 @@ public final class GlslPatcher {
 
     public static String patch(String name, String source, ShaderCompiler.Stage stage, ProgramInterface iface) {
         String modern = modernise(source, stage);
-        Matcher ff = FIXED_FUNCTION.matcher(modern);
-        if (ff.find()) {
-            throw new UnsupportedShaderException(name,
-                    "uses fixed-function built-in " + ff.group() + "; no SPIR-V equivalent exists");
+        if (mentions(modern, FIXED_FUNCTION_NAMES)) {
+            Matcher ff = FIXED_FUNCTION.matcher(modern);
+            if (ff.find()) {
+                throw new UnsupportedShaderException(name,
+                        "uses fixed-function built-in " + ff.group() + "; no SPIR-V equivalent exists");
+            }
         }
 
         String out = VERSION.matcher(modern).replaceFirst("#version 450 core");
@@ -490,21 +525,24 @@ public final class GlslPatcher {
             out = "#version 450 core\n" + out;
         }
 
-        out = replaceUniforms(out, iface);
+        out = replaceUniforms(name, out, iface);
         if (!iface.uniformBlock().isEmpty()) {
             out = insertAfterVersion(out, uniformBlockSource(iface));
         }
         out = assignLocations(out, stage, iface);
-        out = LEGACY_TEXEL_FETCH.matcher(out).replaceAll("texelFetch(");
-        out = LEGACY_SHADOW_PROJ.matcher(out).replaceAll("textureProj(");
-        out = LEGACY_TEXEL_FETCH.matcher(out).replaceAll("texelFetch(");
-        out = LEGACY_TEXTURE_LOD.matcher(out).replaceAll("textureLod(");
-        out = LEGACY_TEXTURE_PROJ.matcher(out).replaceAll("textureProj(");
-        out = LEGACY_TEXTURE_GRAD.matcher(out).replaceAll("textureGrad(");
-        out = LEGACY_SHADOW.matcher(out).replaceAll("texture(");
-        out = LEGACY_TEXTURE.matcher(out).replaceAll("texture(");
-        out = VERTEX_ID.matcher(out).replaceAll("gl_VertexIndex");
-        out = INSTANCE_ID.matcher(out).replaceAll("gl_InstanceIndex");
+        if (mentions(out, "texelFetch1D", "texelFetch2D", "texelFetch3D", "texelFetchBuffer")) {
+            out = LEGACY_TEXEL_FETCH.matcher(out).replaceAll("texelFetch(");
+        }
+        if (mentions(out, LEGACY_LOOKUPS)) {
+            out = LEGACY_SHADOW_PROJ.matcher(out).replaceAll("textureProj(");
+            out = LEGACY_TEXTURE_LOD.matcher(out).replaceAll("textureLod(");
+            out = LEGACY_TEXTURE_PROJ.matcher(out).replaceAll("textureProj(");
+            out = LEGACY_TEXTURE_GRAD.matcher(out).replaceAll("textureGrad(");
+            out = LEGACY_SHADOW.matcher(out).replaceAll("texture(");
+            out = LEGACY_TEXTURE.matcher(out).replaceAll("texture(");
+        }
+        out = replaceIdentifier(out, "gl_VertexID", "gl_VertexIndex");
+        out = replaceIdentifier(out, "gl_InstanceID", "gl_InstanceIndex");
 
         if (stage == ShaderCompiler.Stage.FRAGMENT && out.contains("gl_FragColor")) {
             out = insertAfterVersion(out, "layout(location = 0) out vec4 actiniumFragColor;\n");
@@ -535,7 +573,27 @@ public final class GlslPatcher {
                 "{ gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; EmitVertex(); }");
     }
 
-    private static String replaceUniforms(String source, ProgramInterface iface) {
+    private static boolean mentions(String source, String... words) {
+        for (String word : words) {
+            if (source.contains(word)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void rejectUnconverted(String name, String source, String keyword) {
+        for (int at = source.indexOf(keyword); at >= 0; at = source.indexOf(keyword, at + 1)) {
+            int end = source.indexOf('\n', at);
+            Matcher line = UNCONVERTED_BLOCK.matcher(source.substring(source.lastIndexOf('\n', at) + 1, end < 0 ? source.length() : end));
+            if (line.find()) {
+                throw new UnsupportedShaderException(name, "declares '" + line.group().strip()
+                        + "', which is a buffer block or a uniform without a literal size");
+            }
+        }
+    }
+
+    private static String replaceUniforms(String label, String source, ProgramInterface iface) {
         java.util.Set<String> members = new java.util.HashSet<>();
         for (UniformMember member : iface.uniformBlock()) {
             members.add(member.name());
@@ -543,10 +601,12 @@ public final class GlslPatcher {
         int spare = FIRST_SAMPLER_BINDING + iface.samplers().size();
 
         StringBuilder out = new StringBuilder(source.length());
+        StringBuilder rest = new StringBuilder(source.length());
         Matcher m = UNIFORM.matcher(source);
         int last = 0;
         while (m.find()) {
             out.append(source, last, m.start());
+            rest.append(source, last, m.start()).append('\n');
             String name = m.group("name");
             String type = m.group("type");
             Sampler sampler = iface.sampler(name);
@@ -562,7 +622,10 @@ public final class GlslPatcher {
             }
             last = m.end();
         }
-        out.append(source.substring(last));
+        out.append(source, last, source.length());
+        rest.append(source, last, source.length());
+        rejectUnconverted(label, rest.toString(), "uniform");
+        rejectUnconverted(label, rest.toString(), "buffer");
         return out.toString();
     }
 
@@ -680,7 +743,7 @@ public final class GlslPatcher {
     }
 
     private static final ThreadLocal<Map<String, Integer>> STRUCT_SLOTS = new ThreadLocal<>();
-    private static final Pattern STRUCT = Pattern.compile("\\bstruct\\s+(\\w+)\\s*\\{([^}]*)}");
+    private static final Pattern STRUCT = Pattern.compile("struct\\s+(\\w+)\\s*\\{([^}]*)}");
     private static final Pattern MEMBER = Pattern.compile("(\\w+)\\s+([^;]+);");
 
     private static Map<String, Integer> structSlots(String... sources) {

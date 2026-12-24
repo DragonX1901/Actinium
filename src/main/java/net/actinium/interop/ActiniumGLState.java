@@ -347,6 +347,8 @@ public final class ActiniumGLState {
         public int[] samplerUnits = new int[0];
         public boolean linked;
         public String infoLog = "";
+        ShaderConverter.Pending pending;
+        List<int[]> movedLocations;
 
         GLProgram(int name) {
             this.name = name;

@@ -29,7 +29,7 @@ public final class SpirvCache {
     private static final String SUFFIX = ".spv";
 
     private final Path directory;
-    private boolean writable = true;
+    private volatile boolean writable = true;
 
     private SpirvCache(Path directory) {
         this.directory = directory;

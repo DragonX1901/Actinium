@@ -102,6 +102,8 @@ final class ConverterSelfTest {
         run("copy into mip level", ConverterSelfTest::copyIntoMip);
         run("renderbuffer", ConverterSelfTest::renderbuffer);
         run("capability queries", ConverterSelfTest::capabilities);
+        run("uniforms survive a late fallback", ConverterSelfTest::lateFallback);
+        run("shader comments and sized arrays", ConverterSelfTest::awkwardSource);
         tearDown();
         if (failed == 0) {
             LOGGER.info("converter self-test PASSED: {} checks", passed);
@@ -630,6 +632,55 @@ final class ConverterSelfTest {
         if (!on || GL11.glIsEnabled(0x0B90)) {
             throw new AssertionError("glIsEnabled does not follow glEnable");
         }
+    }
+
+    private static void lateFallback() {
+        int program = program(shader(VERTEX, CLIP_VERTEX), shader(FRAGMENT, """
+                #version 150
+                uniform float unused;
+                uniform sampler2D other;
+                uniform sampler2D src;
+                uniform vec4 tint;
+                out vec4 color;
+                void main() {
+                    float shared = texelFetch(src, ivec2(0), 0).r + texelFetch(other, ivec2(0), 0).r * 0.0;
+                    color = tint * shared + vec4(unused);
+                }
+                """));
+        int tint = GL20.glGetUniformLocation(program, "tint");
+        int src = GL20.glGetUniformLocation(program, "src");
+        GL20.glUseProgram(program);
+        GL20.glUniform4f(tint, 0, 1, 0, 1);
+        GL20.glUniform1i(src, 0);
+        GL20.glUniform1i(GL20.glGetUniformLocation(program, "other"), 0);
+        paint(target, BLUE);
+        draw(program);
+        expect(GREEN, pixel(2, 2));
+        GL20.glUniform4f(tint, 1, 0, 0, 1);
+        draw(program);
+        expect(RED, pixel(2, 2));
+        GL20.glUniform4f(GL20.glGetUniformLocation(program, "tint"), 0, 1, 0, 1);
+        draw(program);
+        expect(GREEN, pixel(2, 2));
+        GL20.glDeleteProgram(program);
+    }
+
+    private static void awkwardSource() {
+        int program = program(shader(VERTEX, CLIP_VERTEX), shader(FRAGMENT, """
+                #version 150
+                #define COUNT 2
+                // first; second (unbalanced; {
+                /* uniform vec4 gone; ( */
+                uniform vec4 tints[COUNT]; // tail; (
+                out vec4 color;
+                void main() { color = tints[1]; }
+                """));
+        GL20.glUseProgram(program);
+        GL20.glUniform4fv(GL20.glGetUniformLocation(program, "tints"), new float[]{1, 0, 0, 1, 0, 1, 0, 1});
+        paint(target, BLUE);
+        draw(program);
+        expect(GREEN, pixel(2, 2));
+        GL20.glDeleteProgram(program);
     }
 
     private static int shader(int type, String text) {

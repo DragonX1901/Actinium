@@ -553,6 +553,10 @@ public final class ActiniumTranslator {
     }
 
     private boolean prepareDraw(VkCommandBuffer cmd, int mode) {
+        ActiniumGLState state = ActiniumGLState.get();
+        if (!ShaderConverter.finish(state.program(state.boundProgram()))) {
+            return false;
+        }
         if (cmd == null || !ensurePass()) {
             return false;
         }
