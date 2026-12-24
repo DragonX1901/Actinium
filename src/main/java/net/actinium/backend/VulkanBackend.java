@@ -41,6 +41,9 @@ public interface VulkanBackend {
     default void endDefaultPass() {
     }
 
+    default void blitToScreen(long image, int layout, int level, int layer, int[] source, int[] target, boolean linear) {
+    }
+
     int currentFrameIndex();
 
     final class Holder {

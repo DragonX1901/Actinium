@@ -1,6 +1,7 @@
 package net.actinium.interop;
 
 import net.actinium.backend.VulkanBackend;
+import net.actinium.core.VkContext;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkGraphicsPipelineCreateInfo;
 import org.lwjgl.vulkan.VkPipelineColorBlendAttachmentState;
@@ -74,7 +75,7 @@ final class PipelineBuilder {
                     VkPipelineInputAssemblyStateCreateInfo.calloc(stack)
                             .sType$Default()
                             .topology(ActiniumTranslator.topology(key.topology()))
-                            .primitiveRestartEnable(false);
+                            .primitiveRestartEnable(key.restart() && restartable(key.topology()));
 
             VkPipelineViewportStateCreateInfo viewportState = VkPipelineViewportStateCreateInfo.calloc(stack)
                     .sType$Default()
@@ -83,13 +84,13 @@ final class PipelineBuilder {
 
             VkPipelineRasterizationStateCreateInfo raster = VkPipelineRasterizationStateCreateInfo.calloc(stack)
                     .sType$Default()
-                    .depthClampEnable(false)
+                    .depthClampEnable(key.depthClamp() && VkContext.supportsDepthClamp())
                     .rasterizerDiscardEnable(false)
-                    .polygonMode(polygonMode(key.polygonMode()))
+                    .polygonMode(VkContext.supportsFillModeNonSolid() ? polygonMode(key.polygonMode()) : VK_POLYGON_MODE_FILL)
                     .cullMode(key.cull() ? cullMode(key.cullFace()) : VK_CULL_MODE_NONE)
 
                     .frontFace(frontFace(key))
-                    .depthBiasEnable(false)
+                    .depthBiasEnable(key.depthBias())
                     .lineWidth(1.0f);
 
             VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo.calloc(stack)
@@ -103,7 +104,20 @@ final class PipelineBuilder {
                     .depthWriteEnable(key.depthWrite())
                     .depthCompareOp(compareOp(key.depthFunc()))
                     .depthBoundsTestEnable(false)
-                    .stencilTestEnable(false);
+                    .stencilTestEnable(key.stencil() != null);
+            if (key.stencil() != null) {
+                ActiniumGLState.StencilOps stencil = key.stencil();
+                depthStencil.front()
+                        .compareOp(compareOp(stencil.frontFunc()))
+                        .failOp(stencilOp(stencil.frontFail()))
+                        .depthFailOp(stencilOp(stencil.frontDepthFail()))
+                        .passOp(stencilOp(stencil.frontPass()));
+                depthStencil.back()
+                        .compareOp(compareOp(stencil.backFunc()))
+                        .failOp(stencilOp(stencil.backFail()))
+                        .depthFailOp(stencilOp(stencil.backDepthFail()))
+                        .passOp(stencilOp(stencil.backPass()));
+            }
 
             int colours = FramebufferCache.passInfo(renderPass).colours();
             VkPipelineColorBlendAttachmentState.Buffer blendAttachment =
@@ -122,13 +136,14 @@ final class PipelineBuilder {
                         .colorBlendOp(blendOp(key.blendEq()))
                         .srcAlphaBlendFactor(blendFactor(ownFunc ? perBuffer.get(base + 4) : key.blendSrcAlpha()))
                         .dstAlphaBlendFactor(blendFactor(ownFunc ? perBuffer.get(base + 5) : key.blendDstAlpha()))
-                        .alphaBlendOp(blendOp(key.blendEq()))
+                        .alphaBlendOp(blendOp(key.blendEqAlpha()))
                         .colorWriteMask(colorWriteMask(mask >= 0 ? mask : key.colorMask()));
             }
 
             VkPipelineColorBlendStateCreateInfo colorBlend = VkPipelineColorBlendStateCreateInfo.calloc(stack)
                     .sType$Default()
-                    .logicOpEnable(false)
+                    .logicOpEnable(key.logicOp() >= 0 && VkContext.supportsLogicOp())
+                    .logicOp(logicOp(key.logicOp()))
                     .pAttachments(blendAttachment);
 
             VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
@@ -137,7 +152,11 @@ final class PipelineBuilder {
                             VK_DYNAMIC_STATE_VIEWPORT,
                             VK_DYNAMIC_STATE_SCISSOR,
                             VK_DYNAMIC_STATE_LINE_WIDTH,
-                            VK_DYNAMIC_STATE_BLEND_CONSTANTS));
+                            VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+                            VK_DYNAMIC_STATE_DEPTH_BIAS,
+                            VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+                            VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
+                            VK_DYNAMIC_STATE_STENCIL_REFERENCE));
 
             VkGraphicsPipelineCreateInfo.Buffer createInfo = VkGraphicsPipelineCreateInfo.calloc(1, stack);
             createInfo.get(0)
@@ -179,7 +198,7 @@ final class PipelineBuilder {
             return VkPipelineVertexInputStateCreateInfo.calloc(stack).sType$Default();
         }
 
-        List<Integer> bindingBuffers = new ArrayList<>();
+        List<ActiniumGLState.VertexAttrib> bindingBuffers = new ArrayList<>();
         List<Attribute> attributes = new ArrayList<>();
 
         for (int location = 0; location < vao.attribs.length; location++) {
@@ -187,10 +206,12 @@ final class PipelineBuilder {
             if (attrib == null || !attrib.enabled) {
                 continue;
             }
-            int binding = bindingBuffers.indexOf(attrib.buffer);
-            if (binding < 0) {
-                binding = bindingBuffers.size();
-                bindingBuffers.add(attrib.buffer);
+            int binding = 0;
+            while (binding < bindingBuffers.size() && !bindingBuffers.get(binding).sharesBinding(attrib)) {
+                binding++;
+            }
+            if (binding == bindingBuffers.size()) {
+                bindingBuffers.add(attrib);
             }
             attributes.add(new Attribute(location, binding, vertexFormat(attrib), attrib.offset));
         }
@@ -263,19 +284,14 @@ final class PipelineBuilder {
             bindings.get(bindingBuffers.size()).binding(CONSTANT_BINDING).stride(0).inputRate(VK_VERTEX_INPUT_RATE_VERTEX);
         }
         for (int i = 0; i < bindingBuffers.size(); i++) {
-            int stride = 0;
-            int divisor = 0;
-            for (ActiniumGLState.VertexAttrib a : vao.attribs) {
-                if (a != null && a.enabled && a.buffer == bindingBuffers.get(i)) {
-                    stride = a.stride != 0 ? a.stride : elementSize(a);
-                    divisor = a.divisor;
-                    break;
-                }
+            ActiniumGLState.VertexAttrib shared = bindingBuffers.get(i);
+            if (shared.divisor > 1) {
+                ActiniumGL.reportOnce("vertex attribute divisor above 1");
             }
             bindings.get(i)
                     .binding(i)
-                    .stride(stride)
-                    .inputRate(divisor > 0 ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX);
+                    .stride(shared.effectiveStride())
+                    .inputRate(shared.divisor > 0 ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX);
         }
 
         if (Boolean.getBoolean("actinium.logPipelines") && program.attributeLocations.containsKey("mc_Entity")) {
@@ -421,13 +437,25 @@ final class PipelineBuilder {
         };
     }
 
-    private static int elementSize(ActiniumGLState.VertexAttrib a) {
-        int componentBytes = switch (a.type) {
-            case GLConstants.GL_BYTE, GLConstants.GL_UNSIGNED_BYTE -> 1;
-            case GLConstants.GL_SHORT, GLConstants.GL_UNSIGNED_SHORT -> 2;
-            default -> 4;
+    private static boolean restartable(int glMode) {
+        return glMode == GLConstants.GL_LINE_STRIP || glMode == GLConstants.GL_TRIANGLE_STRIP || glMode == GLConstants.GL_TRIANGLE_FAN;
+    }
+
+    private static int stencilOp(int glOp) {
+        return switch (glOp) {
+            case 0x0000 -> VK_STENCIL_OP_ZERO;
+            case 0x1E01 -> VK_STENCIL_OP_REPLACE;
+            case 0x1E02 -> VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+            case 0x1E03 -> VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+            case 0x150A -> VK_STENCIL_OP_INVERT;
+            case 0x8507 -> VK_STENCIL_OP_INCREMENT_AND_WRAP;
+            case 0x8508 -> VK_STENCIL_OP_DECREMENT_AND_WRAP;
+            default -> VK_STENCIL_OP_KEEP;
         };
-        return Math.clamp(a.size, 1, 4) * componentBytes;
+    }
+
+    private static int logicOp(int glOp) {
+        return glOp >= 0x1500 && glOp <= 0x150F ? glOp - 0x1500 : VK_LOGIC_OP_COPY;
     }
 
     private static int compareOp(int glFunc) {
@@ -455,6 +483,15 @@ final class PipelineBuilder {
             case GLConstants.GL_ONE_MINUS_DST_ALPHA -> VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
             case GLConstants.GL_DST_COLOR -> VK_BLEND_FACTOR_DST_COLOR;
             case GLConstants.GL_ONE_MINUS_DST_COLOR -> VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+            case 0x0308 -> VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+            case 0x8001 -> VK_BLEND_FACTOR_CONSTANT_COLOR;
+            case 0x8002 -> VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+            case 0x8003 -> VK_BLEND_FACTOR_CONSTANT_ALPHA;
+            case 0x8004 -> VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+            case 0x88F9 -> VK_BLEND_FACTOR_SRC1_COLOR;
+            case 0x88FA -> VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+            case 0x8589 -> VK_BLEND_FACTOR_SRC1_ALPHA;
+            case 0x88FB -> VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
             default -> VK_BLEND_FACTOR_ONE;
         };
     }

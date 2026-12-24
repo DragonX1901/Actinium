@@ -50,6 +50,11 @@ public final class VkContext {
 
     private static VkContext INSTANCE;
 
+    private static boolean logicOp;
+    private static boolean depthClamp;
+    private static boolean fillModeNonSolid;
+    private static boolean wideLines;
+
     private final VkInstance instance;
     private final VkPhysicalDevice physicalDevice;
     private final VkDevice device;
@@ -353,6 +358,13 @@ public final class VkContext {
         vkGetPhysicalDeviceFeatures(physicalDevice, supported);
         VkPhysicalDeviceFeatures features = VkPhysicalDeviceFeatures.calloc(stack)
                 .geometryShader(supported.geometryShader())
+                .independentBlend(supported.independentBlend())
+                .dualSrcBlend(supported.dualSrcBlend())
+                .logicOp(supported.logicOp())
+                .depthClamp(supported.depthClamp())
+                .fillModeNonSolid(supported.fillModeNonSolid())
+                .wideLines(supported.wideLines())
+                .largePoints(supported.largePoints())
                 .fragmentStoresAndAtomics(supported.fragmentStoresAndAtomics())
                 .vertexPipelineStoresAndAtomics(supported.vertexPipelineStoresAndAtomics())
                 .shaderStorageImageReadWithoutFormat(supported.shaderStorageImageReadWithoutFormat())
@@ -363,6 +375,11 @@ public final class VkContext {
                 .samplerAnisotropy(true)
 
                 .shaderSampledImageArrayDynamicIndexing(true);
+
+        logicOp = supported.logicOp();
+        depthClamp = supported.depthClamp();
+        fillModeNonSolid = supported.fillModeNonSolid();
+        wideLines = supported.wideLines();
 
         PointerBuffer ppExtensions = stack.mallocPointer(enabledDeviceExtensions.size());
         for (String ext : enabledDeviceExtensions) {
@@ -398,6 +415,22 @@ public final class VkContext {
         check(vmaCreateAllocator(createInfo, pAllocator), "vmaCreateAllocator");
         return pAllocator.get(0);
         }
+    }
+
+    public static boolean supportsLogicOp() {
+        return logicOp;
+    }
+
+    public static boolean supportsDepthClamp() {
+        return depthClamp;
+    }
+
+    public static boolean supportsFillModeNonSolid() {
+        return fillModeNonSolid;
+    }
+
+    public static boolean supportsWideLines() {
+        return wideLines;
     }
 
     public VkInstance instance() {

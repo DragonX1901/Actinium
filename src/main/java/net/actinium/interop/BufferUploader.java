@@ -42,6 +42,11 @@ final class BufferUploader {
         }
     }
 
+    static void createReadback(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer, long size) {
+        buffer.readable = true;
+        create(ctx, buffer, size, true);
+    }
+
     private static void create(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer,
                                long size, boolean streaming) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -78,6 +83,7 @@ final class BufferUploader {
             buffer.allocation = pAllocation.get(0);
             buffer.size = size;
             buffer.persistentlyMapped = streaming;
+            buffer.revision++;
             buffer.usedEpoch = Long.MIN_VALUE / 2;
             buffer.stagedEpoch = Long.MIN_VALUE / 2;
         }
@@ -91,6 +97,7 @@ final class BufferUploader {
             create(ctx, buffer, offset + data.remaining(), true);
         }
         buffer.blank = false;
+        buffer.revision++;
         if (buffer.persistentlyMapped && !busy(buffer)) {
             writeMapped(ctx, buffer, offset, data);
         } else {
@@ -146,8 +153,7 @@ final class BufferUploader {
 
     private static void readStaged(VulkanBackend ctx, ActiniumGLState.GLBuffer buffer, long offset, ByteBuffer out) {
         ActiniumGLState.GLBuffer staging = new ActiniumGLState.GLBuffer(-4);
-        staging.readable = true;
-        create(ctx, staging, out.remaining(), true);
+        createReadback(ctx, staging, out.remaining());
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkCommandBuffer cmd = TransferQueue.begin(ctx);
             TransferQueue.fullBarrier(cmd);

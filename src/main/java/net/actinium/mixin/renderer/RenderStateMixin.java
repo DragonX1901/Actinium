@@ -62,20 +62,20 @@ public abstract class RenderStateMixin {
 
     @Inject(method = "_stencilFunc(III)V", at = @At("HEAD"), cancellable = true, remap = false)
     private static void actinium$stencilFunc(int func, int ref, int mask, CallbackInfo ci) {
-        GlEmulation.unported("stencil function");
+        net.actinium.interop.ActiniumGLState.get().stencilFunc(0x0408, func, ref, mask);
         ci.cancel();
     }
 
     @Inject(method = "_stencilMask(I)V", at = @At("HEAD"), cancellable = true, remap = false)
     private static void actinium$stencilMask(int mask, CallbackInfo ci) {
-        GlEmulation.unported("stencil mask");
+        net.actinium.interop.ActiniumGLState.get().stencilMask(0x0408, mask);
         ci.cancel();
     }
 
     @Inject(method = "_stencilOp(III)V", at = @At("HEAD"), cancellable = true, remap = false)
     private static void actinium$stencilOp(int stencilFail, int depthFail, int pass,
                                            CallbackInfo ci) {
-        GlEmulation.unported("stencil operation");
+        net.actinium.interop.ActiniumGLState.get().stencilOp(0x0408, stencilFail, depthFail, pass);
         ci.cancel();
     }
 
@@ -87,13 +87,13 @@ public abstract class RenderStateMixin {
 
     @Inject(method = "_polygonOffset(FF)V", at = @At("HEAD"), cancellable = true, remap = false)
     private static void actinium$polygonOffset(float factor, float units, CallbackInfo ci) {
-        GlEmulation.unported("polygon offset");
+        net.actinium.interop.ActiniumGLState.get().polygonOffset(factor, units);
         ci.cancel();
     }
 
     @Inject(method = "_logicOp(I)V", at = @At("HEAD"), cancellable = true, remap = false)
     private static void actinium$logicOp(int op, CallbackInfo ci) {
-        GlEmulation.unported("logic operation");
+        net.actinium.interop.ActiniumGLState.get().logicOp(op);
         ci.cancel();
     }
 
@@ -112,7 +112,7 @@ public abstract class RenderStateMixin {
 
     @Inject(method = "_clearStencil(I)V", at = @At("HEAD"), cancellable = true, remap = false)
     private static void actinium$clearStencil(int value, CallbackInfo ci) {
-        GlEmulation.unported("clear stencil");
+        net.actinium.interop.ActiniumGLState.get().clearStencil(value);
         ci.cancel();
     }
 

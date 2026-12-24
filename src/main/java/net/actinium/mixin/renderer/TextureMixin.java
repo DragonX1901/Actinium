@@ -124,7 +124,7 @@ public abstract class TextureMixin {
     @Inject(method = "_getTexImage(IIIIJ)V", at = @At("HEAD"), cancellable = true, remap = false)
     private static void actinium$getTexImage(int target, int level, int format, int type,
                                              long pixels, CallbackInfo ci) {
-        GlEmulation.unported("texture readback");
+        net.actinium.interop.ActiniumGL.glGetTexImage(target, level, format, type, pixels);
         ci.cancel();
     }
 
@@ -133,13 +133,13 @@ public abstract class TextureMixin {
     private static void actinium$copyTexSubImage2D(int target, int level, int xOffset, int yOffset,
                                                    int x, int y, int width, int height,
                                                    CallbackInfo ci) {
-        GlEmulation.unported("copy into texture");
+        net.actinium.interop.ActiniumGL.glCopyTexSubImage2D(target, level, xOffset, yOffset, x, y, width, height);
         ci.cancel();
     }
 
     @Inject(method = "_pixelStore(II)V", at = @At("HEAD"), cancellable = true, remap = false)
     private static void actinium$pixelStore(int name, int value, CallbackInfo ci) {
-        net.actinium.interop.GLPixelConverter.pixelStore(name, value);
+        net.actinium.interop.ActiniumGL.glPixelStorei(name, value);
         ci.cancel();
     }
 
@@ -154,7 +154,7 @@ public abstract class TextureMixin {
             cancellable = true, remap = false)
     private static void actinium$readPixels(int x, int y, int width, int height, int format,
                                             int type, ByteBuffer pixels, CallbackInfo ci) {
-        GlEmulation.unported("read pixels");
+        net.actinium.interop.ActiniumGL.glReadPixels(x, y, width, height, format, type, org.lwjgl.system.MemoryUtil.memAddress(pixels));
         ci.cancel();
     }
 
@@ -162,7 +162,7 @@ public abstract class TextureMixin {
     private static void actinium$readPixelsToPointer(int x, int y, int width, int height,
                                                      int format, int type, long pixels,
                                                      CallbackInfo ci) {
-        GlEmulation.unported("read pixels");
+        net.actinium.interop.ActiniumGL.glReadPixels(x, y, width, height, format, type, pixels);
         ci.cancel();
     }
 }

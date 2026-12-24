@@ -18,6 +18,7 @@ public final class ActiniumTranslator {
     private static final Logger LOGGER = LoggerFactory.getLogger("Actinium/Translator");
 
     private static final int GL_DEPTH_BUFFER_BIT = 0x100;
+    private static final int GL_STENCIL_BUFFER_BIT = 0x400;
     private static final int GL_COLOR_BUFFER_BIT = 0x4000;
 
     private static final ActiniumTranslator INSTANCE = new ActiniumTranslator();
@@ -65,10 +66,17 @@ public final class ActiniumTranslator {
     private final long[] boundVertexBuffers = new long[ActiniumGLState.MAX_VERTEX_ATTRIBS];
     private int boundVertexBufferCount = -1;
     private final long[] vertexBufferScratch = new long[ActiniumGLState.MAX_VERTEX_ATTRIBS];
+    private final ActiniumGLState.VertexAttrib[] bindingScratch = new ActiniumGLState.VertexAttrib[ActiniumGLState.MAX_VERTEX_ATTRIBS];
     private final int[] boundViewport = new int[5];
     private final int[] boundScissor = new int[4];
     private boolean dynamicStateValid;
     private float boundLineWidth = Float.NaN;
+    private final float[] boundDepthRange = new float[2];
+    private final float[] boundBlendColour = new float[4];
+    private boolean blendColourBound;
+    private float boundOffsetFactor = Float.NaN;
+    private float boundOffsetUnits = Float.NaN;
+    private int boundStencil = -1;
 
     private ActiniumTranslator() {
     }
@@ -83,6 +91,10 @@ public final class ActiniumTranslator {
         constantInputsBound = false;
         dynamicStateValid = false;
         boundLineWidth = Float.NaN;
+        blendColourBound = false;
+        boundOffsetFactor = Float.NaN;
+        boundOffsetUnits = Float.NaN;
+        boundStencil = -1;
     }
 
     private void trackBindings(VkCommandBuffer cmd) {
@@ -169,6 +181,7 @@ public final class ActiniumTranslator {
         currentRenderPass = VK_NULL_HANDLE;
         lastFrameIndex = -1;
 
+        IndexExpander.destroy(backend);
         FramebufferCache.destroy(backend);
         ActiniumGLState.get().destroyObjects(backend);
         DeferredDestroy.drain(backend);
@@ -193,10 +206,18 @@ public final class ActiniumTranslator {
         ActiniumGLState.GLFramebuffer destination = state.framebuffer(state.boundDrawFramebuffer());
         ensureFrame();
         VulkanBackend backend = VulkanBackend.get();
-        if (source == null || destination == null || source == destination || backend == null || !backend.ownsRenderPasses()) {
+        if (backend == null || !backend.ownsRenderPasses() || source != null && source == destination) {
+            return;
+        }
+        if (source == null) {
+            ActiniumGL.reportOnce("blit from the screen");
             return;
         }
         endActivePass();
+        if (destination == null) {
+            blitToScreen(backend, source, new int[]{srcX0, srcY0, srcX1, srcY1}, new int[]{dstX0, dstY0, dstX1, dstY1}, mask, filter);
+            return;
+        }
         VkCommandBuffer cmd = resolveCommandBuffer();
         if (cmd != null) {
             if (copiesLogged.size() < 24 && copiesLogged.add("blit" + (source != null ? source.name : -1) + ">" + (destination != null ? destination.name : -1) + ":" + mask)) {
@@ -206,9 +227,28 @@ public final class ActiniumTranslator {
         }
     }
 
+    private void blitToScreen(VulkanBackend backend, ActiniumGLState.GLFramebuffer source, int[] from, int[] to, int mask, int filter) {
+        ActiniumGLState.GLTexture texture = FramebufferCache.readSource(source, false);
+        VkCommandBuffer cmd = resolveCommandBuffer();
+        if ((mask & GL_COLOR_BUFFER_BIT) == 0 || texture == null || cmd == null) {
+            return;
+        }
+        if (texture.samples > 1) {
+            ActiniumGL.reportOnce("multisample blit to the screen");
+            return;
+        }
+        for (int i = 0; i < 4; i++) {
+            from[i] = Math.clamp(from[i], 0, i % 2 == 0 ? texture.width : texture.height);
+        }
+        texture.markUsed();
+        FramebufferCache.transition(cmd, texture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        backend.blitToScreen(texture.vkImage, texture.currentLayout, texture.baseLevel, texture.baseLayer, from, to, filter == 0x2601);
+        FramebufferCache.transition(cmd, texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
     private final java.util.Set<String> copiesLogged = new java.util.HashSet<>();
 
-    public void copyImage(ActiniumGLState.GLTexture source, ActiniumGLState.GLTexture destination,
+    public void copyImage(ActiniumGLState.GLTexture source, int sourceLevel, ActiniumGLState.GLTexture destination, int destinationLevel,
                           int sourceX, int sourceY, int destinationX, int destinationY, int width, int height) {
         ensureFrame();
         VulkanBackend backend = VulkanBackend.get();
@@ -216,13 +256,21 @@ public final class ActiniumTranslator {
             return;
         }
         endActivePass();
+        if (destinationLevel > 0) {
+            TextureUploader.enableMipmaps(backend, destination);
+        }
+        if (source != null && !source.borrowed && sourceLevel >= source.mipLevels
+                || !destination.borrowed && destinationLevel >= destination.mipLevels) {
+            return;
+        }
+        destination.definedLevels = Math.max(destination.definedLevels, destinationLevel + 1);
         VkCommandBuffer cmd = resolveCommandBuffer();
         if (cmd != null) {
             if (copiesLogged.size() < 24 && copiesLogged.add((source != null ? source.name : -1) + ">" + destination.name)) {
                 LOGGER.info("Image copy {} -> {}: formats {} -> {}, {}x{}", source != null ? source.name : -1, destination.name,
                         source != null ? source.internalFormat : -1, destination.internalFormat, width, height);
             }
-            FramebufferCache.copyImage(cmd, source, destination, sourceX, sourceY, destinationX, destinationY, width, height);
+            FramebufferCache.copyImage(cmd, source, sourceLevel, destination, destinationLevel, sourceX, sourceY, destinationX, destinationY, width, height);
         }
     }
 
@@ -354,36 +402,57 @@ public final class ActiniumTranslator {
     }
 
     public void clear(int mask, float red, float green, float blue, float alpha) {
-        VkCommandBuffer cmd = resolveCommandBuffer();
+        ActiniumGLState state = ActiniumGLState.get();
+        int[] colour = (mask & GL_COLOR_BUFFER_BIT) == 0 ? null : new int[]{Float.floatToRawIntBits(red),
+                Float.floatToRawIntBits(green), Float.floatToRawIntBits(blue), Float.floatToRawIntBits(alpha)};
+        clear(colour, -1, (mask & GL_DEPTH_BUFFER_BIT) != 0, state.clearDepth(), (mask & GL_STENCIL_BUFFER_BIT) != 0, state.clearStencil());
+    }
+
+    public void clearColourBuffer(int buffer, int[] bits) {
+        clear(bits, buffer, false, 0.0f, false, 0);
+    }
+
+    public void clearDepthStencil(boolean depth, float depthValue, boolean stencil, int stencilValue) {
+        clear(null, -1, depth, depthValue, stencil, stencilValue);
+    }
+
+    private void clear(int[] colour, int only, boolean depth, float depthValue, boolean stencil, int stencilValue) {
+        VkCommandBuffer cmd = requireCommandBuffer("glClear");
         if (cmd == null || !ensurePass()) {
             return;
         }
         ActiniumGLState state = ActiniumGLState.get();
         int[] viewport = state.viewportBox();
-        if (viewport[2] <= 0 || viewport[3] <= 0) {
+        ActiniumGLState.GLFramebuffer target = activeFramebuffer > 0 ? state.framebuffer(activeFramebuffer) : null;
+        ActiniumGLState.GLTexture reference = target != null ? FramebufferCache.reference(target) : null;
+        ActiniumGLState.GLTexture depthTexture = target != null ? FramebufferCache.depthTexture(target) : null;
+        if (reference == null && (viewport[2] <= 0 || viewport[3] <= 0)) {
             return;
         }
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
+            int colours = target != null ? FramebufferCache.colours(target).size() : 1;
+            org.lwjgl.vulkan.VkClearAttachment.Buffer attachments = org.lwjgl.vulkan.VkClearAttachment.calloc(colours + 1, stack);
             int count = 0;
-            ActiniumGLState.GLFramebuffer clearTarget = activeFramebuffer > 0 ? state.framebuffer(activeFramebuffer) : null;
-            int colours = clearTarget != null ? FramebufferCache.colours(clearTarget).size() : 1;
-            int layers = clearTarget != null ? FramebufferCache.layers(clearTarget) : 1;
-            org.lwjgl.vulkan.VkClearAttachment.Buffer attachments =
-                    org.lwjgl.vulkan.VkClearAttachment.calloc(colours + 1, stack);
-            if ((mask & GL_COLOR_BUFFER_BIT) != 0) {
-                for (int c = 0; c < colours; c++) {
-                    if (!state.writesColour(c)) {
-                        continue;
-                    }
-                    attachments.get(count).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).colorAttachment(c)
-                            .clearValue().color().float32(stack.floats(red, green, blue, alpha));
-                    count++;
+            for (int c = 0; colour != null && c < colours; c++) {
+                int mask = state.colourMask(c);
+                if (mask == 0 || only >= 0 && c != only) {
+                    continue;
                 }
+                if (mask != 0xF) {
+                    ActiniumGL.reportOnce("clear with some colour channels masked");
+                }
+                attachments.get(count).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).colorAttachment(c)
+                        .clearValue().color().int32(stack.ints(colour));
+                count++;
             }
-            if ((mask & GL_DEPTH_BUFFER_BIT) != 0 && state.depthWriteEnabled()) {
-                attachments.get(count).aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT)
-                        .clearValue().depthStencil().set(state.clearDepth(), 0);
+            int aspect = depth && state.depthWriteEnabled() && depthTexture != null ? VK_IMAGE_ASPECT_DEPTH_BIT : 0;
+            if (stencil && depthTexture != null && TextureUploader.hasStencil(depthTexture.internalFormat)
+                    && (state.stencilFront().writeMask & 0xFF) != 0) {
+                aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
+            }
+            if (aspect != 0) {
+                attachments.get(count).aspectMask(aspect).clearValue().depthStencil().set(depthValue, stencilValue);
                 count++;
             }
             if (count == 0) {
@@ -391,35 +460,26 @@ public final class ActiniumTranslator {
             }
             attachments.limit(count);
 
+            int left = reference != null ? 0 : Math.max(0, viewport[0]);
+            int top = reference != null ? 0 : Math.max(0, viewport[1]);
+            int right = reference != null ? reference.width : viewport[0] + viewport[2];
+            int bottom = reference != null ? reference.height : viewport[1] + viewport[3];
+            if (state.scissorEnabled()) {
+                int[] scissor = state.scissorBox();
+                int y = reference != null ? scissor[1] : viewport[1] + viewport[3] - scissor[1] - scissor[3];
+                left = Math.max(left, scissor[0]);
+                top = Math.max(top, y);
+                right = Math.min(right, scissor[0] + scissor[2]);
+                bottom = Math.min(bottom, y + scissor[3]);
+            }
+            if (left >= right || top >= bottom) {
+                return;
+            }
             org.lwjgl.vulkan.VkClearRect.Buffer rect = org.lwjgl.vulkan.VkClearRect.calloc(1, stack)
                     .baseArrayLayer(0)
-                    .layerCount(layers);
-            int x = Math.max(0, viewport[0]);
-            int y = Math.max(0, viewport[1]);
-            int width = viewport[2];
-            int height = viewport[3];
-            ActiniumGLState.GLTexture colour = clearTarget != null ? FramebufferCache.reference(clearTarget) : null;
-            if (colour != null) {
-                x = 0;
-                y = 0;
-                width = colour.width;
-                height = colour.height;
-                if (state.scissorEnabled()) {
-                    int[] scissor = state.scissorBox();
-                    int x1 = Math.min(width, Math.max(0, scissor[0] + scissor[2]));
-                    int y1 = Math.min(height, Math.max(0, scissor[1] + scissor[3]));
-                    x = Math.min(width, Math.max(0, scissor[0]));
-                    y = Math.min(height, Math.max(0, scissor[1]));
-                    width = x1 - x;
-                    height = y1 - y;
-                }
-                if (width <= 0 || height <= 0) {
-                    return;
-                }
-            }
-            rect.rect().offset().set(x, y);
-            rect.rect().extent().set(width, height);
-
+                    .layerCount(target != null ? FramebufferCache.layers(target) : 1);
+            rect.rect().offset().set(left, top);
+            rect.rect().extent().set(right - left, bottom - top);
             vkCmdClearAttachments(cmd, attachments, rect);
         }
     }
@@ -463,36 +523,112 @@ public final class ActiniumTranslator {
     }
 
     public void drawArrays(int mode, int first, int count) {
-        VkCommandBuffer cmd = requireCommandBuffer("glDrawArrays");
-        if (cmd == null || !ensurePass()) {
+        drawArrays(mode, first, count, 1, 0);
+    }
+
+    public void drawArrays(int mode, int first, int count, int instances, int baseInstance) {
+        if (count <= 0 || instances <= 0) {
             return;
         }
-        trackBindings(cmd);
+        VkCommandBuffer cmd = requireCommandBuffer("glDrawArrays");
+        if (cmd == null) {
+            return;
+        }
+        IndexExpander.Expanded loop = mode == GLConstants.GL_LINE_LOOP ? IndexExpander.loop(VulkanBackend.require(), count) : null;
+        if (!prepareDraw(cmd, IndexExpander.topology(mode))) {
+            return;
+        }
         if (mode == GLConstants.GL_QUADS) {
             int quads = count / 4;
-            long indexBuffer = QuadIndexBuffer.forQuadCount(quads);
-            if (!bindPipeline(cmd, GLConstants.GL_TRIANGLES)) {
-                return;
-            }
-            bindVertexInputs(cmd);
-            vkCmdBindIndexBuffer(cmd, indexBuffer, 0, VK_INDEX_TYPE_UINT32);
-            applyDynamicState(cmd);
-            vkCmdDrawIndexed(cmd, quads * 6, 1, 0, first, 0);
-            drawsThisFrame++;
-            return;
+            vkCmdBindIndexBuffer(cmd, QuadIndexBuffer.forQuadCount(quads), 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, quads * 6, instances, 0, first, baseInstance);
+        } else if (loop != null) {
+            loop.buffer().markUsed();
+            vkCmdBindIndexBuffer(cmd, loop.buffer().vkBuffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, loop.count(), instances, 0, first, baseInstance);
+        } else {
+            vkCmdDraw(cmd, count, instances, first, baseInstance);
         }
-
-        if (!bindPipeline(cmd, mode)) {
-            return;
-        }
-        bindVertexInputs(cmd);
-        applyDynamicState(cmd);
-        vkCmdDraw(cmd, count, 1, first, 0);
         drawsThisFrame++;
     }
 
+    private boolean prepareDraw(VkCommandBuffer cmd, int mode) {
+        if (cmd == null || !ensurePass()) {
+            return false;
+        }
+        trackBindings(cmd);
+        if (!bindPipeline(cmd, mode)) {
+            return false;
+        }
+        bindVertexInputs(cmd);
+        applyDynamicState(cmd);
+        return true;
+    }
+
     public void drawElements(int mode, int count, int type, long indicesOffset) {
-        drawElementsBaseVertex(mode, count, type, indicesOffset, 0);
+        drawElements(mode, count, type, indicesOffset, 1, 0, 0);
+    }
+
+    public void drawElementsBaseVertex(int mode, int count, int type, long indicesOffset, int baseVertex) {
+        drawElements(mode, count, type, indicesOffset, 1, baseVertex, 0);
+    }
+
+    public void drawElementsInstanced(int mode, int count, int type, long indicesOffset, int instanceCount) {
+        drawElements(mode, count, type, indicesOffset, instanceCount, 0, 0);
+    }
+
+    public void drawElements(int mode, int count, int type, long indicesOffset, int instances, int baseVertex, int baseInstance) {
+        if (count <= 0 || instances <= 0) {
+            return;
+        }
+        VkCommandBuffer cmd = requireCommandBuffer("glDrawElements");
+        if (cmd == null) {
+            return;
+        }
+        if (IndexExpander.needed(mode, type)) {
+            ActiniumGLState state = ActiniumGLState.get();
+            ActiniumGLState.GLBuffer source = state.buffer(state.boundElementArrayBuffer());
+            IndexExpander.Expanded expanded = source == null || source.vkBuffer == VK_NULL_HANDLE ? null
+                    : IndexExpander.expand(VulkanBackend.require(), source, mode, type, indicesOffset, count, state.restartEnabled());
+            cmd = requireCommandBuffer("glDrawElements");
+            if (expanded == null || !prepareDraw(cmd, IndexExpander.topology(mode))) {
+                return;
+            }
+            expanded.buffer().markUsed();
+            vkCmdBindIndexBuffer(cmd, expanded.buffer().vkBuffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, expanded.count(), instances, 0, baseVertex, baseInstance);
+            drawsThisFrame++;
+            return;
+        }
+        int indexSize = prepareIndexed(cmd, mode, type);
+        if (indexSize <= 0) {
+            return;
+        }
+        vkCmdDrawIndexed(cmd, count, instances, (int) (indicesOffset / indexSize), baseVertex, baseInstance);
+        drawsThisFrame++;
+    }
+
+    public void drawIndirect(int mode, int type, ActiniumGLState.GLBuffer commands, long offset, int drawCount, int stride) {
+        boolean indexed = type != 0;
+        if (IndexExpander.needed(mode, type)) {
+            ActiniumGL.reportOnce("indirect draw with quads, line loops or byte indices");
+            return;
+        }
+        VkCommandBuffer cmd = requireCommandBuffer("glDrawIndirect");
+        if (drawCount <= 0 || cmd == null) {
+            return;
+        }
+        if (indexed ? prepareIndexed(cmd, mode, type) <= 0 : !prepareDraw(cmd, mode)) {
+            return;
+        }
+        commands.markUsed();
+        int size = indexed ? 20 : 16;
+        if (indexed) {
+            vkCmdDrawIndexedIndirect(cmd, commands.vkBuffer, offset, drawCount, stride == 0 ? size : stride);
+        } else {
+            vkCmdDrawIndirect(cmd, commands.vkBuffer, offset, drawCount, stride == 0 ? size : stride);
+        }
+        drawsThisFrame++;
     }
 
     public void dispatchCompute(int groupsX, int groupsY, int groupsZ) {
@@ -578,6 +714,7 @@ public final class ActiniumTranslator {
         to.markUsed();
         to.stagedEpoch = TransferQueue.epoch();
         to.blank = false;
+        to.revision++;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkMemoryBarrier.Buffer before = org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack).sType$Default()
                     .srcAccessMask(VK_ACCESS_MEMORY_WRITE_BIT).dstAccessMask(VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -591,50 +728,38 @@ public final class ActiniumTranslator {
         }
     }
 
-    public void drawElementsBaseVertex(int mode, int count, int type, long indicesOffset, int baseVertex) {
-        VkCommandBuffer cmd = requireCommandBuffer("glDrawElements");
-        int indexSize = prepareIndexed(cmd, mode, type);
-        if (indexSize <= 0) {
-            return;
-        }
-        vkCmdDrawIndexed(cmd, count, 1, (int) (indicesOffset / indexSize), baseVertex, 0);
-        drawsThisFrame++;
-    }
-
     private int prepareIndexed(VkCommandBuffer cmd, int mode, int type) {
-        if (cmd == null || !ensurePass()) {
-            return -1;
-        }
-        trackBindings(cmd);
         ActiniumGLState state = ActiniumGLState.get();
         ActiniumGLState.GLBuffer ebo = state.buffer(state.boundElementArrayBuffer());
         if (ebo == null || ebo.vkBuffer == VK_NULL_HANDLE) {
             LOGGER.warn("glDrawElements with no element array buffer bound; skipping draw");
             return -1;
         }
-        ebo.markUsed();
-
         int vkIndexType = indexType(type);
         if (vkIndexType < 0) {
             reportBadIndexType(type);
             return -1;
         }
-        if (!bindPipeline(cmd, mode)) {
+        int indexSize = vkIndexType == VK_INDEX_TYPE_UINT16 ? 2 : 4;
+        if (state.customRestart() && state.restartIndex() != (indexSize == 2 ? 0xFFFF : -1)) {
+            ActiniumGL.reportOnce("primitive restart index other than the largest index");
+        }
+        if (!prepareDraw(cmd, mode)) {
             return -1;
         }
-        bindVertexInputs(cmd);
+        ebo.markUsed();
         vkCmdBindIndexBuffer(cmd, ebo.vkBuffer, 0, vkIndexType);
-        applyDynamicState(cmd);
-        return vkIndexType == VK_INDEX_TYPE_UINT16 ? 2 : 4;
+        return indexSize;
     }
 
     public void multiDrawElementsBaseVertex(int mode, long counts, int type, long offsets, int drawCount, long baseVertices) {
         if (drawCount <= 0) {
             return;
         }
-        VkCommandBuffer cmd = requireCommandBuffer("glMultiDrawElementsBaseVertex");
-        int indexSize = prepareIndexed(cmd, mode, type);
-        if (indexSize <= 0) {
+        boolean expand = IndexExpander.needed(mode, type);
+        VkCommandBuffer cmd = expand ? null : requireCommandBuffer("glMultiDrawElementsBaseVertex");
+        int indexSize = expand ? 0 : cmd == null ? -1 : prepareIndexed(cmd, mode, type);
+        if (indexSize < 0) {
             return;
         }
         for (int i = 0; i < drawCount; i++) {
@@ -644,37 +769,13 @@ public final class ActiniumTranslator {
             }
             long offset = org.lwjgl.system.MemoryUtil.memGetAddress(offsets + (long) org.lwjgl.system.Pointer.POINTER_SIZE * i);
             int baseVertex = baseVertices == 0L ? 0 : org.lwjgl.system.MemoryUtil.memGetInt(baseVertices + 4L * i);
+            if (expand) {
+                drawElements(mode, count, type, offset, 1, baseVertex, 0);
+                continue;
+            }
             vkCmdDrawIndexed(cmd, count, 1, (int) (offset / indexSize), baseVertex, 0);
             drawsThisFrame++;
         }
-    }
-
-    public void drawElementsInstanced(int mode, int count, int type, long indicesOffset, int instanceCount) {
-        VkCommandBuffer cmd = requireCommandBuffer("glDrawElementsInstanced");
-        if (cmd == null || !ensurePass()) {
-            return;
-        }
-        trackBindings(cmd);
-        ActiniumGLState state = ActiniumGLState.get();
-        ActiniumGLState.GLBuffer ebo = state.buffer(state.boundElementArrayBuffer());
-        if (ebo == null || ebo.vkBuffer == VK_NULL_HANDLE) {
-            LOGGER.warn("glDrawElementsInstanced with no element array buffer bound; skipping draw");
-            return;
-        }
-        ebo.markUsed();
-        int vkIndexType = indexType(type);
-        if (vkIndexType < 0) {
-            reportBadIndexType(type);
-            return;
-        }
-        if (!bindPipeline(cmd, mode)) {
-            return;
-        }
-        bindVertexInputs(cmd);
-        vkCmdBindIndexBuffer(cmd, ebo.vkBuffer, indicesOffset, vkIndexType);
-        applyDynamicState(cmd);
-        vkCmdDrawIndexed(cmd, count, instanceCount, 0, 0, 0);
-        drawsThisFrame++;
     }
 
     private boolean bindPipeline(VkCommandBuffer cmd, int glTopology) {
@@ -787,26 +888,29 @@ public final class ActiniumTranslator {
             return;
         }
         long[] handles = vertexBufferScratch;
+        ActiniumGLState.VertexAttrib[] shared = bindingScratch;
         int bindingCount = 0;
         for (ActiniumGLState.VertexAttrib attrib : vao.attribs) {
             if (attrib == null || !attrib.enabled) {
                 continue;
             }
-            ActiniumGLState.GLBuffer vbo = state.buffer(attrib.buffer);
-            if (vbo == null || vbo.vkBuffer == VK_NULL_HANDLE) {
-                continue;
-            }
-            vbo.markUsed();
             boolean seen = false;
             for (int i = 0; i < bindingCount; i++) {
-                if (handles[i] == vbo.vkBuffer) {
+                if (shared[i].sharesBinding(attrib)) {
                     seen = true;
                     break;
                 }
             }
-            if (!seen) {
-                handles[bindingCount++] = vbo.vkBuffer;
+            if (seen) {
+                continue;
             }
+            ActiniumGLState.GLBuffer vbo = state.buffer(attrib.buffer);
+            boolean missing = vbo == null || vbo.vkBuffer == VK_NULL_HANDLE;
+            if (!missing) {
+                vbo.markUsed();
+            }
+            shared[bindingCount] = attrib;
+            handles[bindingCount++] = missing ? constantInputs.vkBuffer : vbo.vkBuffer;
         }
         if (bindingCount == 0) {
             return;
@@ -843,21 +947,24 @@ public final class ActiniumTranslator {
             boolean viewportSame = dynamicStateValid
                     && boundViewport[0] == vp[0] && boundViewport[1] == vp[1]
                     && boundViewport[2] == vp[2] && boundViewport[3] == vp[3]
-                    && boundViewport[4] == screenFlag;
+                    && boundViewport[4] == screenFlag
+                    && boundDepthRange[0] == state.depthRange()[0] && boundDepthRange[1] == state.depthRange()[1];
             if (!viewportSame) {
                 VkViewport.Buffer viewport = VkViewport.calloc(1, stack)
                         .x(vp[0])
                         .y(toScreen ? vp[1] + (float) vp[3] : vp[1])
                         .width(vp[2])
                         .height(toScreen ? -(float) vp[3] : vp[3])
-                        .minDepth(0.0f)
-                        .maxDepth(1.0f);
+                        .minDepth(state.depthRange()[0])
+                        .maxDepth(state.depthRange()[1]);
                 vkCmdSetViewport(cmd, 0, viewport);
                 boundViewport[0] = vp[0];
                 boundViewport[1] = vp[1];
                 boundViewport[2] = vp[2];
                 boundViewport[3] = vp[3];
                 boundViewport[4] = screenFlag;
+                boundDepthRange[0] = state.depthRange()[0];
+                boundDepthRange[1] = state.depthRange()[1];
             }
 
             boolean scissorSame = dynamicStateValid
@@ -875,10 +982,22 @@ public final class ActiniumTranslator {
             }
             dynamicStateValid = true;
 
-            float lineWidth = state.lineWidth();
+            float lineWidth = net.actinium.core.VkContext.supportsWideLines() ? Math.clamp(state.lineWidth(), 1.0f, 10.0f) : 1.0f;
             if (lineWidth != boundLineWidth) {
                 vkCmdSetLineWidth(cmd, lineWidth);
                 boundLineWidth = lineWidth;
+            }
+            applyBlendColour(cmd, state, stack);
+            if (state.polygonOffsetEnabled()
+                    && (state.offsetFactor() != boundOffsetFactor || state.offsetUnits() != boundOffsetUnits)) {
+                boundOffsetFactor = state.offsetFactor();
+                boundOffsetUnits = state.offsetUnits();
+                vkCmdSetDepthBias(cmd, boundOffsetUnits, 0.0f, boundOffsetFactor);
+            }
+            if (state.stencilEnabled() && state.stencilRevision() != boundStencil) {
+                boundStencil = state.stencilRevision();
+                applyStencil(cmd, VK_STENCIL_FACE_FRONT_BIT, state.stencilFront());
+                applyStencil(cmd, VK_STENCIL_FACE_BACK_BIT, state.stencilBack());
             }
 
             if (FRAME_STATS && drawsToScreen + drawsToTarget == 1) {
@@ -929,6 +1048,20 @@ public final class ActiniumTranslator {
         }
     }
 
+    private void applyBlendColour(VkCommandBuffer cmd, ActiniumGLState state, MemoryStack stack) {
+        if (!blendColourBound || !java.util.Arrays.equals(boundBlendColour, state.blendColour())) {
+            System.arraycopy(state.blendColour(), 0, boundBlendColour, 0, 4);
+            vkCmdSetBlendConstants(cmd, stack.floats(boundBlendColour));
+            blendColourBound = true;
+        }
+    }
+
+    private static void applyStencil(VkCommandBuffer cmd, int face, ActiniumGLState.StencilFace side) {
+        vkCmdSetStencilCompareMask(cmd, face, side.readMask);
+        vkCmdSetStencilWriteMask(cmd, face, side.writeMask);
+        vkCmdSetStencilReference(cmd, face, side.reference);
+    }
+
     private VkCommandBuffer resolveCommandBuffer() {
         if (currentCommandBuffer != null) {
             return currentCommandBuffer;
@@ -948,6 +1081,10 @@ public final class ActiniumTranslator {
     private void ensureFrame() {
         VulkanBackend backend = VulkanBackend.get();
         if (backend == null) {
+            return;
+        }
+        if (backend.ownsRenderPasses()) {
+            backend.currentCommandBuffer();
             return;
         }
         int frame = backend.currentFrameIndex();
@@ -977,7 +1114,6 @@ public final class ActiniumTranslator {
             case GLConstants.GL_UNSIGNED_SHORT -> VK_INDEX_TYPE_UINT16;
             case GLConstants.GL_UNSIGNED_INT -> VK_INDEX_TYPE_UINT32;
 
-            case GLConstants.GL_UNSIGNED_BYTE -> -1;
             default -> -1;
         };
     }

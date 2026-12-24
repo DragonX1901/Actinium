@@ -208,6 +208,44 @@ public final class FrameRenderer {
         }
     }
 
+    public void blitToSwapchain(long image, int layout, int level, int layer, int[] source, int[] target, boolean linear) {
+        if (!swapchainTouched) {
+            beginSwapchainPass();
+        }
+        endPass();
+        VkCommandBuffer cmd = commandBuffers[frameIndex];
+        long destination = swapchain.images()[acquiredImage];
+        int width = swapchain.width();
+        int height = swapchain.height();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            swapchainBarrier(stack, cmd, destination, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            org.lwjgl.vulkan.VkImageBlit.Buffer region = org.lwjgl.vulkan.VkImageBlit.calloc(1, stack);
+            region.srcSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(level).baseArrayLayer(layer).layerCount(1);
+            region.srcOffsets(0).set(source[0], source[1], 0);
+            region.srcOffsets(1).set(source[2], source[3], 1);
+            region.dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).layerCount(1);
+            region.dstOffsets(0).set(Math.clamp(target[0], 0, width), height - Math.clamp(target[1], 0, height), 0);
+            region.dstOffsets(1).set(Math.clamp(target[2], 0, width), height - Math.clamp(target[3], 0, height), 1);
+            vkCmdBlitImage(cmd, image, layout, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region,
+                    linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+            swapchainBarrier(stack, cmd, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        }
+    }
+
+    private static void swapchainBarrier(MemoryStack stack, VkCommandBuffer cmd, long image, int from, int to) {
+        org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer barrier = org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack)
+                .sType$Default()
+                .oldLayout(from)
+                .newLayout(to)
+                .srcAccessMask(VK_ACCESS_MEMORY_WRITE_BIT)
+                .dstAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
+                .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                .image(image);
+        barrier.subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barrier);
+    }
+
     public long swapchainPass() {
         return swapchainTouched ? loadRenderPass : renderPass;
     }

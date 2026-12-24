@@ -278,7 +278,10 @@ final class DescriptorAllocator {
                 out[slot + 2] = DUMMY_SIZE;
             } else {
                 buffer.markUsed();
-                buffer.blank &= descriptor[2] == GLConstants.GL_UNIFORM_BUFFER;
+                if (descriptor[2] != GLConstants.GL_UNIFORM_BUFFER) {
+                    buffer.blank = false;
+                    buffer.revision++;
+                }
                 long offset = binding[1];
                 out[slot] = buffer.vkBuffer;
                 out[slot + 1] = offset;

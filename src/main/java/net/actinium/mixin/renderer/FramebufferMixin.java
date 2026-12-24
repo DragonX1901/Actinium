@@ -29,18 +29,21 @@ public abstract class FramebufferMixin {
     @Inject(method = "_glBindRenderbuffer(II)V", at = @At("HEAD"), cancellable = true,
             remap = false)
     private static void actinium$bindRenderbuffer(int target, int name, CallbackInfo ci) {
+        net.actinium.interop.ActiniumGL.glBindRenderbuffer(name);
         ci.cancel();
     }
 
     @Inject(method = "_glDeleteFramebuffers(I)V", at = @At("HEAD"), cancellable = true,
             remap = false)
     private static void actinium$deleteFramebuffer(int name, CallbackInfo ci) {
+        net.actinium.interop.ActiniumGL.glDeleteFramebuffer(name);
         ci.cancel();
     }
 
     @Inject(method = "_glDeleteRenderbuffers(I)V", at = @At("HEAD"), cancellable = true,
             remap = false)
     private static void actinium$deleteRenderbuffer(int name, CallbackInfo ci) {
+        net.actinium.interop.ActiniumGL.glDeleteTexture(name);
         ci.cancel();
     }
 
@@ -48,7 +51,7 @@ public abstract class FramebufferMixin {
             remap = false)
     private static void actinium$renderbufferStorage(int target, int format, int width, int height,
                                                      CallbackInfo ci) {
-        GlEmulation.unported("renderbuffer storage");
+        net.actinium.interop.ActiniumGL.glRenderbufferStorage(1, format, width, height);
         ci.cancel();
     }
 
@@ -57,7 +60,7 @@ public abstract class FramebufferMixin {
     private static void actinium$framebufferRenderbuffer(int target, int attachment,
                                                          int renderbufferTarget, int renderbuffer,
                                                          CallbackInfo ci) {
-        GlEmulation.unported("renderbuffer attachment");
+        net.actinium.interop.ActiniumGL.glFramebufferRenderbuffer(target, attachment, renderbuffer);
         ci.cancel();
     }
 

@@ -55,7 +55,7 @@ public final class  GlEmulation {
     }
 
     public static int genRenderbuffer() {
-        return state().genFramebuffer();
+        return state().genTexture();
     }
 
     public static int createProgram() {

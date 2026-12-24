@@ -68,6 +68,24 @@ public final class ActiniumGLState {
     private float clearDepth = 1.0f;
     private float lineWidth = 1.0f;
     private int polygonMode = GLConstants.GL_FILL;
+    private int blendEquationAlpha = GLConstants.GL_FUNC_ADD;
+    private final float[] blendColour = new float[4];
+    private final float[] depthRange = {0.0f, 1.0f};
+    private final boolean[] offsetEnabled = new boolean[3];
+    private float offsetFactor;
+    private float offsetUnits;
+    private boolean logicOpEnabled;
+    private int logicOp = 0x1503;
+    private boolean depthClampEnabled;
+    private boolean restartEnabled;
+    private boolean restartFixed;
+    private int restartIndex;
+    private boolean stencilEnabled;
+    private int clearStencil;
+    private final StencilFace stencilFront = new StencilFace();
+    private final StencilFace stencilBack = new StencilFace();
+    private StencilOps stencilOps;
+    private int stencilRevision;
 
     private int generation = 0;
 
@@ -80,6 +98,20 @@ public final class ActiniumGLState {
     private float fogStart = 0.0f;
     private float fogEnd = 1.0f;
     private float fogDensity = 1.0f;
+
+    static final class StencilFace {
+        int func = GLConstants.GL_ALWAYS;
+        int reference;
+        int readMask = -1;
+        int writeMask = -1;
+        int fail = 0x1E00;
+        int depthFail = 0x1E00;
+        int pass = 0x1E00;
+    }
+
+    record StencilOps(int frontFunc, int frontFail, int frontDepthFail, int frontPass,
+                      int backFunc, int backFail, int backDepthFail, int backPass) {
+    }
 
     private ActiniumGLState() {
         Arrays.fill(boundTexture2D, 0);
@@ -201,6 +233,7 @@ public final class ActiniumGLState {
         boolean blank;
         long usedEpoch = Long.MIN_VALUE / 2;
         long stagedEpoch = Long.MIN_VALUE / 2;
+        long revision;
 
         void markUsed() {
             usedEpoch = TransferQueue.epoch();
@@ -231,6 +264,22 @@ public final class ActiniumGLState {
         public int stride;
         public long offset;
         public int divisor;
+
+        int effectiveStride() {
+            if (stride != 0) {
+                return stride;
+            }
+            int bytes = switch (type) {
+                case GLConstants.GL_BYTE, GLConstants.GL_UNSIGNED_BYTE -> 1;
+                case GLConstants.GL_SHORT, GLConstants.GL_UNSIGNED_SHORT -> 2;
+                default -> 4;
+            };
+            return Math.clamp(size, 1, 4) * bytes;
+        }
+
+        boolean sharesBinding(VertexAttrib other) {
+            return buffer == other.buffer && divisor == other.divisor && effectiveStride() == other.effectiveStride();
+        }
     }
 
     public static final class GLShader {
@@ -345,6 +394,30 @@ public final class ActiniumGLState {
         int name = nextName.getAndIncrement();
         framebuffers.put(name, new GLFramebuffer(name));
         return name;
+    }
+
+    public void deleteFramebuffer(int name) {
+        framebuffers.remove(name);
+        if (boundDrawFramebuffer == name) {
+            boundDrawFramebuffer = 0;
+        }
+        if (boundReadFramebuffer == name) {
+            boundReadFramebuffer = 0;
+        }
+        generation++;
+    }
+
+    public void vertexAttribDivisor(int index, int divisor) {
+        if (outOfRange(index, "glVertexAttribDivisor")) {
+            return;
+        }
+        GLVertexArray vao = vertexArrays.get(boundVertexArray);
+        if (vao == null) {
+            return;
+        }
+        VertexAttrib attrib = vao.attribs[index] != null ? vao.attribs[index] : (vao.attribs[index] = new VertexAttrib());
+        attrib.divisor = divisor;
+        generation++;
     }
 
     public int createShader(int type) {
@@ -666,6 +739,14 @@ public final class ActiniumGLState {
             case GLConstants.GL_DEPTH_TEST -> depthTestEnabled = on;
             case GLConstants.GL_CULL_FACE -> cullEnabled = on;
             case GLConstants.GL_SCISSOR_TEST -> scissorEnabled = on;
+            case 0x0B90 -> stencilEnabled = on;
+            case 0x2A01 -> offsetEnabled[0] = on;
+            case 0x2A02 -> offsetEnabled[1] = on;
+            case 0x8037 -> offsetEnabled[2] = on;
+            case 0x0BF2 -> logicOpEnabled = on;
+            case 0x864F -> depthClampEnabled = on;
+            case 0x8F9D -> restartEnabled = on;
+            case 0x8D69 -> restartFixed = on;
             default -> {
                 LOGGER.debug("Ignoring glEnable/Disable(0x{})", Integer.toHexString(cap));
                 return;
@@ -684,8 +765,164 @@ public final class ActiniumGLState {
     }
 
     public void blendEquation(int mode) {
-        blendEquation = mode;
+        blendEquationSeparate(mode, mode);
+    }
+
+    public void blendEquationSeparate(int rgb, int alpha) {
+        blendEquation = rgb;
+        blendEquationAlpha = alpha;
         generation++;
+    }
+
+    public void blendColour(float r, float g, float b, float a) {
+        blendColour[0] = r;
+        blendColour[1] = g;
+        blendColour[2] = b;
+        blendColour[3] = a;
+    }
+
+    float[] blendColour() {
+        return blendColour;
+    }
+
+    public void depthRange(float near, float far) {
+        depthRange[0] = Math.clamp(near, 0.0f, 1.0f);
+        depthRange[1] = Math.clamp(far, 0.0f, 1.0f);
+    }
+
+    float[] depthRange() {
+        return depthRange;
+    }
+
+    public void polygonOffset(float factor, float units) {
+        offsetFactor = factor;
+        offsetUnits = units;
+    }
+
+    boolean polygonOffsetEnabled() {
+        return offsetEnabled[polygonMode == GLConstants.GL_POINT ? 0 : polygonMode == GLConstants.GL_LINE ? 1 : 2];
+    }
+
+    float offsetFactor() {
+        return offsetFactor;
+    }
+
+    float offsetUnits() {
+        return offsetUnits;
+    }
+
+    public void logicOp(int op) {
+        logicOp = op;
+        generation++;
+    }
+
+    public void primitiveRestartIndex(int index) {
+        restartIndex = index;
+        generation++;
+    }
+
+    int restartIndex() {
+        return restartIndex;
+    }
+
+    boolean restartEnabled() {
+        return restartFixed || restartEnabled;
+    }
+
+    boolean customRestart() {
+        return restartEnabled && !restartFixed;
+    }
+
+    public void stencilFunc(int face, int func, int reference, int mask) {
+        for (StencilFace side : sides(face)) {
+            side.func = func;
+            side.reference = reference & 0xFF;
+            side.readMask = mask;
+        }
+        stencilChanged();
+    }
+
+    public void stencilOp(int face, int fail, int depthFail, int pass) {
+        for (StencilFace side : sides(face)) {
+            side.fail = fail;
+            side.depthFail = depthFail;
+            side.pass = pass;
+        }
+        stencilChanged();
+    }
+
+    public void stencilMask(int face, int mask) {
+        for (StencilFace side : sides(face)) {
+            side.writeMask = mask;
+        }
+        stencilChanged();
+    }
+
+    private StencilFace[] sides(int face) {
+        return switch (face) {
+            case GLConstants.GL_FRONT -> new StencilFace[]{stencilFront};
+            case GLConstants.GL_BACK -> new StencilFace[]{stencilBack};
+            default -> new StencilFace[]{stencilFront, stencilBack};
+        };
+    }
+
+    private void stencilChanged() {
+        stencilOps = null;
+        stencilRevision++;
+        generation++;
+    }
+
+    private StencilOps stencilOps() {
+        if (!stencilEnabled) {
+            return null;
+        }
+        if (stencilOps == null) {
+            stencilOps = new StencilOps(stencilFront.func, stencilFront.fail, stencilFront.depthFail, stencilFront.pass,
+                    stencilBack.func, stencilBack.fail, stencilBack.depthFail, stencilBack.pass);
+        }
+        return stencilOps;
+    }
+
+    boolean stencilEnabled() {
+        return stencilEnabled;
+    }
+
+    int stencilRevision() {
+        return stencilRevision;
+    }
+
+    StencilFace stencilFront() {
+        return stencilFront;
+    }
+
+    StencilFace stencilBack() {
+        return stencilBack;
+    }
+
+    public void clearStencil(int value) {
+        clearStencil = value & 0xFF;
+    }
+
+    int clearStencil() {
+        return clearStencil;
+    }
+
+    public boolean capability(int cap) {
+        return switch (cap) {
+            case GLConstants.GL_BLEND -> blendEnabled;
+            case GLConstants.GL_DEPTH_TEST -> depthTestEnabled;
+            case GLConstants.GL_CULL_FACE -> cullEnabled;
+            case GLConstants.GL_SCISSOR_TEST -> scissorEnabled;
+            case 0x0B90 -> stencilEnabled;
+            case 0x2A01 -> offsetEnabled[0];
+            case 0x2A02 -> offsetEnabled[1];
+            case 0x8037 -> offsetEnabled[2];
+            case 0x0BF2 -> logicOpEnabled;
+            case 0x864F -> depthClampEnabled;
+            case 0x8F9D -> restartEnabled;
+            case 0x8D69 -> restartFixed;
+            default -> false;
+        };
     }
 
     public void depthFunc(int func) {
@@ -758,9 +995,9 @@ public final class ActiniumGLState {
         return clearDepth;
     }
 
-    public boolean writesColour(int attachment) {
+    public int colourMask(int attachment) {
         int mask = attachment < bufferMask.length ? bufferMask[attachment] : -1;
-        return mask >= 0 ? mask != 0 : colorMask[0] || colorMask[1] || colorMask[2] || colorMask[3];
+        return mask >= 0 ? mask : packColorMask();
     }
 
     public void recordElementNames(List<String> names) {
@@ -1004,7 +1241,13 @@ public final class ActiniumGLState {
                 cullEnabled, cullFace, frontFace, polygonMode,
                 packColorMask(),
                 vertexLayoutHash(),
-                bufferState());
+                bufferState(),
+                blendEquationAlpha,
+                stencilOps(),
+                logicOpEnabled ? logicOp : -1,
+                polygonOffsetEnabled(),
+                depthClampEnabled,
+                restartEnabled());
     }
 
     private int packColorMask() {
@@ -1017,7 +1260,7 @@ public final class ActiniumGLState {
             return 0;
         }
         int hash = 1;
-        int[] buffers = new int[vao.attribs.length];
+        VertexAttrib[] buffers = new VertexAttrib[vao.attribs.length];
         int distinct = 0;
         for (int index = 0; index < vao.attribs.length; index++) {
             VertexAttrib a = vao.attribs[index];
@@ -1028,14 +1271,14 @@ public final class ActiniumGLState {
 
             int binding = -1;
             for (int i = 0; i < distinct; i++) {
-                if (buffers[i] == a.buffer) {
+                if (buffers[i].sharesBinding(a)) {
                     binding = i;
                     break;
                 }
             }
             if (binding < 0) {
                 binding = distinct;
-                buffers[distinct++] = a.buffer;
+                buffers[distinct++] = a;
             }
 
             hash = hash * 31 + binding;
@@ -1055,6 +1298,7 @@ public final class ActiniumGLState {
             boolean blend, int blendSrcRgb, int blendDstRgb, int blendSrcAlpha, int blendDstAlpha, int blendEq,
             boolean depthTest, boolean depthWrite, int depthFunc,
             boolean cull, int cullFace, int frontFace, int polygonMode,
-            int colorMask, int vertexLayout, java.util.List<Integer> bufferState) {
+            int colorMask, int vertexLayout, java.util.List<Integer> bufferState,
+            int blendEqAlpha, StencilOps stencil, int logicOp, boolean depthBias, boolean depthClamp, boolean restart) {
     }
 }

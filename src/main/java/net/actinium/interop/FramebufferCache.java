@@ -394,14 +394,16 @@ final class FramebufferCache {
         transition(cmd, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 
-    static void copyImage(VkCommandBuffer cmd, ActiniumGLState.GLTexture source, ActiniumGLState.GLTexture destination,
-                          int sourceX, int sourceY, int destinationX, int destinationY, int width, int height) {
+    static void copyImage(VkCommandBuffer cmd, ActiniumGLState.GLTexture source, int sourceLevel,
+                          ActiniumGLState.GLTexture destination, int destinationLevel, int sourceX, int sourceY, int destinationX, int destinationY, int width, int height) {
         if (source == null || destination == null || source == destination || source.vkImage == VK_NULL_HANDLE
                 || destination.vkImage == VK_NULL_HANDLE) {
             return;
         }
-        int w = Math.min(width, Math.min(source.width - sourceX, destination.width - destinationX));
-        int h = Math.min(height, Math.min(source.height - sourceY, destination.height - destinationY));
+        int w = Math.min(width, Math.min(Math.max(1, source.width >> sourceLevel) - sourceX,
+                Math.max(1, destination.width >> destinationLevel) - destinationX));
+        int h = Math.min(height, Math.min(Math.max(1, source.height >> sourceLevel) - sourceY,
+                Math.max(1, destination.height >> destinationLevel) - destinationY));
         if (w <= 0 || h <= 0 || sourceX < 0 || sourceY < 0 || destinationX < 0 || destinationY < 0) {
             return;
         }
@@ -411,10 +413,10 @@ final class FramebufferCache {
         transition(cmd, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkImageCopy.Buffer region = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
-            region.srcSubresource().aspectMask(TextureUploader.aspect(source.internalFormat)).mipLevel(source.baseLevel)
+            region.srcSubresource().aspectMask(TextureUploader.aspect(source.internalFormat)).mipLevel(source.baseLevel + sourceLevel)
                     .baseArrayLayer(source.baseLayer).layerCount(1);
             region.srcOffset().set(sourceX, sourceY, 0);
-            region.dstSubresource().aspectMask(TextureUploader.aspect(destination.internalFormat)).mipLevel(destination.baseLevel)
+            region.dstSubresource().aspectMask(TextureUploader.aspect(destination.internalFormat)).mipLevel(destination.baseLevel + destinationLevel)
                     .baseArrayLayer(destination.baseLayer).layerCount(1);
             region.dstOffset().set(destinationX, destinationY, 0);
             region.extent().set(w, h, 1);
@@ -506,7 +508,7 @@ final class FramebufferCache {
         return Math.max(0, Math.min(value, max));
     }
 
-    private static void transition(VkCommandBuffer cmd, ActiniumGLState.GLTexture texture, int requested) {
+    static void transition(VkCommandBuffer cmd, ActiniumGLState.GLTexture texture, int requested) {
         int layout = texture != null && texture.storageGeneral && requested == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                 ? VK_IMAGE_LAYOUT_GENERAL : requested;
         if (texture == null || texture.vkImage == VK_NULL_HANDLE || texture.currentLayout == layout) {
@@ -562,6 +564,17 @@ final class FramebufferCache {
                 }
                 return true;
             });
+        }
+    }
+
+    static void forget(int name) {
+        VulkanBackend ctx = VulkanBackend.get();
+        ArrayDeque<Target> targets = CACHE.remove(name);
+        if (targets == null || ctx == null) {
+            return;
+        }
+        for (Target target : targets) {
+            DeferredDestroy.run(() -> vkDestroyFramebuffer(ctx.device(), target.framebuffer(), null));
         }
     }
 

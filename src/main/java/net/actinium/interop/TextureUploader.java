@@ -25,6 +25,14 @@ final class TextureUploader {
         return aspect(vkFormat) != VK_IMAGE_ASPECT_COLOR_BIT;
     }
 
+    static int sampledAspect(int vkFormat) {
+        return isDepth(vkFormat) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    }
+
+    static boolean hasStencil(int vkFormat) {
+        return (aspect(vkFormat) & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+    }
+
     static int aspect(int vkFormat) {
         return switch (vkFormat) {
             case VK_FORMAT_D16_UNORM, VK_FORMAT_X8_D24_UNORM_PACK32, VK_FORMAT_D32_SFLOAT -> VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -117,14 +125,14 @@ final class TextureUploader {
                     .viewType(VK_IMAGE_VIEW_TYPE_2D)
                     .format(vkFormat);
             viewInfo.subresourceRange()
-                    .aspectMask(aspect(vkFormat))
+                    .aspectMask(sampledAspect(vkFormat))
                     .baseMipLevel(0).levelCount(levels)
                     .baseArrayLayer(0).layerCount(1);
             LongBuffer pView = stack.mallocLong(1);
             vkCreateImageView(ctx.device(), viewInfo, null, pView);
             texture.vkImageView = pView.get(0);
-            if (levels > 1) {
-                viewInfo.subresourceRange().levelCount(1);
+            if (levels > 1 || hasStencil(vkFormat)) {
+                viewInfo.subresourceRange().aspectMask(aspect(vkFormat)).levelCount(1);
                 vkCreateImageView(ctx.device(), viewInfo, null, pView);
                 texture.attachmentView = pView.get(0);
             }
@@ -328,11 +336,49 @@ final class TextureUploader {
         if (eightBitColour(vkFormat)) {
             return GLPixelConverter.toRGBA8(pixels, width, height, format, type);
         }
-        long expected = (long) width * height * net.vulkanmod.gl.TypedImage.texelBytes(vkFormat);
-        if (pixels.remaining() < expected) {
+        int texel = net.vulkanmod.gl.TypedImage.texelBytes(vkFormat);
+        int pixel = GLPixelConverter.bytesPerPixel(format, type);
+        int stride = GLPixelConverter.rowStride(width, format, type);
+        int start = GLPixelConverter.startOffset(width, format, type);
+        if (pixels.remaining() < start + (long) (height - 1) * stride + (long) width * pixel) {
             return null;
         }
-        return pixels.slice(pixels.position(), (int) expected);
+        boolean direct = PixelCodec.sameLayout(vkFormat, format, type) || !PixelCodec.supports(vkFormat) && pixel == texel;
+        if (direct && start == 0 && stride == width * texel) {
+            return pixels.slice(pixels.position(), width * height * texel);
+        }
+        if (!direct && !PixelCodec.supports(vkFormat)) {
+            return null;
+        }
+        ByteBuffer out = scratch(width * height * texel);
+        long source = org.lwjgl.system.MemoryUtil.memAddress(pixels) + start;
+        long target = org.lwjgl.system.MemoryUtil.memAddress(out);
+        float[] colour = new float[4];
+        for (int row = 0; row < height; row++) {
+            long from = source + (long) row * stride;
+            long to = target + (long) row * width * texel;
+            if (direct) {
+                org.lwjgl.system.MemoryUtil.memCopy(from, to, (long) width * texel);
+                continue;
+            }
+            for (int column = 0; column < width; column++) {
+                if (!PixelCodec.loadGL(format, type, from + (long) column * pixel, colour)) {
+                    return null;
+                }
+                PixelCodec.store(vkFormat, to + (long) column * texel, colour);
+            }
+        }
+        return out;
+    }
+
+    private static ByteBuffer scratch;
+
+    private static ByteBuffer scratch(int bytes) {
+        if (scratch == null || scratch.capacity() < bytes) {
+            org.lwjgl.system.MemoryUtil.memFree(scratch);
+            scratch = org.lwjgl.system.MemoryUtil.memAlloc(Math.max(bytes, 64 * 1024));
+        }
+        return scratch.clear().limit(bytes);
     }
 
     private static int format(int glInternalFormat) {

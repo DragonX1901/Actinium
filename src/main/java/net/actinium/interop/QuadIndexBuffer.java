@@ -39,7 +39,7 @@ final class QuadIndexBuffer {
 
     private static void grow(VulkanBackend ctx, int quads) {
         if (buffer != VK_NULL_HANDLE) {
-            Vma.vmaDestroyBuffer(ctx.allocator(), buffer, allocation);
+            DeferredDestroy.buffer(buffer, allocation);
         }
 
         int indexCount = quads * 6;
