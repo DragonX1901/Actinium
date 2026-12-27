@@ -8,7 +8,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import net.vulkanmod.vulkan.Renderer;
-import net.vulkanmod.vulkan.device.DeviceManager;
 import net.vulkanmod.vulkan.memory.MemoryManager;
 import net.vulkanmod.vulkan.memory.buffer.Buffer;
 import net.vulkanmod.vulkan.shader.DispatchPipeline;
@@ -247,14 +246,8 @@ public class VkGlBuffer {
 
    public void awaitGpuWrites() {
       if (this.pinned != null && isPending(this.lastWrite, this.lastWriteFrame)) {
-         Renderer renderer = Renderer.getInstance();
-         if (renderer.flushFrame()) {
-            renderer.resumeAfterFlush();
-         } else {
-            VK10.vkDeviceWaitIdle(DeviceManager.vkDevice);
-         }
-
-         finishedUses = uses;
+         Renderer.getInstance().awaitFrame(this.lastWriteFrame);
+         finishedUses = Math.max(finishedUses, this.lastWrite);
       }
    }
 

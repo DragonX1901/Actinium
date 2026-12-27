@@ -353,37 +353,21 @@ public class VulkanImage {
 
    public void readOnlyLayout() {
       if ((this.currentLayout != 5 || !this.childrenInSync()) && !this.readableInPlace()) {
-         boolean resume = Renderer.getInstance().getBoundRenderPass() != null && this.isUsedInFrameSegment()
-            && Renderer.getInstance().flushFrame();
-         MemoryStack stack = MemoryStack.stackPush();
+         this.transitionForShader(5);
+      }
+   }
 
-         try {
-            if (Renderer.getInstance().getBoundRenderPass() != null) {
-               CommandPool.CommandBuffer commandBuffer = ImageUploadHelper.INSTANCE.getOrStartCommandBuffer();
-               VkCommandBuffer vkCommandBuffer = commandBuffer.getHandle();
-               this.readOnlyLayout(stack, vkCommandBuffer);
-            } else {
-               this.readOnlyLayout(stack, Renderer.getCommandBuffer());
-            }
-         } catch (Throwable var5) {
-            if (stack != null) {
-               try {
-                  stack.close();
-               } catch (Throwable var4) {
-                  var5.addSuppressed(var4);
-               }
-            }
-
-            throw var5;
-         }
-
-         if (stack != null) {
-            stack.close();
-         }
-
-         if (resume) {
-            Renderer.getInstance().resumeAfterFlush();
-            Renderer.getInstance().markDepthReadable(this);
+   private void transitionForShader(int layout) {
+      Renderer renderer = Renderer.getInstance();
+      try (MemoryStack stack = MemoryStack.stackPush()) {
+         if (renderer.getBoundRenderPass() == null) {
+            this.transitionImageLayout(stack, Renderer.getCommandBuffer(), layout);
+         } else if (!this.isUsedInFrameSegment()) {
+            this.transitionImageLayout(stack, ImageUploadHelper.INSTANCE.getOrStartCommandBuffer().getHandle(), layout);
+         } else {
+            this.transitionImageLayout(stack, renderer.pauseRenderPass(), layout);
+            renderer.resumeAfterFlush();
+            renderer.markDepthReadable(this);
          }
       }
    }
@@ -408,21 +392,8 @@ public class VulkanImage {
    }
 
    public void generalLayout() {
-      if (this.currentLayout == 1 && this.childrenInSync()) {
-         return;
-      }
-
-      boolean resume = Renderer.getInstance().getBoundRenderPass() != null && this.isUsedInFrameSegment() && Renderer.getInstance().flushFrame();
-      try (MemoryStack stack = MemoryStack.stackPush()) {
-         if (Renderer.getInstance().getBoundRenderPass() != null) {
-            this.transitionImageLayout(stack, ImageUploadHelper.INSTANCE.getOrStartCommandBuffer().getHandle(), 1);
-         } else {
-            this.transitionImageLayout(stack, Renderer.getCommandBuffer(), 1);
-         }
-      }
-
-      if (resume) {
-         Renderer.getInstance().resumeAfterFlush();
+      if (this.currentLayout != 1 || !this.childrenInSync()) {
+         this.transitionForShader(1);
       }
    }
 

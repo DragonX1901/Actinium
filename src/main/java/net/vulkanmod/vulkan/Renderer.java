@@ -83,6 +83,7 @@ public class Renderer {
    private VkCommandBuffer currentCmdBuffer;
    private boolean recordingCmds = false;
    private long frameSegment;
+   private long[] frameNumbers;
    private static long commandBufferGeneration;
    private boolean acquireWaited;
    private long flushFence;
@@ -207,6 +208,7 @@ public class Renderer {
       this.renderFinishedSemaphores = new ArrayList<>(swapChainImages);
       this.imageAvailableSemaphores = new ArrayList<>(this.framesNum);
       this.inFlightFences = new ArrayList<>(this.framesNum);
+      this.frameNumbers = new long[this.framesNum];
       MemoryStack stack = MemoryStack.stackPush();
 
       try {
@@ -284,6 +286,7 @@ public class Renderer {
       p.push("Begin_rendering");
       this.submitUploads();
       MemoryManager.getInstance().initFrame(currentFrame);
+      this.frameNumbers[currentFrame] = MemoryManager.getFrameNumber();
       this.drawer.setCurrentFrame(currentFrame);
       Vulkan.getStagingBuffers().beginFrame(currentFrame);
       this.preInitFrame();
@@ -530,6 +533,20 @@ public class Renderer {
 
       ImageUploadHelper.INSTANCE.submitCommands();
       return false;
+   }
+
+   public void awaitFrame(long frameNumber) {
+      if (this.recordingCmds && frameNumber == MemoryManager.getFrameNumber()) {
+         this.flushFrame();
+         this.resumeAfterFlush();
+         return;
+      }
+
+      for (int i = 0; i < this.framesNum; i++) {
+         if (this.frameNumbers[i] == frameNumber) {
+            VK10.vkWaitForFences(device, this.inFlightFences.get(i), true, -1L);
+         }
+      }
    }
 
    public boolean flushFrame() {
