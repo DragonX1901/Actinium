@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**Fixed**
+- The game crashed while loading with Polytone (#3)
+- With Polytone, text and item icons were drawn with the wrong texture. Binding a texture just to change its settings no longer replaces the one Minecraft is about to draw with, which could affect other mods too
+- Mods can use texture units up to 79. Before, anything above 11 was ignored and filled the log with warnings
+
 ## 0.5.3-alpha
 
 **Faster**

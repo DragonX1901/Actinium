@@ -7,6 +7,7 @@ import net.actinium.interop.GLPixelConverter;
 import net.actinium.interop.PixelTransfer;
 import net.vulkanmod.Initializer;
 import net.vulkanmod.render.texture.ImageUploadHelper;
+import net.vulkanmod.vulkan.VRenderSystem;
 import net.vulkanmod.vulkan.memory.MemoryManager;
 import net.vulkanmod.vulkan.texture.ImageUtil;
 import net.vulkanmod.vulkan.texture.SamplerManager;
@@ -59,6 +60,8 @@ public class VkGlTexture {
                VTextureSelector.bindTexture(activeTexture, vulkanImage);
             }
          }
+
+         VRenderSystem.setShaderTexture(activeTexture, id);
       }
    }
 

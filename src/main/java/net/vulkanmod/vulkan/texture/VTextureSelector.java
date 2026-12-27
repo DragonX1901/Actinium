@@ -11,9 +11,9 @@ import net.vulkanmod.vulkan.shader.descriptor.ImageDescriptor;
 import org.lwjgl.system.MemoryUtil;
 
 public abstract class VTextureSelector {
-   public static final int SIZE = 12;
-   private static final VulkanImage[] boundTextures = new VulkanImage[12];
-   private static final int[] levels = new int[12];
+   public static final int SIZE = 80;
+   private static final VulkanImage[] boundTextures = new VulkanImage[SIZE];
+   private static final int[] levels = new int[SIZE];
    private static final VulkanImage whiteTexture = VulkanImage.createWhiteTexture();
    private static int activeTexture = 0;
 
@@ -22,11 +22,11 @@ public abstract class VTextureSelector {
    }
 
    public static void bindTexture(int i, VulkanImage texture) {
-      if (i >= 0 && i < 12) {
+      if (i >= 0 && i < SIZE) {
          boundTextures[i] = texture;
          levels[i] = -1;
       } else {
-         Initializer.LOGGER.error(String.format("On Texture binding: index %d out of range [0, %d]", i, 11));
+         Initializer.LOGGER.error(String.format("On Texture binding: index %d out of range [0, %d]", i, SIZE - 1));
       }
    }
 
@@ -35,7 +35,7 @@ public abstract class VTextureSelector {
          boundTextures[i] = texture;
          levels[i] = level;
       } else {
-         Initializer.LOGGER.error(String.format("On Texture binding: index %d out of range [0, %d]", i, 11));
+         Initializer.LOGGER.error(String.format("On Texture binding: index %d out of range [0, %d]", i, 7));
       }
    }
 
@@ -105,8 +105,8 @@ public abstract class VTextureSelector {
    }
 
    public static void setActiveTexture(int activeTexture) {
-      if (activeTexture < 0 || activeTexture >= 12) {
-         Initializer.LOGGER.error(String.format("On Texture binding: index %d out of range [0, %d]", activeTexture, 11));
+      if (activeTexture < 0 || activeTexture >= SIZE) {
+         Initializer.LOGGER.error(String.format("On Texture binding: index %d out of range [0, %d]", activeTexture, SIZE - 1));
       }
 
       VTextureSelector.activeTexture = activeTexture;

@@ -1,6 +1,7 @@
 package net.vulkanmod.vulkan;
 
 import com.mojang.blaze3d.platform.Window;
+import com.mojang.blaze3d.systems.RenderSystem;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import net.minecraft.client.Minecraft;
@@ -293,15 +294,19 @@ public abstract class VRenderSystem {
    }
 
    public static void setShaderTexture(int i, int glId) {
-      shaderGlTextures[i] = glId;
-      VkGlTexture glTexture = VkGlTexture.getTexture(glId);
-      if (glTexture != null) {
-         glTexture.getVulkanImage();
-      } else {
-         VulkanImage image = null;
+      if (i >= 0 && i < shaderGlTextures.length) {
+         shaderGlTextures[i] = glId;
+         shaderImages[i] = null;
       }
+   }
 
-      setShaderTexture(i, null);
+   public static void restoreShaderTextures() {
+      for (int i = 0; i < shaderGlTextures.length; i++) {
+         int glId = RenderSystem.getShaderTexture(i);
+         if (shaderGlTextures[i] != glId) {
+            setShaderTexture(i, glId);
+         }
+      }
    }
 
    public static void setShaderTexture(int i, VulkanImage image) {

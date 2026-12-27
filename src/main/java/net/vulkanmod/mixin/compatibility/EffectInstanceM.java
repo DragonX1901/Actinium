@@ -121,7 +121,7 @@ public class EffectInstanceM {
       )
    )
    private EffectProgram redirectShader(ResourceProvider resourceProvider, Type type, String string) {
-      return null;
+      return new EffectProgram(type, -1, string);
    }
 
    @Overwrite

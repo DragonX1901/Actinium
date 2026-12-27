@@ -278,13 +278,10 @@ public final class GlLayerSelfTest {
         com.mojang.blaze3d.systems.RenderSystem.disableBlend();
         com.mojang.blaze3d.systems.RenderSystem.setShader(
                 net.minecraft.client.renderer.GameRenderer::getPositionTexShader);
-        if (Boolean.getBoolean("actinium.selfTestGlBind")) {
-            com.mojang.blaze3d.platform.GlStateManager._activeTexture(0x84C0);
-            com.mojang.blaze3d.platform.GlStateManager._bindTexture(target.getColorTextureId());
-        } else {
-            com.mojang.blaze3d.systems.RenderSystem.setShaderTexture(0,
-                    target.getColorTextureId());
-        }
+        com.mojang.blaze3d.systems.RenderSystem.setShaderTexture(0, target.getColorTextureId());
+        com.mojang.blaze3d.platform.GlStateManager._activeTexture(0x84C0);
+        com.mojang.blaze3d.platform.GlStateManager._bindTexture(
+                net.minecraft.client.renderer.texture.MissingTextureAtlasSprite.getTexture().getId());
         com.mojang.blaze3d.systems.RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
 
         com.mojang.blaze3d.vertex.BufferBuilder builder =

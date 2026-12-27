@@ -110,9 +110,6 @@ neoForge {
             //   ./gradlew runClient -PglSelfTest
             // Most of those paths are ones no installed mod happens to take, so a run that
             // reaches a world proves nothing about them. This makes the calls directly.
-            if (project.hasProperty("selfTestGlBind")) {
-                systemProperty("actinium.selfTestGlBind", "true")
-            }
             if (project.hasProperty("dumpTargets")) {
                 systemProperty("actinium.dumpTargets", "true")
             }

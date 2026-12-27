@@ -205,7 +205,7 @@ public abstract class ShaderInstanceM implements ShaderMixed {
             this.fsName = path;
       }
 
-      return null;
+      return new Program(type, -1, name);
    }
 
    @Redirect(method = "<init>(Lnet/minecraft/server/packs/resources/ResourceProvider;Lnet/minecraft/resources/ResourceLocation;Lcom/mojang/blaze3d/vertex/VertexFormat;)V", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/shaders/Uniform;glBindAttribLocation(IILjava/lang/CharSequence;)V"))
@@ -249,10 +249,11 @@ public abstract class ShaderInstanceM implements ShaderMixed {
                }
 
                if (texId != -1) {
-                  RenderSystem.setShaderTexture(j, texId);
                   if (this.glProgram) {
                      RenderSystem.activeTexture(33984 + j);
                      RenderSystem.bindTexture(texId);
+                  } else {
+                     VRenderSystem.setShaderTexture(j, texId);
                   }
                }
             }
@@ -281,6 +282,7 @@ public abstract class ShaderInstanceM implements ShaderMixed {
 
    @Overwrite
    public void setDefaultUniforms(Mode mode, Matrix4f modelView, Matrix4f projection, Window window) {
+      VRenderSystem.restoreShaderTextures();
       if (this.doUniformUpdate) {
          if (this.glProgram) {
             for (int i = 0; i < 12; i++) {

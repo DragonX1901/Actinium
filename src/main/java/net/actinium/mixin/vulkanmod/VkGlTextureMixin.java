@@ -46,11 +46,6 @@ public abstract class VkGlTextureMixin {
         }
     }
 
-    @Inject(method = "bindTexture", at = @At("TAIL"), remap = false, require = 0)
-    private static void actinium$mirrorBindToSampler(int id, CallbackInfo ci) {
-        net.actinium.gl.GlTextures.mirror(id);
-    }
-
     @Inject(method = "generateMipmap", at = @At("HEAD"), cancellable = true, remap = false, require = 0)
     private static void actinium$generateMipmap(int target, CallbackInfo ci) {
         ci.cancel();

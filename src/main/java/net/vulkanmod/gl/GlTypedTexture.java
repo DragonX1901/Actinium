@@ -5,6 +5,7 @@ import java.nio.LongBuffer;
 import net.vulkanmod.vulkan.device.DeviceManager;
 import net.vulkanmod.vulkan.queue.Queue;
 import net.vulkanmod.vulkan.texture.SamplerManager;
+import net.vulkanmod.vulkan.texture.VTextureSelector;
 import net.vulkanmod.vulkan.texture.VulkanImage;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
@@ -19,7 +20,7 @@ import org.lwjgl.vulkan.VkSubmitInfo;
 import static org.lwjgl.vulkan.VK10.*;
 
 public final class GlTypedTexture extends TypedImage {
-   private static final int UNITS = 16;
+   private static final int UNITS = VTextureSelector.SIZE;
    private static final Int2ObjectOpenHashMap<GlTypedTexture> TEXTURES = new Int2ObjectOpenHashMap<>();
    private static final Int2ObjectOpenHashMap<int[]> BOUND = new Int2ObjectOpenHashMap<>();
    private static final Int2ObjectOpenHashMap<GlTypedTexture> DUMMIES = new Int2ObjectOpenHashMap<>();

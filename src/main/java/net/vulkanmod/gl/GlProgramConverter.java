@@ -50,7 +50,7 @@ public final class GlProgramConverter {
    private static final int ELEMENT_BITS = 10;
    private static final int ELEMENT_MASK = (1 << ELEMENT_BITS) - 1;
    private static final int STAGES = 63;
-   private static final int TEXTURE_UNITS = 12;
+   private static final int TEXTURE_UNITS = VTextureSelector.SIZE;
    private static final int GL_UNSIGNED_SHORT = 0x1403;
    private static final int GL_UNSIGNED_INT = 0x1405;
    private static ByteBuffer instanceScratch;
