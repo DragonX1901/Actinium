@@ -227,6 +227,24 @@ public final class ActiniumGL {
         translator().multiDrawElementsBaseVertex(mode, counts, type, indices, drawCount, baseVertices);
     }
 
+    public static int[] stateIntegers(int name) {
+        Integer single = stateInteger(name);
+        return single != null ? new int[]{single} : state().query(name);
+    }
+
+    public static float[] stateFloats(int name) {
+        float[] floats = state().queryFloats(name);
+        int[] values = floats != null ? null : stateIntegers(name);
+        if (values == null) {
+            return floats;
+        }
+        floats = new float[values.length];
+        for (int i = 0; i < values.length; i++) {
+            floats[i] = values[i];
+        }
+        return floats;
+    }
+
     public static Integer stateInteger(int name) {
         ActiniumGLState state = state();
         return switch (name) {

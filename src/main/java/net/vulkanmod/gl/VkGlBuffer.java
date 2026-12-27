@@ -123,6 +123,15 @@ public class VkGlBuffer {
       return pixelUnpackBufferBound;
    }
 
+   public static long packAddress(long pixels, long size) {
+      if (pixelPackBufferBound == null) {
+         return pixels;
+      }
+
+      ByteBuffer data = pixelPackBufferBound.data;
+      return data != null && pixels >= 0L && pixels + size <= data.capacity() ? MemoryUtil.memAddress0(data) + pixels : 0L;
+   }
+
    public static VkGlBuffer getPixelPackBufferBound() {
       return pixelPackBufferBound;
    }

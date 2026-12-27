@@ -11,8 +11,10 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntFunction;
 import java.util.Set;
 import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
+import net.actinium.core.GlslPatcher;
 import net.vulkanmod.gl.shader.GlslTranslator;
 import net.vulkanmod.gl.shader.InputLayout;
 import net.vulkanmod.gl.shader.LegacyUniform;
@@ -146,13 +148,17 @@ public final class GlProgramConverter {
    public static GlProgramConverter link(int programId, String vertexSource, String geometrySource, String fragmentSource, Map<String, Integer> attributeBindings) {
       GlslTranslator translation = GlslTranslator.translate(vertexSource, geometrySource, fragmentSource, attributeBindings);
       String label = "gl_program_" + programId;
-      compile(label + ".vsh", translation.vertexSource((InputLayout)null), SPIRVUtils.ShaderKind.VERTEX_SHADER);
+      compile(label + ".vsh", vertexSource(translation, translation.vertexSource((InputLayout)null)), SPIRVUtils.ShaderKind.VERTEX_SHADER);
       if (translation.hasGeometry()) {
-         compile(label + ".gsh", translation.geometrySource(), SPIRVUtils.ShaderKind.GEOMETRY_SHADER);
+         compile(label + ".gsh", GlslPatcher.remapGeometryDepth(translation.geometrySource()), SPIRVUtils.ShaderKind.GEOMETRY_SHADER);
       }
 
       compile(label + ".fsh", translation.fragmentSource(), SPIRVUtils.ShaderKind.FRAGMENT_SHADER);
       return new GlProgramConverter(programId, translation);
+   }
+
+   private static String vertexSource(GlslTranslator translation, String source) {
+      return translation.hasGeometry() ? source : GlslPatcher.remapDepthRange(source);
    }
 
    private static void compile(String label, String source, SPIRVUtils.ShaderKind kind) {
@@ -651,19 +657,30 @@ public final class GlProgramConverter {
       return pipeline != null && this.bindPipeline(pipeline, mode.asGLMode);
    }
 
-   public void drawArrays(VkGlVertexArray array, int mode, int first, int count) {
-      if (!this.closed) {
-         this.drawPacked(GlVertexPacker.packArrays(array, mode, first, count));
+   public void drawArrays(VkGlVertexArray array, int mode, int first, int count, int instances) {
+      this.drawInstances(array, instances, instance -> GlVertexPacker.packArrays(array, mode, first, count, instance));
+   }
+
+   public void drawElements(VkGlVertexArray array, int mode, int count, int type, long indices, int baseVertex, int instances) {
+      this.drawInstances(array, instances, instance -> GlVertexPacker.pack(array, mode, count, type, indices, baseVertex, instance));
+   }
+
+   private void drawInstances(VkGlVertexArray array, int instances, IntFunction<GlVertexPacker.Packed> packer) {
+      if (this.closed) {
+         return;
+      }
+
+      if (instances == 1 || !array.hasInstancedAttributes()) {
+         this.drawPacked(packer.apply(0), instances, 0);
+         return;
+      }
+
+      for (int instance = 0; instance < instances; instance++) {
+         this.drawPacked(packer.apply(instance), 1, instance);
       }
    }
 
-   public void drawElements(VkGlVertexArray array, int mode, int count, int type, long indices) {
-      if (!this.closed) {
-         this.drawPacked(GlVertexPacker.pack(array, mode, count, type, indices));
-      }
-   }
-
-   private void drawPacked(GlVertexPacker.Packed packed) {
+   private void drawPacked(GlVertexPacker.Packed packed, int instances, int firstInstance) {
       if (packed == null) {
          return;
       }
@@ -671,7 +688,8 @@ public final class GlProgramConverter {
       try {
          GraphicsPipeline pipeline = this.pipeline(packed.key(), null, packed);
          if (pipeline != null && this.bindPipeline(pipeline, packed.topology())) {
-            Renderer.getDrawer().drawRaw(packed.vertices(), packed.vertexBytes(), packed.indices(), packed.indexCount(), packed.wideIndices());
+            Renderer.getDrawer().drawRaw(packed.vertices(), packed.vertexBytes(), packed.indices(), packed.indexCount(), packed.wideIndices(),
+               instances, firstInstance);
          }
       } finally {
          packed.free();
@@ -736,7 +754,8 @@ public final class GlProgramConverter {
          return pipeline;
       }
 
-      String vertexSource = raw != null ? this.translation.vertexSource(InputLayout.raw(raw.kinds())) : this.translation.vertexSource(format);
+      String vertexSource = vertexSource(this.translation,
+         raw != null ? this.translation.vertexSource(InputLayout.raw(raw.kinds())) : this.translation.vertexSource(format));
       try {
          Pipeline.Builder builder = new Pipeline.Builder(format, "gl_program_" + this.programId);
          if (raw != null) {
@@ -786,7 +805,7 @@ public final class GlProgramConverter {
          builder.setShaderSrc(SPIRVUtils.ShaderKind.VERTEX_SHADER, vertexSource);
          builder.setShaderSrc(SPIRVUtils.ShaderKind.FRAGMENT_SHADER, this.translation.fragmentSource());
          if (this.translation.hasGeometry()) {
-            builder.setShaderSrc(SPIRVUtils.ShaderKind.GEOMETRY_SHADER, this.translation.geometrySource());
+            builder.setShaderSrc(SPIRVUtils.ShaderKind.GEOMETRY_SHADER, GlslPatcher.remapGeometryDepth(this.translation.geometrySource()));
          }
 
          pipeline = builder.createGraphicsPipeline();
@@ -809,16 +828,16 @@ public final class GlProgramConverter {
          int offset = this.translation.legacyOffset(uniform);
          switch (uniform) {
             case MODEL_VIEW -> this.putMatrix(offset, this.load(VRenderSystem.getModelViewMatrix()));
-            case PROJECTION -> this.putMatrix(offset, this.load(VRenderSystem.getProjectionMatrix()));
+            case PROJECTION -> this.putMatrix(offset, this.scratch.set(VRenderSystem.getGlProjection()));
             case MVP -> this.putMatrix(offset, this.mvp());
             case MODEL_VIEW_INVERSE -> this.putMatrix(offset, this.load(VRenderSystem.getModelViewMatrix()).invert());
-            case PROJECTION_INVERSE -> this.putMatrix(offset, this.load(VRenderSystem.getProjectionMatrix()).invert());
+            case PROJECTION_INVERSE -> this.putMatrix(offset, this.scratch.set(VRenderSystem.getGlProjection()).invert());
             case MVP_INVERSE -> this.putMatrix(offset, this.mvp().invert());
             case MODEL_VIEW_TRANSPOSE -> this.putMatrix(offset, this.load(VRenderSystem.getModelViewMatrix()).transpose());
-            case PROJECTION_TRANSPOSE -> this.putMatrix(offset, this.load(VRenderSystem.getProjectionMatrix()).transpose());
+            case PROJECTION_TRANSPOSE -> this.putMatrix(offset, this.scratch.set(VRenderSystem.getGlProjection()).transpose());
             case MVP_TRANSPOSE -> this.putMatrix(offset, this.mvp().transpose());
             case MODEL_VIEW_INVERSE_TRANSPOSE -> this.putMatrix(offset, this.load(VRenderSystem.getModelViewMatrix()).invert().transpose());
-            case PROJECTION_INVERSE_TRANSPOSE -> this.putMatrix(offset, this.load(VRenderSystem.getProjectionMatrix()).invert().transpose());
+            case PROJECTION_INVERSE_TRANSPOSE -> this.putMatrix(offset, this.scratch.set(VRenderSystem.getGlProjection()).invert().transpose());
             case MVP_INVERSE_TRANSPOSE -> this.putMatrix(offset, this.mvp().invert().transpose());
             case NORMAL -> {
                this.normal.set(this.load(VRenderSystem.getModelViewMatrix())).invert().transpose();
@@ -861,7 +880,7 @@ public final class GlProgramConverter {
    }
 
    private Matrix4f mvp() {
-      this.product.set(this.load(VRenderSystem.getProjectionMatrix()));
+      this.product.set(VRenderSystem.getGlProjection());
       return this.product.mul(this.load(VRenderSystem.getModelViewMatrix()));
    }
 

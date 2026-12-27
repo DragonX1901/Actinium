@@ -76,6 +76,7 @@ public abstract class VRenderSystem {
 
    private static final Matrix4f DEPTH_RANGE_REMAP = new Matrix4f().m22(0.5F).m32(0.5F);
    private static final Matrix4f remappedProjection = new Matrix4f();
+   private static final Matrix4f glProjection = new Matrix4f();
 
    public static Matrix4f toVulkanDepthRange(Matrix4f projection, Matrix4f dest) {
       return DEPTH_RANGE_REMAP.mul(projection, dest);
@@ -92,6 +93,7 @@ public abstract class VRenderSystem {
    }
 
    public static void applyProjectionMatrix(Matrix4f mat) {
+      glProjection.set(mat);
       toVulkanDepthRange(mat, remappedProjection).get(projectionMatrix.buffer.asFloatBuffer());
    }
 
@@ -111,6 +113,10 @@ public abstract class VRenderSystem {
 
    public static MappedBuffer getModelViewMatrix() {
       return modelViewMatrix;
+   }
+
+   public static Matrix4f getGlProjection() {
+      return glProjection;
    }
 
    public static MappedBuffer getProjectionMatrix() {
@@ -256,6 +262,10 @@ public abstract class VRenderSystem {
          depthBiasSlope = slope;
          Renderer.setDepthBias(depthBiasConstant, depthBiasSlope);
       }
+   }
+
+   public static boolean isPolygonOffsetEnabled() {
+      return depthBiasEnabled;
    }
 
    public static void enablePolygonOffset() {

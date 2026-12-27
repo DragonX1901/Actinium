@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import java.nio.ByteBuffer;
+import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
@@ -836,6 +837,12 @@ public class Renderer {
       this.lastGraphicsPipeline = pipeline;
    }
 
+   public void clearDrawPipeline() {
+      this.boundPipeline = null;
+      this.boundPipelineHandle = 0L;
+      this.lastGraphicsPipeline = null;
+   }
+
    public Pipeline getDrawPipeline() {
       if (this.boundPipeline == null && this.lastGraphicsPipeline != null && this.recordingCmds) {
          this.bindGraphicsPipeline(this.lastGraphicsPipeline);
@@ -922,6 +929,22 @@ public class Renderer {
       depthBiasSlope = slope;
       VkCommandBuffer commandBuffer = INSTANCE.currentCmdBuffer;
       VK10.vkCmdSetDepthBias(commandBuffer, constant, 0.0F, slope);
+   }
+
+   public static void clearColorAttachment(int slot, FloatBuffer colour) {
+      Framebuffer framebuffer = INSTANCE.boundFramebuffer;
+      if (framebuffer == null || slot < 0 || slot >= framebuffer.getColorSlots().length) {
+         return;
+      }
+
+      try (MemoryStack stack = MemoryStack.stackPush()) {
+         VkClearAttachment.Buffer attachment = VkClearAttachment.calloc(1, stack);
+         attachment.aspectMask(1).colorAttachment(slot);
+         attachment.clearValue().color().float32(colour);
+         VkClearRect.Buffer area = VkClearRect.calloc(1, stack).layerCount(1);
+         area.rect().extent().set(framebuffer.getWidth(), framebuffer.getHeight());
+         VK10.vkCmdClearAttachments(INSTANCE.currentCmdBuffer, attachment, area);
+      }
    }
 
    public static void clearAttachments(int attachments) {

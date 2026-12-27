@@ -83,7 +83,7 @@ final class PixelCodec {
     static int channels(int vkFormat) {
         return switch (vkFormat) {
             case VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM, VK_FORMAT_R16_UNORM, VK_FORMAT_R16_SFLOAT, VK_FORMAT_R32_SFLOAT,
-                 VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT -> 1;
+                 VK_FORMAT_D16_UNORM, VK_FORMAT_X8_D24_UNORM_PACK32, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT -> 1;
             case VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16_SFLOAT,
                  VK_FORMAT_R32G32_SFLOAT -> 2;
             case VK_FORMAT_B10G11R11_UFLOAT_PACK32 -> 3;
@@ -122,9 +122,17 @@ final class PixelCodec {
         return vkFormat == VK_FORMAT_D32_SFLOAT_S8_UINT ? 4 : TypedImage.texelBytes(vkFormat);
     }
 
+    private static boolean depth24(int vkFormat) {
+        return vkFormat == VK_FORMAT_X8_D24_UNORM_PACK32 || vkFormat == VK_FORMAT_D24_UNORM_S8_UINT;
+    }
+
     static void load(int vkFormat, long address, float[] out) {
         out[0] = out[1] = out[2] = 0.0f;
         out[3] = 1.0f;
+        if (depth24(vkFormat)) {
+            out[0] = (float) ((MemoryUtil.memGetInt(address) & 0xFFFFFF) / 16777215.0);
+            return;
+        }
         if (vkFormat == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
             int bits = MemoryUtil.memGetInt(address);
             out[0] = smallFloat(bits & 0x7FF, 6);
@@ -151,6 +159,10 @@ final class PixelCodec {
     }
 
     static void store(int vkFormat, long address, float[] in) {
+        if (depth24(vkFormat)) {
+            MemoryUtil.memPutInt(address, (int) Math.round(Math.clamp((double) in[0], 0.0, 1.0) * 16777215.0));
+            return;
+        }
         if (vkFormat == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
             MemoryUtil.memPutInt(address, packSmall(in[0], 6) | packSmall(in[1], 6) << 11 | packSmall(in[2], 5) << 22);
             return;

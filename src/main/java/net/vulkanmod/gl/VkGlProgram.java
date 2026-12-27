@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.shader.Pipeline;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,6 +51,10 @@ public class VkGlProgram {
       return map.containsKey(id);
    }
 
+   public boolean isRaw() {
+      return this.raw;
+   }
+
    public static GlProgramConverter getBoundConverter() {
       return boundProgram != null ? boundProgram.converter : null;
    }
@@ -69,6 +74,10 @@ public class VkGlProgram {
          if (boundProgram == null) {
             throw new NullPointerException("bound texture is null");
          }
+      }
+
+      if (id == 0) {
+         Renderer.getInstance().clearDrawPipeline();
       }
 
       if (previous != null && previous != boundProgram && previous.deleted) {

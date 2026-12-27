@@ -101,9 +101,10 @@ public abstract class GlUtil {
 
    public static int vulkanFormat(int glInternalFormat) {
       return switch (glInternalFormat) {
-         case 6402, 33190, 36012 -> Vulkan.getDefaultDepthFormat();
+         case 6402, 33189, 33190, 33191, 34041, 35056, 36012, 36013 -> Vulkan.getDefaultDepthFormat();
          case 33639 -> 41;
-         default -> throw new IllegalStateException("Unexpected value: " + glInternalFormat);
+         case 6407, 6408, 32849, 32856 -> 37;
+         default -> TypedImage.vulkanFormat(glInternalFormat);
       };
    }
 

@@ -1223,6 +1223,39 @@ public final class ActiniumGLState {
         return boundDrawFramebuffer;
     }
 
+    public int[] query(int name) {
+        return switch (name) {
+            case 0x0BE1, 0x80C9 -> new int[]{blendSrcRgb};
+            case 0x0BE0, 0x80C8 -> new int[]{blendDstRgb};
+            case 0x80CB -> new int[]{blendSrcAlpha};
+            case 0x80CA -> new int[]{blendDstAlpha};
+            case 0x8009 -> new int[]{blendEquation};
+            case 0x883D -> new int[]{blendEquationAlpha};
+            case 0x0B74 -> new int[]{depthFunc};
+            case 0x0B72 -> new int[]{depthWriteEnabled ? 1 : 0};
+            case 0x0B71 -> new int[]{depthTestEnabled ? 1 : 0};
+            case 0x0BE2 -> new int[]{blendEnabled ? 1 : 0};
+            case 0x0B44 -> new int[]{cullEnabled ? 1 : 0};
+            case 0x0B45 -> new int[]{cullFace};
+            case 0x0C11 -> new int[]{scissorEnabled ? 1 : 0};
+            case 0x0B40 -> new int[]{polygonMode};
+            case 0x0C10 -> scissorBox.clone();
+            case 0x0BA2 -> viewport.clone();
+            case 0x0C23 -> new int[]{colorMask[0] ? 1 : 0, colorMask[1] ? 1 : 0, colorMask[2] ? 1 : 0, colorMask[3] ? 1 : 0};
+            default -> null;
+        };
+    }
+
+    public float[] queryFloats(int name) {
+        return switch (name) {
+            case 0x0C22 -> clearColor.clone();
+            case 0x0B73 -> new float[]{clearDepth};
+            case 0x8005 -> blendColour.clone();
+            case 0x0B70 -> depthRange.clone();
+            default -> null;
+        };
+    }
+
     public boolean blendEnabled() {
         return blendEnabled;
     }

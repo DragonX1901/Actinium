@@ -92,6 +92,7 @@ public class GlStateManagerM {
 
    @Redirect(method = "_viewport", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL11;glViewport(IIII)V"), remap = false)
    private static void _viewport(int x, int y, int width, int height) {
+      VkGlFramebuffer.viewportChanged(height);
       Renderer.setViewport(x, y, width, height);
    }
 

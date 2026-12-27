@@ -15,6 +15,8 @@ public interface ShaderMixed {
 
    GraphicsPipeline getPipeline();
 
+   boolean usesGlProgram();
+
    void setupUniformSuppliers(UBO var1);
 
    Supplier<MappedBuffer> getUniformSupplier(String var1);

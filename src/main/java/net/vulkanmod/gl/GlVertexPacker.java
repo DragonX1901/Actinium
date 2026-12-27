@@ -34,22 +34,31 @@ final class GlVertexPacker {
       }
    }
 
-   static Packed pack(VkGlVertexArray array, int mode, int count, int indexType, long indicesOffset) {
+   static Packed pack(VkGlVertexArray array, int mode, int count, int indexType, long indicesOffset, int baseVertex, int instance) {
       int[] source = readIndices(array, count, indexType, indicesOffset);
-      return source == null ? null : pack(array, mode, source);
+      if (source == null) {
+         return null;
+      }
+
+      if (baseVertex != 0) {
+         for (int i = 0; i < source.length; i++) {
+            source[i] += baseVertex;
+         }
+      }
+
+      return pack(array, mode, source, instance);
    }
 
-   static Packed packArrays(VkGlVertexArray array, int mode, int first, int count) {
+   static Packed packArrays(VkGlVertexArray array, int mode, int first, int count, int instance) {
       int[] source = new int[count];
       for (int i = 0; i < count; i++) {
          source[i] = first + i;
       }
 
-      return pack(array, mode, source);
+      return pack(array, mode, source, instance);
    }
 
-   private static Packed pack(VkGlVertexArray array, int mode, int[] source) {
-
+   private static Packed pack(VkGlVertexArray array, int mode, int[] source, int instance) {
       int topology;
       int[] indices;
       switch (mode) {
@@ -139,6 +148,10 @@ final class GlVertexPacker {
          max = Math.max(max, index);
       }
 
+      if (min < 0) {
+         return null;
+      }
+
       int vertexCount = max - min + 1;
       List<int[]> attributes = new ArrayList<>();
       String[] kinds = new String[VkGlVertexArray.MAX_ATTRIBUTES];
@@ -150,7 +163,7 @@ final class GlVertexPacker {
          }
 
          long base = sourceAddress(attribute);
-         if (base == 0L || !inRange(attribute, max)) {
+         if (base == 0L || !inRange(attribute, attribute.divisor > 0 ? instance / attribute.divisor : max)) {
             continue;
          }
 
@@ -182,7 +195,8 @@ final class GlVertexPacker {
          long base = sourceAddress(attribute);
          int sourceStride = attribute.stride != 0 ? attribute.stride : elementSize(attribute);
          for (int v = 0; v < vertexCount; v++) {
-            long src = base + (long)(v + min) * sourceStride;
+            int element = attribute.divisor > 0 ? instance / attribute.divisor : v + min;
+            long src = base + (long)element * sourceStride;
             long dst = out + (long)v * stride + spec[1];
             convert(attribute, kind, spec[2], src, dst);
          }

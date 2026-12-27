@@ -108,6 +108,10 @@ public class VkGlRenderbuffer {
       texture.vulkanImage = vulkanImage;
    }
 
+   public static int getBoundId() {
+      return boundId;
+   }
+
    public static VkGlRenderbuffer getBound() {
       return bound;
    }

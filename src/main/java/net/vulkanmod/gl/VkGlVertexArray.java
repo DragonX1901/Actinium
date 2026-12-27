@@ -87,18 +87,42 @@ public final class VkGlVertexArray {
       return id == 0 || map.containsKey(id);
    }
 
+   public static void divisor(int index, int divisor) {
+      if (index >= 0 && index < MAX_ATTRIBUTES) {
+         bound.attributes[index].divisor = Math.max(0, divisor);
+      }
+   }
+
    public static void drawArrays(int mode, int first, int count) {
+      drawArrays(mode, first, count, 1);
+   }
+
+   public static void drawArrays(int mode, int first, int count, int instances) {
       GlProgramConverter converter = VkGlProgram.getBoundConverter();
-      if (converter != null && count > 0 && first >= 0) {
-         converter.drawArrays(bound, mode, first, count);
+      if (converter != null && count > 0 && first >= 0 && instances > 0) {
+         converter.drawArrays(bound, mode, first, count, instances);
       }
    }
 
    public static void drawElements(int mode, int count, int type, long indices) {
+      drawElements(mode, count, type, indices, 0, 1);
+   }
+
+   public static void drawElements(int mode, int count, int type, long indices, int baseVertex, int instances) {
       GlProgramConverter converter = VkGlProgram.getBoundConverter();
-      if (converter != null && count > 0) {
-         converter.drawElements(bound, mode, count, type, indices);
+      if (converter != null && count > 0 && instances > 0) {
+         converter.drawElements(bound, mode, count, type, indices, baseVertex, instances);
       }
+   }
+
+   boolean hasInstancedAttributes() {
+      for (Attribute attribute : this.attributes) {
+         if (attribute.enabled && attribute.specified && attribute.divisor > 0) {
+            return true;
+         }
+      }
+
+      return false;
    }
 
    VkGlBuffer elementArray() {
@@ -118,6 +142,7 @@ public final class VkGlVertexArray {
       boolean normalized;
       boolean integer;
       int stride;
+      int divisor;
       long offset;
    }
 }

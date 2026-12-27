@@ -49,6 +49,9 @@ public final class GLRouter {
     private static final Logger LOGGER = LoggerFactory.getLogger("Actinium/GLRouter");
 
     private static final int GL_VIEWPORT = 0x0BA2;
+    private static final int GL_SCISSOR_BOX = 0x0C10;
+    private static final int GL_POLYGON_OFFSET_FILL = 0x8037;
+    private static final int GL_COLOR_LOGIC_OP = 0x0BF2;
     private static final int GL_FRONT_AND_BACK = 0x0408;
     private static final int GL_COLOR = 0x1800;
     private static final int GL_CURRENT_QUERY = 0x8865;
@@ -90,6 +93,8 @@ public final class GLRouter {
     private static long generateMipmap;
     private static long pixelStorei;
     private static long getIntegerv;
+    private static long getBooleanv;
+    private static long getFloatv;
     private static long getError;
     private static final int GL_VIDMEM_TOTAL_NVX = 0x9048;
     private static final int GL_VIDMEM_AVAILABLE_NVX = 0x9049;
@@ -249,6 +254,7 @@ public final class GLRouter {
 
             if (GLContextBridge.setting("glShaderRouting", true)) {
                 installShaderRoutes(capabilities);
+                installStateRoutes(capabilities);
                 shaderRouting = true;
             }
 
@@ -262,6 +268,7 @@ public final class GLRouter {
                     }
                 }
             }
+            hideCapabilities(capabilities, UNSERVED);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             LOGGER.warn("Could not route OpenGL texture calls into the renderer; they stay in the hidden context", e);
             restore(capabilities);
@@ -644,15 +651,9 @@ public final class GLRouter {
                 v, u, s, s, s, s, s, s, s);
         prepare(c, "glReadBuffer", (ret, a) -> net.actinium.interop.ActiniumGL.glReadBuffer(i(a, 0)), v, u);
         prepare(c, "glCheckFramebufferStatus", (ret, a) -> APIUtil.apiClosureRet(ret, 0x8CD5), u, u);
-        long driverGetIntegerv = c.glGetIntegerv;
-        prepare(c, "glGetIntegerv", (ret, a) -> {
-            Integer value = net.actinium.interop.ActiniumGL.stateInteger(i(a, 0));
-            if (value != null) {
-                MemoryUtil.memPutInt(p(a, 1), value);
-            } else {
-                JNI.callPV(i(a, 0), p(a, 1), driverGetIntegerv);
-            }
-        }, v, u, p);
+        getIntegerv = prepare(c, "glGetIntegerv", (ret, a) -> writeIntegers(i(a, 0), ActiniumGL.stateIntegers(i(a, 0)), p(a, 1)), v, u, p);
+        getBooleanv = prepare(c, "glGetBooleanv", (ret, a) -> writeBooleans(i(a, 0), ActiniumGL.stateIntegers(i(a, 0)), p(a, 1)), v, u, p);
+        getFloatv = prepare(c, "glGetFloatv", (ret, a) -> writeFloats(i(a, 0), ActiniumGL.stateFloats(i(a, 0)), p(a, 1)), v, u, p);
         if (net.actinium.ActiniumMixinPlugin.shadersMode()) {
             hideCapabilities(c, "OpenGL44", "OpenGL45", "OpenGL46", "GL_ARB_buffer_storage", "GL_ARB_direct_state_access");
         } else {
@@ -892,6 +893,85 @@ public final class GLRouter {
         LOGGER.info("Hidden from mods so they use calls the renderer translates: {}", String.join(", ", names));
     }
 
+    private static void installStateRoutes(GLCapabilities c) throws ReflectiveOperationException {
+        FFIType v = ffi_type_void;
+        FFIType u = ffi_type_uint32;
+        FFIType s = ffi_type_sint32;
+        FFIType p = ffi_type_pointer;
+        FFIType fl = ffi_type_float;
+        FFIType b = ffi_type_uint8;
+        prepare(c, "glBlendFunc", (ret, a) -> GlStateManager._blendFunc(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glBlendFuncSeparate", (ret, a) -> GlStateManager._blendFuncSeparate(i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, u, u, u, u);
+        prepare(c, "glBlendEquation", (ret, a) -> GlStateManager._blendEquation(i(a, 0)), v, u);
+        prepare(c, "glBlendEquationSeparate", (ret, a) -> GlStateManager._blendEquation(i(a, 0)), v, u, u);
+        prepare(c, "glDepthFunc", (ret, a) -> GlStateManager._depthFunc(i(a, 0)), v, u);
+        prepare(c, "glDepthMask", (ret, a) -> GlStateManager._depthMask((i(a, 0) & 0xFF) != 0), v, b);
+        prepare(c, "glColorMask", (ret, a) -> GlStateManager._colorMask((i(a, 0) & 0xFF) != 0, (i(a, 1) & 0xFF) != 0, (i(a, 2) & 0xFF) != 0, (i(a, 3) & 0xFF) != 0), v, b, b, b, b);
+        prepare(c, "glPolygonMode", (ret, a) -> GlStateManager._polygonMode(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glPolygonOffset", (ret, a) -> GlStateManager._polygonOffset(f(a, 0), f(a, 1)), v, fl, fl);
+        prepare(c, "glLogicOp", (ret, a) -> GlStateManager._logicOp(i(a, 0)), v, u);
+        prepare(c, "glLineWidth", (ret, a) -> VRenderSystem.setLineWidth(f(a, 0)), v, fl);
+        prepare(c, "glClearDepthf", (ret, a) -> VRenderSystem.clearDepth(f(a, 0)), v, fl);
+        prepare(c, "glClearBufferfv", (ret, a) -> GLStateRoutes.clearBuffer(i(a, 0), i(a, 1), p(a, 2)), v, u, s, p);
+        prepare(c, "glClearBufferfi", (ret, a) -> GLStateRoutes.clearDepth(f(a, 2)), v, u, s, fl, s);
+        prepare(c, "glViewport", (ret, a) -> VkGlFramebuffer.viewport(i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, s, s, s, s);
+        getBooleanv = prepare(c, "glGetBooleanv", (ret, a) -> writeBooleans(i(a, 0), GLStateRoutes.query(i(a, 0)), p(a, 1)), v, u, p);
+        getFloatv = prepare(c, "glGetFloatv", (ret, a) -> writeFloats(i(a, 0), GLStateRoutes.queryFloats(i(a, 0)), p(a, 1)), v, u, p);
+        prepare(c, "glGenFramebuffers", (ret, a) -> GLStateRoutes.genFramebuffers(i(a, 0), p(a, 1)), v, s, p);
+        prepare(c, "glDeleteFramebuffers", (ret, a) -> GLStateRoutes.deleteFramebuffers(i(a, 0), p(a, 1)), v, s, p);
+        prepare(c, "glCheckFramebufferStatus", (ret, a) -> APIUtil.apiClosureRet(ret, VkGlFramebuffer.glCheckFramebufferStatus(i(a, 0))), u, u);
+        prepare(c, "glGenRenderbuffers", (ret, a) -> GLStateRoutes.genRenderbuffers(i(a, 0), p(a, 1)), v, s, p);
+        prepare(c, "glDeleteRenderbuffers", (ret, a) -> GLStateRoutes.deleteRenderbuffers(i(a, 0), p(a, 1)), v, s, p);
+        prepare(c, "glBindRenderbuffer", (ret, a) -> GlStateManager._glBindRenderbuffer(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glRenderbufferStorage", (ret, a) -> GlStateManager._glRenderbufferStorage(i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, u, u, s, s);
+        prepare(c, "glRenderbufferStorageMultisample", (ret, a) -> GlStateManager._glRenderbufferStorage(i(a, 0), i(a, 2), i(a, 3), i(a, 4)), v, u, s, u, s, s);
+        prepare(c, "glFramebufferRenderbuffer", (ret, a) -> GLStateRoutes.framebufferRenderbuffer(i(a, 0), i(a, 1), i(a, 3)), v, u, u, u, u);
+        prepare(c, "glReadBuffer", (ret, a) -> { }, v, u);
+        prepare(c, "glReadPixels", (ret, a) -> GLStateRoutes.readPixels(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), p(a, 6)), v, s, s, s, s, u, u, p);
+        prepare(c, "glCopyTexImage2D", (ret, a) -> GLStateRoutes.copyTexImage(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), i(a, 6)), v, u, s, u, s, s, s, s, s);
+        prepare(c, "glCopyTexSubImage2D", (ret, a) -> GLStateRoutes.copyTexSubImage(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4), i(a, 5), i(a, 6), i(a, 7)), v, u, s, s, s, s, s, s, s);
+        prepare(c, "glVertexAttribDivisor", (ret, a) -> VkGlVertexArray.divisor(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glDrawArraysInstanced", (ret, a) -> VkGlVertexArray.drawArrays(i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, u, s, s, s);
+        prepare(c, "glDrawElementsInstanced", (ret, a) -> VkGlVertexArray.drawElements(i(a, 0), i(a, 1), i(a, 2), p(a, 3), 0, i(a, 4)), v, u, s, u, p, s);
+        prepare(c, "glDrawElementsInstancedBaseVertex", (ret, a) -> VkGlVertexArray.drawElements(i(a, 0), i(a, 1), i(a, 2), p(a, 3), i(a, 5), i(a, 4)), v, u, s, u, p, s, s);
+        prepare(c, "glDrawElementsBaseVertex", (ret, a) -> VkGlVertexArray.drawElements(i(a, 0), i(a, 1), i(a, 2), p(a, 3), i(a, 4), 1), v, u, s, u, p, s);
+        prepare(c, "glDrawRangeElements", (ret, a) -> VkGlVertexArray.drawElements(i(a, 0), i(a, 3), i(a, 4), p(a, 5)), v, u, u, u, s, u, p);
+        prepare(c, "glDrawRangeElementsBaseVertex", (ret, a) -> VkGlVertexArray.drawElements(i(a, 0), i(a, 3), i(a, 4), p(a, 5), i(a, 6), 1), v, u, u, u, s, u, p, s);
+        prepare(c, "glMultiDrawArrays", (ret, a) -> GLStateRoutes.multiDrawArrays(i(a, 0), p(a, 1), p(a, 2), i(a, 3)), v, u, p, p, s);
+        prepare(c, "glMultiDrawElements", (ret, a) -> GLStateRoutes.multiDrawElements(i(a, 0), p(a, 1), i(a, 2), p(a, 3), i(a, 4), 0L), v, u, p, u, p, s);
+        prepare(c, "glMultiDrawElementsBaseVertex", (ret, a) -> GLStateRoutes.multiDrawElements(i(a, 0), p(a, 1), i(a, 2), p(a, 3), i(a, 4), p(a, 5)), v, u, p, u, p, s, p);
+    }
+
+    private static void writeIntegers(int name, int[] values, long out) {
+        if (values == null) {
+            JNI.callPV(name, out, getIntegerv);
+            return;
+        }
+        for (int n = 0; n < values.length; n++) {
+            MemoryUtil.memPutInt(out + 4L * n, values[n]);
+        }
+    }
+
+    private static void writeBooleans(int name, int[] values, long out) {
+        if (values == null) {
+            JNI.callPV(name, out, getBooleanv);
+            return;
+        }
+        for (int n = 0; n < values.length; n++) {
+            MemoryUtil.memPutByte(out + n, (byte) (values[n] != 0 ? 1 : 0));
+        }
+    }
+
+    private static void writeFloats(int name, float[] values, long out) {
+        if (values == null) {
+            JNI.callPV(name, out, getFloatv);
+            return;
+        }
+        for (int n = 0; n < values.length; n++) {
+            MemoryUtil.memPutFloat(out + 4L * n, values[n]);
+        }
+    }
+
     private static void installShaderRoutes(GLCapabilities c) throws ReflectiveOperationException {
         FFIType v = ffi_type_void;
         FFIType u = ffi_type_uint32;
@@ -980,6 +1060,14 @@ public final class GLRouter {
         prepare(c, "glDrawArrays", (ret, a) -> VkGlVertexArray.drawArrays(i(a, 0), i(a, 1), i(a, 2)), v, u, s, s);
         prepare(c, "glDrawElements", (ret, a) -> VkGlVertexArray.drawElements(i(a, 0), i(a, 1), i(a, 2), p(a, 3)), v, u, s, u, p);
     }
+
+    private static final String[] UNSERVED = {"OpenGL40", "OpenGL41", "OpenGL42", "OpenGL43", "OpenGL44", "OpenGL45", "OpenGL46",
+            "GL_ARB_direct_state_access", "GL_EXT_direct_state_access", "GL_ARB_clear_texture", "GL_ARB_clear_buffer_object",
+            "GL_ARB_multi_bind", "GL_ARB_tessellation_shader", "GL_ARB_compute_shader", "GL_ARB_draw_indirect", "GL_ARB_multi_draw_indirect",
+            "GL_ARB_separate_shader_objects", "GL_ARB_transform_feedback2", "GL_ARB_transform_feedback3", "GL_ARB_copy_image",
+            "GL_ARB_sparse_buffer", "GL_ARB_sparse_texture", "GL_ARB_bindless_texture", "GL_ARB_vertex_attrib_binding", "GL_ARB_texture_view",
+            "GL_ARB_buffer_storage", "GL_ARB_base_instance", "GL_NV_draw_texture", "GL_NV_mesh_shader", "GL_ARB_gpu_shader_int64",
+            "GL_ARB_vertex_attrib_64bit"};
 
     private static void restore(GLCapabilities capabilities) {
         PointerBuffer table = capabilities.getAddressBuffer();
@@ -1070,6 +1158,20 @@ public final class GLRouter {
                     GlStateManager._disableCull();
                 }
             }
+            case GL_POLYGON_OFFSET_FILL -> {
+                if (on) {
+                    GlStateManager._enablePolygonOffset();
+                } else {
+                    GlStateManager._disablePolygonOffset();
+                }
+            }
+            case GL_COLOR_LOGIC_OP -> {
+                if (on) {
+                    GlStateManager._enableColorLogicOp();
+                } else {
+                    GlStateManager._disableColorLogicOp();
+                }
+            }
             default -> JNI.callV(capability, on ? enable : disable);
         }
     }
@@ -1080,6 +1182,8 @@ public final class GLRouter {
             case GL_BLEND -> GlStateManager.BLEND.mode.enabled;
             case GL_DEPTH_TEST -> GlStateManager.DEPTH.mode.enabled;
             case GL_CULL_FACE -> VRenderSystem.cull;
+            case GL_POLYGON_OFFSET_FILL -> VRenderSystem.isPolygonOffsetEnabled();
+            case GL_COLOR_LOGIC_OP -> VRenderSystem.logicOp;
             default -> JNI.callZ(capability, isEnabled);
         };
     }
@@ -1353,10 +1457,16 @@ public final class GLRouter {
             case GL_TEXTURE_BINDING_2D -> MemoryUtil.memPutInt(out, VkGlTexture.getBoundTextureId());
             case GL_ACTIVE_TEXTURE -> MemoryUtil.memPutInt(out, GL_TEXTURE0 + VkGlTexture.getActiveTexture());
             case GL_VIEWPORT -> {
+                int height = GlStateManager.Viewport.height();
                 MemoryUtil.memPutInt(out, GlStateManager.Viewport.x());
-                MemoryUtil.memPutInt(out + 4, GlStateManager.Viewport.y());
+                MemoryUtil.memPutInt(out + 4, GlStateManager.Viewport.y() + Math.min(0, height));
                 MemoryUtil.memPutInt(out + 8, GlStateManager.Viewport.width());
-                MemoryUtil.memPutInt(out + 12, GlStateManager.Viewport.height());
+                MemoryUtil.memPutInt(out + 12, Math.abs(height));
+            }
+            case GL_SCISSOR_BOX -> {
+                for (int n = 0; n < 4; n++) {
+                    MemoryUtil.memPutInt(out + 4L * n, scissorBox[n]);
+                }
             }
             case GL_DRAW_FRAMEBUFFER_BINDING, GL_READ_FRAMEBUFFER_BINDING -> {
                 VkGlFramebuffer framebuffer = VkGlFramebuffer.getBoundFramebuffer();
@@ -1373,7 +1483,7 @@ public final class GLRouter {
                     MemoryUtil.memPutInt(out, vidmem[slot]);
                 }
             }
-            default -> JNI.callPV(name, out, getIntegerv);
+            default -> writeIntegers(name, shaderRouting ? GLStateRoutes.query(name) : null, out);
         }
     }
 

@@ -1,12 +1,17 @@
 package net.vulkanmod.gl;
 
+import com.mojang.blaze3d.platform.GlStateManager;
 import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
+import java.nio.ByteBuffer;
+import net.actinium.interop.PixelTransfer;
+import net.minecraft.client.Minecraft;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.VRenderSystem;
 import net.vulkanmod.vulkan.framebuffer.Framebuffer;
 import net.vulkanmod.vulkan.framebuffer.RenderPass;
 import net.vulkanmod.vulkan.texture.ImageUtil;
 import net.vulkanmod.vulkan.texture.VulkanImage;
+import org.lwjgl.system.MemoryUtil;
 
 public class VkGlFramebuffer {
    private static int idCounter = 1;
@@ -21,6 +26,7 @@ public class VkGlFramebuffer {
    int[] drawBuffers = {36064};
    VulkanImage depthAttachment;
    boolean needsUpdate;
+   private boolean topDown;
 
    public static void resetBoundFramebuffer() {
       boundFramebuffer = null;
@@ -39,7 +45,94 @@ public class VkGlFramebuffer {
          }
 
          boundFramebuffer = glFramebuffer;
+         glFramebuffer.topDown = false;
       }
+   }
+
+   public static void viewport(int x, int y, int width, int height) {
+      if (isMain(boundFramebuffer)) {
+         GlStateManager._viewport(x, y, width, height);
+      } else {
+         Renderer.setInvertedViewport(x, y, width, height);
+      }
+   }
+
+   public static void viewportChanged(int height) {
+      if (boundFramebuffer != null) {
+         boundFramebuffer.topDown = height > 0;
+      }
+   }
+
+   private static boolean isMain(VkGlFramebuffer framebuffer) {
+      return framebuffer == null || framebuffer.id == Minecraft.getInstance().getMainRenderTarget().frameBufferId;
+   }
+
+   private static VkGlFramebuffer readSource() {
+      VkGlFramebuffer source = readFramebuffer != null ? readFramebuffer : boundFramebuffer;
+      return source != null ? source : map.get(Minecraft.getInstance().getMainRenderTarget().frameBufferId);
+   }
+
+   public static void readPixels(int x, int y, int width, int height, int format, int type, long pixels) {
+      VkGlFramebuffer source = readSource();
+      VulkanImage image = source == null ? null : format == 6402 ? source.depthAttachment : source.colorAttachment;
+      if (image == null || width <= 0 || height <= 0) {
+         return;
+      }
+
+      boolean flip = isMain(source) || source.topDown;
+      ByteBuffer whole = MemoryUtil.memAlloc(ImageUtil.downloadSize(image, 0));
+      int texel = whole.capacity() / (image.width * image.height);
+      ByteBuffer region = MemoryUtil.memCalloc(width * height * texel);
+      try {
+         ImageUtil.downloadTexture(image, 0, MemoryUtil.memAddress(whole));
+         int left = Math.max(0, -x);
+         int columns = Math.min(width, image.width - x) - left;
+         for (int row = 0; row < height && columns > 0; row++) {
+            int line = flip ? image.height - 1 - (y + row) : y + row;
+            if (line >= 0 && line < image.height) {
+               MemoryUtil.memCopy(MemoryUtil.memAddress(whole) + ((long)line * image.width + x + left) * texel,
+                  MemoryUtil.memAddress(region) + ((long)row * width + left) * texel, (long)columns * texel);
+            }
+         }
+
+         PixelTransfer.fromImage(image.format, region, width, height, format, type, pixels);
+      } finally {
+         MemoryUtil.memFree(region);
+         MemoryUtil.memFree(whole);
+      }
+   }
+
+   public static void copyToTexture(VulkanImage target, int targetX, int targetY, int x, int y, int width, int height) {
+      VkGlFramebuffer source = readSource();
+      if (source == null || target == null || !Renderer.isRecording()) {
+         return;
+      }
+
+      VulkanImage image = VulkanImage.isDepthFormat(target.format) ? source.depthAttachment : source.colorAttachment;
+      if (image == null || image == target || VulkanImage.isDepthFormat(target.format) && image.format != target.format) {
+         return;
+      }
+
+      int left = Math.max(0, Math.max(-x, -targetX));
+      int bottom = Math.max(0, Math.max(-y, -targetY));
+      int columns = Math.min(width, Math.min(image.width - x, target.width - targetX));
+      int rows = Math.min(height, Math.min(image.height - y, target.height - targetY));
+      if (columns <= left || rows <= bottom) {
+         return;
+      }
+
+      boolean flip = isMain(source) || source.topDown;
+      VkGlFramebuffer previous = boundFramebuffer;
+      int[] viewport = {GlStateManager.Viewport.x(), GlStateManager.Viewport.y(), GlStateManager.Viewport.width(), GlStateManager.Viewport.height()};
+      ImageUtil.blitRegion(image, target, x + left, flip ? y + bottom : image.height - y - bottom, x + columns, flip ? y + rows : image.height - y - rows,
+         targetX + left, target.height - targetY - bottom, targetX + columns, target.height - targetY - rows, 0);
+      if (previous != null && previous.framebuffer != null) {
+         beginRendering(previous);
+      } else {
+         Renderer.getInstance().getMainPass().rebindMainTarget();
+      }
+
+      GlStateManager._viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
    }
 
    public static int genFramebufferId() {
@@ -104,7 +197,11 @@ public class VkGlFramebuffer {
    }
 
    public static void framebufferTexture2D(int target, int attachment, int texTarget, int texture, int level) {
-      if ((attachment < 36064 || attachment > 36071) && attachment != 36096) {
+      if (attachment == 36128) {
+         return;
+      }
+
+      if ((attachment < 36064 || attachment > 36071) && attachment != 36096 && attachment != 33306) {
          throw new UnsupportedOperationException();
       }
 
@@ -207,8 +304,11 @@ public class VkGlFramebuffer {
             this.setColorAttachment(image);
             break;
          case 36096:
+         case 33306:
             this.setDepthAttachment(image);
             break;
+         case 36128:
+            return;
          default:
             if (attachment > 36064 && attachment <= 36071) {
                this.extraColorAttachments[attachment - 36065] = image;

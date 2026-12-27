@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.MeshData.DrawState;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat.Mode;
 import java.nio.ByteBuffer;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.vulkanmod.gl.GlProgramConverter;
 import net.vulkanmod.gl.VkGlProgram;
@@ -120,7 +121,18 @@ public class VBO {
    }
 
    public void drawWithShader(Matrix4f modelView, Matrix4f projection, ShaderInstance shaderInstance) {
-      shaderInstance.setDefaultUniforms(this.mode, modelView, projection, null);
+      if (this.indexCount == 0) {
+         return;
+      }
+
+      shaderInstance.setDefaultUniforms(this.mode, modelView, projection, Minecraft.getInstance().getWindow());
+      if (ShaderMixed.of(shaderInstance).usesGlProgram()) {
+         shaderInstance.apply();
+         this.draw();
+         shaderInstance.clear();
+         return;
+      }
+
       this.drawWithShader(modelView, projection, ShaderMixed.of(shaderInstance).getPipeline());
    }
 

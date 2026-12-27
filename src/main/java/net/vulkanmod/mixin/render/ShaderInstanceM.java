@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import net.actinium.core.GlslPatcher;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.resources.ResourceLocation;
@@ -55,7 +56,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ShaderInstance.class)
-public class ShaderInstanceM implements ShaderMixed {
+public abstract class ShaderInstanceM implements ShaderMixed {
    @Shadow
    @Final
    private Map<String, Uniform> uniformMap;
@@ -139,7 +140,9 @@ public class ShaderInstanceM implements ShaderMixed {
    @Unique
    boolean doUniformUpdate = false;
    @Unique
-   private final Matrix4f vulkanProjection = new Matrix4f();
+   private boolean reportedMissing;
+   @Unique
+   private boolean glProgram;
    @Unique
    private Map<String, UniformBlock.Field> uniformDefaults = Map.of();
    @Unique
@@ -152,13 +155,19 @@ public class ShaderInstanceM implements ShaderMixed {
 
    @Inject(method = "<init>(Lnet/minecraft/server/packs/resources/ResourceProvider;Lnet/minecraft/resources/ResourceLocation;Lcom/mojang/blaze3d/vertex/VertexFormat;)V", at = @At("RETURN"))
    private void create(ResourceProvider resourceProvider, ResourceLocation location, VertexFormat format, CallbackInfo ci) {
+      VkGlProgram program = VkGlProgram.getProgram(this.programId);
+      if (program == null || program.isRaw()) {
+         this.glProgram = true;
+         this.doUniformUpdate = true;
+         return;
+      }
+
       if (ShaderLoadUtil.REMAPPED_SHADERS.contains("core/" + this.name)) {
          this.createPipeline("core/", this.name, format);
       } else {
          this.createLegacyShader(resourceProvider, format);
       }
 
-      VkGlProgram program = VkGlProgram.getProgram(this.programId);
       program.bindPipeline(this.pipeline);
    }
 
@@ -230,7 +239,7 @@ public class ShaderInstanceM implements ShaderMixed {
          }
       }
 
-      if (this.programId != lastProgramId) {
+      if (this.programId != lastProgramId || this.programId != VkGlProgram.getBoundProgramId()) {
          ProgramManager.glUseProgram(this.programId);
          lastProgramId = this.programId;
       }
@@ -238,15 +247,24 @@ public class ShaderInstanceM implements ShaderMixed {
       this.bindPipeline();
    }
 
+   @Shadow
+   public abstract void setSampler(String name, Object value);
+
    @Overwrite
    public void setDefaultUniforms(Mode mode, Matrix4f modelView, Matrix4f projection, Window window) {
       if (this.doUniformUpdate) {
+         if (this.glProgram) {
+            for (int i = 0; i < 12; i++) {
+               this.setSampler("Sampler" + i, RenderSystem.getShaderTexture(i));
+            }
+         }
+
          if (this.MODEL_VIEW_MATRIX != null) {
             this.MODEL_VIEW_MATRIX.set(modelView);
          }
 
          if (this.PROJECTION_MATRIX != null) {
-            this.PROJECTION_MATRIX.set(VRenderSystem.toVulkanDepthRange(projection, this.vulkanProjection));
+            this.PROJECTION_MATRIX.set(projection);
          }
 
          if (this.COLOR_MODULATOR != null) {
@@ -299,14 +317,25 @@ public class ShaderInstanceM implements ShaderMixed {
 
    @Unique
    private void bindPipeline() {
+      Renderer renderer = Renderer.getInstance();
       if (this.pipeline == null) {
-         throw new NullPointerException("Shader %s has no initialized pipeline".formatted(this.name));
+         if (!this.reportedMissing) {
+            this.reportedMissing = true;
+            Initializer.LOGGER.error("Shader {} did not convert, so nothing drawn with it will show", this.name);
+         }
+
+         renderer.clearDrawPipeline();
+         return;
       }
 
-      Renderer renderer = Renderer.getInstance();
       renderer.bindGraphicsPipeline(this.pipeline);
       VTextureSelector.bindShaderTextures(this.pipeline);
       renderer.uploadAndBindUBOs(this.pipeline);
+   }
+
+   @Override
+   public boolean usesGlProgram() {
+      return this.glProgram;
    }
 
    @Override
@@ -428,7 +457,7 @@ public class ShaderInstanceM implements ShaderMixed {
             this.setupUniformSuppliers(ubo);
          }
 
-         String vshProcessed = parser.getOutput(GLSLParser.Stage.VERTEX);
+         String vshProcessed = GlslPatcher.remapDepthRange(parser.getOutput(GLSLParser.Stage.VERTEX));
          String fshProcessed = parser.getOutput(GLSLParser.Stage.FRAGMENT);
          builder.setUniforms(List.of(ubos), samplers);
          builder.setShaderSrc(SPIRVUtils.ShaderKind.VERTEX_SHADER, vshProcessed);

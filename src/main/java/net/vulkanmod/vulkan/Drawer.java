@@ -95,11 +95,15 @@ public class Drawer {
    }
 
    public void drawRaw(ByteBuffer vertexData, int vertexBytes, ByteBuffer indexData, int indexCount, boolean wideIndices) {
+      this.drawRaw(vertexData, vertexBytes, indexData, indexCount, wideIndices, 1, 0);
+   }
+
+   public void drawRaw(ByteBuffer vertexData, int vertexBytes, ByteBuffer indexData, int indexCount, boolean wideIndices, int instances, int firstInstance) {
       VertexBuffer vertexBuffer = this.vertexBuffers[this.currentFrame];
       vertexBuffer.copyBuffer(vertexData, vertexBytes, (int)((vertexBuffer.getUsedBytes() + 15L) & ~15L));
       IndexBuffer indexBuffer = this.indexBuffers[this.currentFrame];
       indexBuffer.copyBuffer(indexData, indexCount * (wideIndices ? 4 : 2), (int)((indexBuffer.getUsedBytes() + 3L) & ~3L));
-      this.drawIndexed(vertexBuffer, indexBuffer, indexCount, wideIndices ? 1 : 0);
+      this.drawIndexed(vertexBuffer, indexBuffer, indexCount, wideIndices ? 1 : 0, instances, firstInstance);
    }
 
    public void drawIndexed(Buffer vertexBuffer, IndexBuffer indexBuffer, int indexCount) {
@@ -107,12 +111,16 @@ public class Drawer {
    }
 
    public void drawIndexed(Buffer vertexBuffer, Buffer indexBuffer, int indexCount, int indexType) {
+      this.drawIndexed(vertexBuffer, indexBuffer, indexCount, indexType, 1, 0);
+   }
+
+   private void drawIndexed(Buffer vertexBuffer, Buffer indexBuffer, int indexCount, int indexType, int instances, int firstInstance) {
       VkCommandBuffer commandBuffer = Renderer.getCommandBuffer();
       VUtil.UNSAFE.putLong(pBuffers, vertexBuffer.getId());
       VUtil.UNSAFE.putLong(pOffsets, vertexBuffer.getOffset());
       VK10.nvkCmdBindVertexBuffers(commandBuffer, 0, 1, pBuffers, pOffsets);
       this.bindIndexBuffer(commandBuffer, indexBuffer, indexType);
-      VK10.vkCmdDrawIndexed(commandBuffer, indexCount, 1, 0, 0, 0);
+      VK10.vkCmdDrawIndexed(commandBuffer, indexCount, instances, 0, 0, firstInstance);
    }
 
    public void draw(VertexBuffer vertexBuffer, int vertexCount) {

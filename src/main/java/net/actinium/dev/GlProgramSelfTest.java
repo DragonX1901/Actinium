@@ -979,6 +979,7 @@ public final class GlProgramSelfTest {
       try {
          if (targetsProgram < 0) {
             targetsProgram = 0;
+            RawGlTest.run();
             renderTargets();
             int program = link(TYPED_VERTEX, TARGETS_FRAGMENT);
             if (program == 0) {
