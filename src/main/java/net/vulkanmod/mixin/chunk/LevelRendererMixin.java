@@ -1,7 +1,10 @@
 package net.vulkanmod.mixin.chunk;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.vertex.PoseStack;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import java.util.List;
 import java.util.SortedSet;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
@@ -12,6 +15,7 @@ import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.RenderBuffers;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.SectionOcclusionGraph;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
@@ -19,7 +23,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.BlockDestructionProgress;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.neoforge.client.ClientHooks;
 import net.vulkanmod.render.chunk.WorldRenderer;
 import net.vulkanmod.render.vertex.TerrainRenderType;
 import org.joml.Matrix4f;
@@ -41,15 +44,7 @@ public abstract class LevelRendererMixin {
    @Shadow
    @Final
    private Long2ObjectMap<SortedSet<BlockDestructionProgress>> destructionProgress;
-   @Shadow
-   @Final
-   private Minecraft minecraft;
-   @Shadow
-   private int ticks;
    private WorldRenderer worldRenderer;
-
-   @Shadow
-   public abstract Frustum getFrustum();
 
    @Inject(method = "<init>", at = @At("RETURN"))
    private void init(
@@ -96,8 +91,38 @@ public abstract class LevelRendererMixin {
       this.worldRenderer.renderBlockEntities(poseStack, pos.x(), pos.y(), pos.z(), this.destructionProgress, deltaTracker.getGameTimeDeltaPartialTick(false));
    }
 
-   @Overwrite
-   private void setupRender(Camera camera, Frustum frustum, boolean isCapturedFrustum, boolean spectator) {
+   @WrapOperation(
+      method = "setupRender",
+      at = @At(
+         value = "INVOKE",
+         target = "Lnet/minecraft/client/renderer/SectionOcclusionGraph;update(ZLnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/culling/Frustum;Ljava/util/List;)V"
+      )
+   )
+   private void skipVanillaGraph(
+      SectionOcclusionGraph graph, boolean smartCull, Camera camera, Frustum frustum, List<?> sections, Operation<Void> original
+   ) {
+   }
+
+   @WrapOperation(
+      method = "setupRender",
+      at = @At(
+         value = "INVOKE",
+         target = "Lnet/minecraft/client/renderer/LevelRenderer;offsetFrustum(Lnet/minecraft/client/renderer/culling/Frustum;)Lnet/minecraft/client/renderer/culling/Frustum;"
+      )
+   )
+   private Frustum keepFrustum(Frustum frustum, Operation<Frustum> original) {
+      return frustum;
+   }
+
+   @WrapOperation(
+      method = "setupRender",
+      at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;applyFrustum(Lnet/minecraft/client/renderer/culling/Frustum;)V")
+   )
+   private void skipVanillaFrustum(LevelRenderer renderer, Frustum frustum, Operation<Void> original) {
+   }
+
+   @Inject(method = "setupRender", at = @At("RETURN"))
+   private void setupTerrain(Camera camera, Frustum frustum, boolean isCapturedFrustum, boolean spectator, CallbackInfo ci) {
       this.worldRenderer.setupRenderer(camera, frustum, isCapturedFrustum, spectator);
    }
 
@@ -106,18 +131,15 @@ public abstract class LevelRendererMixin {
       return this.worldRenderer.isSectionCompiled(blockPos);
    }
 
-   @Overwrite
-   private void renderSectionLayer(RenderType renderType, double camX, double camY, double camZ, Matrix4f modelView, Matrix4f projectionMatrix) {
+   @Inject(
+      method = "renderSectionLayer",
+      at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;assertOnRenderThread()V", shift = Shift.AFTER)
+   )
+   private void renderTerrain(RenderType renderType, double camX, double camY, double camZ, Matrix4f modelView, Matrix4f projection, CallbackInfo ci) {
       TerrainRenderType terrainRenderType = TerrainRenderType.get(renderType);
-      if (terrainRenderType == null) {
-         return;
+      if (terrainRenderType != null) {
+         this.worldRenderer.renderSectionLayer(terrainRenderType, camX, camY, camZ, modelView, projection);
       }
-
-      this.worldRenderer.renderSectionLayer(terrainRenderType, camX, camY, camZ, modelView, projectionMatrix);
-      ClientHooks.dispatchRenderStage(
-         renderType, (LevelRenderer)(Object)this, modelView, projectionMatrix, this.ticks, this.minecraft.gameRenderer.getMainCamera(), this.getFrustum()
-      );
-      renderType.clearRenderState();
    }
 
    @Overwrite

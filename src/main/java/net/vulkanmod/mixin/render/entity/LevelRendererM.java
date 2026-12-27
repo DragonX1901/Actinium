@@ -1,5 +1,7 @@
 package net.vulkanmod.mixin.render.entity;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.vertex.PoseStack;
 import it.unimi.dsi.fastutil.objects.Object2ReferenceOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
@@ -13,8 +15,6 @@ import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
-import net.minecraft.util.Mth;
 import net.minecraft.world.TickRateManager;
 import net.minecraft.world.entity.Entity;
 import net.vulkanmod.Initializer;
@@ -23,7 +23,6 @@ import org.joml.Matrix4f;
 import org.joml.Vector3d;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -33,9 +32,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(LevelRenderer.class)
 public class LevelRendererM {
-   @Shadow
-   @Final
-   private EntityRenderDispatcher entityRenderDispatcher;
    @Shadow
    @Final
    private Minecraft minecraft;
@@ -74,31 +70,35 @@ public class LevelRendererM {
       this.managed = true;
    }
 
-   @Overwrite
-   public void renderEntity(Entity entity, double d, double e, double f, float partialTicks, PoseStack poseStack, MultiBufferSource multiBufferSource) {
+   @Shadow
+   private void renderEntity(Entity entity, double camX, double camY, double camZ, float partialTick, PoseStack poseStack, MultiBufferSource bufferSource) {
+   }
+
+   @WrapOperation(
+      method = "renderLevel",
+      at = @At(
+         value = "INVOKE",
+         target = "Lnet/minecraft/client/renderer/LevelRenderer;renderEntity(Lnet/minecraft/world/entity/Entity;DDDFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;)V"
+      )
+   )
+   private void queueEntity(
+      LevelRenderer renderer,
+      Entity entity,
+      double camX,
+      double camY,
+      double camZ,
+      float partialTick,
+      PoseStack poseStack,
+      MultiBufferSource bufferSource,
+      Operation<Void> original
+   ) {
       if (Initializer.CONFIG.entityCulling && this.managed) {
-         Class<? extends Entity> entityClass = (Class<? extends Entity>)entity.getClass();
-         Map<Class<? extends Entity>, ObjectArrayList<Entity>> entityMap = (Map<Class<? extends Entity>, ObjectArrayList<Entity>>)this.bufferSourceMap
-            .computeIfAbsent(multiBufferSource, bufferSource -> new Object2ReferenceOpenHashMap());
-         ObjectArrayList<Entity> list = entityMap.computeIfAbsent(entityClass, kx -> new ObjectArrayList());
-         list.add(entity);
+         this.bufferSourceMap
+            .computeIfAbsent(bufferSource, source -> new Object2ReferenceOpenHashMap<>())
+            .computeIfAbsent(entity.getClass(), type -> new ObjectArrayList<>())
+            .add(entity);
       } else {
-         double h = Mth.lerp(partialTicks, entity.xOld, entity.getX());
-         double i = Mth.lerp(partialTicks, entity.yOld, entity.getY());
-         double j = Mth.lerp(partialTicks, entity.zOld, entity.getZ());
-         float k = Mth.lerp(partialTicks, entity.yRotO, entity.getYRot());
-         this.entityRenderDispatcher
-            .render(
-               entity,
-               h - d,
-               i - e,
-               j - f,
-               k,
-               partialTicks,
-               poseStack,
-               multiBufferSource,
-               this.entityRenderDispatcher.getPackedLightCoords(entity, partialTicks)
-            );
+         original.call(renderer, entity, camX, camY, camZ, partialTick, poseStack, bufferSource);
       }
    }
 
@@ -133,22 +133,7 @@ public class LevelRendererM {
                while (var17.hasNext()) {
                   Entity entity = (Entity)var17.next();
                   float partialTicks = deltaTracker.getGameTimeDeltaPartialTick(!tickRateManager.isEntityFrozen(entity));
-                  double h = Mth.lerp(partialTicks, entity.xOld, entity.getX());
-                  double i = Mth.lerp(partialTicks, entity.yOld, entity.getY());
-                  double j = Mth.lerp(partialTicks, entity.zOld, entity.getZ());
-                  float k = Mth.lerp(partialTicks, entity.yRotO, entity.getYRot());
-                  this.entityRenderDispatcher
-                     .render(
-                        entity,
-                        h - cameraPos.x,
-                        i - cameraPos.y,
-                        j - cameraPos.z,
-                        k,
-                        partialTicks,
-                        poseStack,
-                        bufferSource,
-                        this.entityRenderDispatcher.getPackedLightCoords(entity, partialTicks)
-                     );
+                  this.renderEntity(entity, cameraPos.x, cameraPos.y, cameraPos.z, partialTicks, poseStack, bufferSource);
                }
             }
          }

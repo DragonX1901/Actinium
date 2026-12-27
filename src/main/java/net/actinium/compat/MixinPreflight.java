@@ -239,7 +239,9 @@ public final class MixinPreflight {
 
     private static final Map<String, Set<String>> OPENGL_HANDLERS = Map.of(
             "foundry.veil.mixin.pipeline.client.PipelineGameRendererMixin",
-            Set.of("bindFirstPerson", "unbindFirstPerson"));
+            Set.of("bindFirstPerson", "unbindFirstPerson"),
+            "foundry.veil.forge.mixin.client.perspective.vanilla.LevelRendererMixin",
+            Set.of("setupRender", "resetSections"));
 
     private static void stripOpenGlHandlers(Registered entry) {
         Set<String> names = OPENGL_HANDLERS.get(entry.info().getClassName());
@@ -252,8 +254,8 @@ public final class MixinPreflight {
         }
         if (master.methods.removeIf(method -> names.contains(method.name))) {
             stripped++;
-            LOGGER.warn("Removed {} from mixin {}: they draw through OpenGL framebuffers or shaders "
-                    + "that the Vulkan renderer cannot use", names, entry.info().getClassName());
+            LOGGER.warn("Removed {} from mixin {}: they rely on OpenGL framebuffers, shaders or "
+                    + "vanilla chunk lists that the Vulkan renderer does not have", names, entry.info().getClassName());
         }
     }
 
