@@ -6,6 +6,7 @@ import net.actinium.interop.ConditionalRender;
 import com.mojang.blaze3d.platform.GlStateManager;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import net.actinium.interop.GLPixelConverter;
+import net.actinium.interop.PixelTransfer;
 import net.actinium.interop.GpuQueries;
 import net.actinium.interop.TransformFeedback;
 import net.vulkanmod.gl.VkGlBuffer;
@@ -1428,11 +1429,6 @@ public final class GLRouter {
         }
     }
 
-    private static boolean packable(int format, int type) {
-        return (format == GL_RGBA || format == GL_BGRA)
-                && (type == GL_UNSIGNED_BYTE || type == GL_UNSIGNED_INT_8_8_8_8 || type == GL_UNSIGNED_INT_8_8_8_8_REV);
-    }
-
     private static void getTexImage(int target, int level, int format, int type, long pixels) {
         if (target != GL_TEXTURE_2D) {
             JNI.callPV(target, level, format, type, pixels, getTexImage);
@@ -1444,51 +1440,21 @@ public final class GLRouter {
             return;
         }
 
-        int imageFormat = texture.getVulkanImage().format;
-        if (!packable(format, type) || (imageFormat != 37 && imageFormat != 44) || VkGlBuffer.getPixelPackBufferBound() != null) {
+        if (VkGlBuffer.getPixelPackBufferBound() != null || driverInteger(GL_PIXEL_PACK_BUFFER_BINDING) == 0) {
             VkGlTexture.getTexImage(texture.id, level, format, type, pixels);
             return;
         }
 
         int width = Math.max(1, texture.getVulkanImage().width >> level);
         int height = Math.max(1, texture.getVulkanImage().height >> level);
-        int size = width * height * 4;
-        ByteBuffer image = MemoryUtil.memAlloc(size);
-        ByteBuffer packed = MemoryUtil.memAlloc(size);
+        long size = PixelTransfer.packedSize(width, height, format, type);
+        ByteBuffer packed = MemoryUtil.memCalloc((int) size);
         try {
-            VkGlTexture.getTexImage(texture.id, level, GL_RGBA, GL_UNSIGNED_BYTE, MemoryUtil.memAddress(image));
-            pack(MemoryUtil.memAddress(image), imageFormat == 44, MemoryUtil.memAddress(packed), width * height, format, type);
-            if (driverInteger(GL_PIXEL_PACK_BUFFER_BINDING) != 0) {
-                GL15C.nglBufferSubData(GL_PIXEL_PACK_BUFFER, pixels, size, MemoryUtil.memAddress(packed));
-            } else if (pixels != 0L) {
-                MemoryUtil.memCopy(MemoryUtil.memAddress(packed), pixels, size);
-            }
+            VkGlTexture.getTexImage(texture.id, level, format, type, MemoryUtil.memAddress(packed));
+            GL15C.nglBufferSubData(GL_PIXEL_PACK_BUFFER, pixels, size, MemoryUtil.memAddress(packed));
         } finally {
-            MemoryUtil.memFree(image);
             MemoryUtil.memFree(packed);
         }
     }
 
-    private static void pack(long src, boolean bgra, long dst, int count, int format, int type) {
-        for (int i = 0; i < count; i++) {
-            long at = src + 4L * i;
-            int r = MemoryUtil.memGetByte(at + (bgra ? 2 : 0)) & 0xFF;
-            int g = MemoryUtil.memGetByte(at + 1) & 0xFF;
-            int b = MemoryUtil.memGetByte(at + (bgra ? 0 : 2)) & 0xFF;
-            int a = MemoryUtil.memGetByte(at + 3) & 0xFF;
-            int c0 = format == GL_BGRA ? b : r;
-            int c2 = format == GL_BGRA ? r : b;
-            long to = dst + 4L * i;
-            switch (type) {
-                case GL_UNSIGNED_INT_8_8_8_8 -> MemoryUtil.memPutInt(to, c0 << 24 | g << 16 | c2 << 8 | a);
-                case GL_UNSIGNED_INT_8_8_8_8_REV -> MemoryUtil.memPutInt(to, a << 24 | c2 << 16 | g << 8 | c0);
-                default -> {
-                    MemoryUtil.memPutByte(to, (byte) c0);
-                    MemoryUtil.memPutByte(to + 1, (byte) g);
-                    MemoryUtil.memPutByte(to + 2, (byte) c2);
-                    MemoryUtil.memPutByte(to + 3, (byte) a);
-                }
-            }
-        }
-    }
 }

@@ -3,6 +3,8 @@ package net.vulkanmod.gl;
 import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
+import net.actinium.interop.GLPixelConverter;
+import net.actinium.interop.PixelTransfer;
 import net.vulkanmod.Initializer;
 import net.vulkanmod.render.texture.ImageUploadHelper;
 import net.vulkanmod.vulkan.memory.MemoryManager;
@@ -20,9 +22,6 @@ public class VkGlTexture {
    private static int boundTextureId = 0;
    private static VkGlTexture boundTexture;
    private static int activeTexture = 0;
-   private static int unpackRowLength;
-   private static int unpackSkipRows;
-   private static int unpackSkipPixels;
    public final int id;
    VulkanImage vulkanImage;
    int width;
@@ -114,46 +113,30 @@ public class VkGlTexture {
    public static void texSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height, int format, int type, long pixels) {
       if (width != 0 && height != 0) {
          VkGlBuffer glBuffer = VkGlBuffer.getPixelUnpackBufferBound();
-         ByteBuffer src;
          if (glBuffer != null) {
-            glBuffer.data.position((int)pixels);
-            src = glBuffer.data;
-         } else if (pixels != 0L) {
-            src = getByteBuffer(width, height, pixels);
-         } else {
-            src = null;
-         }
+            if (glBuffer.data == null) {
+               return;
+            }
 
-         if (src != null) {
-            boundTexture.uploadSubImage(level, xOffset, yOffset, width, height, format, src);
+            long base = MemoryUtil.memAddress0(glBuffer.data);
+            boundTexture.uploadSubImage(level, xOffset, yOffset, width, height, format, type, base + pixels, glBuffer.data.capacity() - pixels);
+         } else if (pixels != 0L) {
+            boundTexture.uploadSubImage(level, xOffset, yOffset, width, height, format, type, pixels, Long.MAX_VALUE);
          }
       }
-   }
-
-   private static ByteBuffer getByteBuffer(int width, int height, long pixels) {
-      int formatSize = 4;
-      int rowLength = unpackRowLength != 0 ? unpackRowLength : width;
-      int offset = (unpackSkipRows * rowLength + unpackSkipPixels) * formatSize;
-      return MemoryUtil.memByteBuffer(pixels + offset, (rowLength * height - unpackSkipPixels) * formatSize);
    }
 
    public static void texSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height, int format, int type, @Nullable ByteBuffer pixels) {
       if (width != 0 && height != 0) {
          VkGlBuffer glBuffer = VkGlBuffer.getPixelUnpackBufferBound();
-         ByteBuffer src;
          if (glBuffer != null) {
             if (pixels != null) {
                throw new IllegalStateException("Trying to use pixel buffer when there is a Pixel Unpack Buffer bound.");
             }
 
-            glBuffer.data.position(0);
-            src = glBuffer.data;
-         } else {
-            src = pixels;
-         }
-
-         if (src != null) {
-            boundTexture.uploadSubImage(level, xOffset, yOffset, width, height, format, src);
+            texSubImage2D(target, level, xOffset, yOffset, width, height, format, type, 0L);
+         } else if (pixels != null) {
+            boundTexture.uploadSubImage(level, xOffset, yOffset, width, height, format, type, MemoryUtil.memAddress(pixels), pixels.remaining());
          }
       }
    }
@@ -226,16 +209,7 @@ public class VkGlTexture {
    }
 
    public static void pixelStoreI(int pName, int value) {
-      switch (pName) {
-         case 3314:
-            unpackRowLength = value;
-            break;
-         case 3315:
-            unpackSkipRows = value;
-            break;
-         case 3316:
-            unpackSkipPixels = value;
-      }
+      PixelTransfer.pixelStore(pName, value);
    }
 
    public static void generateMipmap(int target) {
@@ -245,17 +219,28 @@ public class VkGlTexture {
    }
 
    public static void getTexImage(int tex, int level, int format, int type, long pixels) {
-      VulkanImage image = boundTexture.vulkanImage;
+      VulkanImage image = boundTexture == null ? null : boundTexture.vulkanImage;
       VkGlBuffer buffer = VkGlBuffer.getPixelPackBufferBound();
-      long ptr;
-      if (buffer != null) {
-         buffer.data.position((int)pixels);
-         ptr = MemoryUtil.memAddress(buffer.data);
-      } else {
-         ptr = pixels;
+      if (image == null || level >= image.mipLevels || (buffer == null ? pixels == 0L : buffer.data == null)) {
+         return;
       }
 
-      ImageUtil.downloadTexture(image, ptr);
+      long ptr = buffer != null ? MemoryUtil.memAddress0(buffer.data) + pixels : pixels;
+      int width = Math.max(1, image.width >> level);
+      int height = Math.max(1, image.height >> level);
+      if (buffer != null && pixels + PixelTransfer.packedSize(width, height, format, type) > buffer.data.capacity()) {
+         Initializer.LOGGER.warn("Skipped a texture read that does not fit in the bound pixel pack buffer");
+         return;
+      }
+
+      ByteBuffer copy = MemoryUtil.memAlloc(ImageUtil.downloadSize(image, level));
+
+      try {
+         ImageUtil.downloadTexture(image, level, MemoryUtil.memAddress(copy));
+         PixelTransfer.fromImage(image.format, copy, width, height, format, type, ptr);
+      } finally {
+         MemoryUtil.memFree(copy);
+      }
    }
 
    public static void setVulkanImage(int id, VulkanImage vulkanImage) {
@@ -387,19 +372,36 @@ public class VkGlTexture {
       }
    }
 
-   private void uploadSubImage(int level, int xOffset, int yOffset, int width, int height, int format, ByteBuffer pixels) {
-      ByteBuffer src;
-      if (format == 6407 && this.vulkanImage.format == 37) {
-         src = GlUtil.RGBtoRGBA_buffer(pixels);
-      } else if (format == 32993 && this.vulkanImage.format == 37) {
-         src = GlUtil.BGRAtoRGBA_buffer(pixels);
-      } else {
-         src = pixels;
+   private void uploadSubImage(
+      int level, int xOffset, int yOffset, int width, int height, int format, int type, long pixels, long available
+   ) {
+      if (this.vulkanImage == null) {
+         return;
       }
 
-      this.vulkanImage.uploadSubTextureAsync(level, width, height, xOffset, yOffset, 0, 0, unpackRowLength, src);
-      if (src != pixels) {
-         MemoryUtil.memFree(src);
+      int texel = GLPixelConverter.bytesPerPixel(format, type);
+      int stride = GLPixelConverter.rowStride(width, format, type);
+      long start = GLPixelConverter.startOffset(width, format, type);
+      if (start + (height - 1L) * stride + (long)width * texel > available) {
+         Initializer.LOGGER.warn("Skipped a {}x{} texture upload whose source holds only {} bytes", width, height, available);
+         return;
+      }
+
+      int vkFormat = this.vulkanImage.format;
+      if (stride % texel == 0 && PixelTransfer.sameLayout(vkFormat, format, type)) {
+         this.vulkanImage.uploadSubTextureAsync(level, 0, width, height, xOffset, yOffset, 0, 0, stride / texel, pixels + start);
+      } else if (vkFormat == 37) {
+         ByteBuffer rgba = GLPixelConverter.toRGBA8(pixels, width, height, format, type);
+         this.vulkanImage.uploadSubTextureAsync(level, width, height, xOffset, yOffset, 0, 0, 0, rgba);
+      } else {
+         ByteBuffer converted = PixelTransfer.toImage(vkFormat, pixels + start, stride, width, height, format, type);
+         if (converted != null) {
+            try {
+               this.vulkanImage.uploadSubTextureAsync(level, width, height, xOffset, yOffset, 0, 0, 0, converted);
+            } finally {
+               MemoryUtil.memFree(converted);
+            }
+         }
       }
    }
 

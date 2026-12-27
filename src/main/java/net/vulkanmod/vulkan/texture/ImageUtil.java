@@ -1,6 +1,7 @@
 package net.vulkanmod.vulkan.texture;
 
 import java.nio.LongBuffer;
+import net.actinium.interop.PixelTransfer;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.device.DeviceManager;
 import net.vulkanmod.vulkan.memory.MemoryManager;
@@ -32,13 +33,14 @@ public abstract class ImageUtil {
       int yOffset,
       int bufferOffset,
       int bufferRowLenght,
-      int bufferImageHeight
+      int bufferImageHeight,
+      int aspect
    ) {
       Buffer region = VkBufferImageCopy.calloc(1, stack);
       region.bufferOffset(bufferOffset);
       region.bufferRowLength(bufferRowLenght);
       region.bufferImageHeight(bufferImageHeight);
-      region.imageSubresource().aspectMask(1);
+      region.imageSubresource().aspectMask(aspect);
       region.imageSubresource().mipLevel(mipLevel);
       region.imageSubresource().baseArrayLayer(arrayLayer);
       region.imageSubresource().layerCount(1);
@@ -48,10 +50,18 @@ public abstract class ImageUtil {
    }
 
    public static void downloadTexture(VulkanImage image, long ptr) {
+      downloadTexture(image, 0, ptr);
+   }
+
+   public static int downloadSize(VulkanImage image, int level) {
+      return Math.max(1, image.width >> level) * Math.max(1, image.height >> level) * PixelTransfer.copyTexelBytes(image.format, image.formatSize);
+   }
+
+   public static void downloadTexture(VulkanImage image, int level, long ptr) {
       boolean resume = Renderer.getInstance().prepareImageAccess(image);
 
       try {
-         downloadTextureNow(image, ptr);
+         downloadTextureNow(image, level, ptr);
       } finally {
          if (resume) {
             Renderer.getInstance().resumeAfterFlush();
@@ -59,18 +69,32 @@ public abstract class ImageUtil {
       }
    }
 
-   private static void downloadTextureNow(VulkanImage image, long ptr) {
+   private static void downloadTextureNow(VulkanImage image, int level, long ptr) {
       MemoryStack stack = MemoryStack.stackPush();
 
       try {
          int prevLayout = image.getCurrentLayout();
          CommandPool.CommandBuffer commandBuffer = DeviceManager.getGraphicsQueue().beginCommands();
          image.transitionImageLayout(stack, commandBuffer.getHandle(), 6);
-         long imageSize = (long)image.width * image.height * image.formatSize;
+         long imageSize = downloadSize(image, level);
          LongBuffer pStagingBuffer = stack.mallocLong(1);
          PointerBuffer pStagingAllocation = stack.pointers(0L);
          MemoryManager.getInstance().createBuffer(imageSize, 2, 6, pStagingBuffer, pStagingAllocation);
-         copyImageToBufferCmd(stack, commandBuffer.getHandle(), pStagingBuffer.get(0), image.getId(), 0, image.width, image.height, 0, 0, 0L, 0, 0);
+         copyImageToBufferCmd(
+            stack,
+            commandBuffer.getHandle(),
+            pStagingBuffer.get(0),
+            image.getId(),
+            level,
+            Math.max(1, image.width >> level),
+            Math.max(1, image.height >> level),
+            0,
+            0,
+            0L,
+            0,
+            0,
+            PixelTransfer.copyAspect(image.format)
+         );
          image.transitionImageLayout(stack, commandBuffer.getHandle(), prevLayout);
          long fence = DeviceManager.getGraphicsQueue().submitCommands(commandBuffer);
          VK10.vkWaitForFences(DeviceManager.vkDevice, fence, true, -1L);
@@ -159,11 +183,29 @@ public abstract class ImageUtil {
       int bufferRowLength,
       int bufferImageHeight
    ) {
+      copyImageToBufferCmd(stack, commandBuffer, buffer, image, mipLevel, width, height, xOffset, yOffset, bufferOffset, bufferRowLength, bufferImageHeight, 1);
+   }
+
+   public static void copyImageToBufferCmd(
+      MemoryStack stack,
+      VkCommandBuffer commandBuffer,
+      long buffer,
+      long image,
+      int mipLevel,
+      int width,
+      int height,
+      int xOffset,
+      int yOffset,
+      long bufferOffset,
+      int bufferRowLength,
+      int bufferImageHeight,
+      int aspect
+   ) {
       Buffer region = VkBufferImageCopy.calloc(1, stack);
       region.bufferOffset(bufferOffset);
       region.bufferRowLength(bufferRowLength);
       region.bufferImageHeight(bufferImageHeight);
-      region.imageSubresource().aspectMask(1);
+      region.imageSubresource().aspectMask(aspect);
       region.imageSubresource().mipLevel(mipLevel);
       region.imageSubresource().baseArrayLayer(0);
       region.imageSubresource().layerCount(1);

@@ -5,6 +5,7 @@ import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 import java.util.Arrays;
 import net.actinium.interop.GLFormats;
+import net.actinium.interop.PixelTransfer;
 import net.vulkanmod.render.texture.ImageUploadHelper;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.Vulkan;
@@ -260,15 +261,16 @@ public class VulkanImage {
          unpackRowLength = width;
       }
 
-      long uploadSize = (long)(unpackRowLength * height - unpackSkipPixels) * this.formatSize;
+      int texelBytes = PixelTransfer.copyTexelBytes(this.format, this.formatSize);
+      long uploadSize = ((long)unpackRowLength * (height - 1) + width) * texelBytes;
       StagingBuffer stagingBuffer = Vulkan.getStagingBuffer();
       if (uploadSize > stagingBuffer.getBufferSize()) {
          stagingBuffer = new StagingBuffer(uploadSize);
          stagingBuffer.scheduleFree();
       }
 
-      srcPtr += ((long)unpackRowLength * unpackSkipRows + unpackSkipPixels) * this.formatSize;
-      stagingBuffer.align(this.formatSize);
+      srcPtr += ((long)unpackRowLength * unpackSkipRows + unpackSkipPixels) * texelBytes;
+      stagingBuffer.align(texelBytes);
       stagingBuffer.copyBuffer((int)uploadSize, srcPtr);
       long bufferId = stagingBuffer.getId();
       VkCommandBuffer commandBuffer = ImageUploadHelper.INSTANCE.getOrStartCommandBuffer().getHandle();
@@ -278,7 +280,8 @@ public class VulkanImage {
          this.transferDstLayout(stack, commandBuffer);
          int srcOffset = (int)stagingBuffer.getOffset();
          ImageUtil.copyBufferToImageCmd(
-            stack, commandBuffer, bufferId, this.id, arrayLayer, mipLevel, width, height, xOffset, yOffset, srcOffset, unpackRowLength, height
+            stack, commandBuffer, bufferId, this.id, arrayLayer, mipLevel, width, height, xOffset, yOffset, srcOffset, unpackRowLength, height,
+            PixelTransfer.copyAspect(this.format)
          );
          ImageUtil.imageTransferMemoryBarrier(stack, commandBuffer, this, mipLevel);
       } catch (Throwable var22) {

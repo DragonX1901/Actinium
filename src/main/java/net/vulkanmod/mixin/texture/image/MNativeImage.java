@@ -5,8 +5,8 @@ import com.mojang.blaze3d.platform.NativeImage.Format;
 import com.mojang.blaze3d.systems.RenderSystem;
 import java.nio.ByteBuffer;
 import java.util.Locale;
+import net.actinium.interop.PixelTransfer;
 import net.vulkanmod.gl.VkGlTexture;
-import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.texture.ImageUtil;
 import net.vulkanmod.vulkan.texture.SamplerManager;
 import net.vulkanmod.vulkan.texture.VTextureSelector;
@@ -17,6 +17,7 @@ import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -85,9 +86,15 @@ public abstract class MNativeImage {
       boolean autoClose
    ) {
       RenderSystem.assertOnRenderThreadOrInit();
-      VTextureSelector.uploadSubTexture(level, widthIn, heightIn, xOffset, yOffset, unpackSkipRows, unpackSkipPixels, this.getWidth(), this.buffer);
-      long sampler = SamplerManager.getSampler(clamp, blur, 100);
+      this.checkAllocated();
       VulkanImage image = VTextureSelector.getBoundTexture();
+      if (image == null || PixelTransfer.sameLayout(image.format, this.format.glFormat(), 5121)) {
+         VTextureSelector.uploadSubTexture(level, widthIn, heightIn, xOffset, yOffset, unpackSkipRows, unpackSkipPixels, this.getWidth(), this.buffer);
+      } else {
+         this.uploadConverted(image.format, level, xOffset, yOffset, unpackSkipPixels, unpackSkipRows, widthIn, heightIn);
+      }
+
+      long sampler = SamplerManager.getSampler(clamp, blur, 100);
       image.setSampler(sampler);
       VkGlTexture.setBoundClamp(image, clamp);
       if (autoClose) {
@@ -95,26 +102,65 @@ public abstract class MNativeImage {
       }
    }
 
+   @Unique
+   private void uploadConverted(int vkFormat, int level, int xOffset, int yOffset, int skipPixels, int skipRows, int width, int height) {
+      int components = this.format.components();
+      long source = this.pixels + ((long)skipRows * this.width + skipPixels) * components;
+      ByteBuffer converted = PixelTransfer.toImage(vkFormat, source, this.width * components, width, height, this.format.glFormat(), 5121);
+      if (converted != null) {
+         try {
+            VTextureSelector.uploadSubTexture(level, width, height, xOffset, yOffset, 0, 0, width, converted);
+         } finally {
+            MemoryUtil.memFree(converted);
+         }
+      }
+   }
+
    @Overwrite
    public void downloadTexture(int level, boolean removeAlpha) {
       RenderSystem.assertOnRenderThread();
-      ImageUtil.downloadTexture(VTextureSelector.getBoundTexture(0), this.pixels);
-      if (removeAlpha && this.format.hasAlpha()) {
-         if (this.format != Format.RGBA) {
-            throw new IllegalArgumentException(String.format(Locale.ROOT, "getPixelRGBA only works on RGBA images; have %s", this.format));
+      this.checkAllocated();
+      if (removeAlpha && this.format.hasAlpha() && this.format != Format.RGBA) {
+         throw new IllegalArgumentException(String.format(Locale.ROOT, "getPixelRGBA only works on RGBA images; have %s", this.format));
+      }
+
+      VulkanImage image = VTextureSelector.getBoundTexture(0);
+      if (image == null || level >= image.mipLevels) {
+         return;
+      }
+
+      int levelWidth = Math.max(1, image.width >> level);
+      int levelHeight = Math.max(1, image.height >> level);
+      boolean sameSize = levelWidth == this.width && levelHeight == this.height;
+      boolean swapped = image.format == 44 && this.format == Format.RGBA;
+      if (sameSize && (swapped || PixelTransfer.sameLayout(image.format, this.format.glFormat(), 5121))) {
+         ImageUtil.downloadTexture(image, level, this.pixels);
+      } else {
+         swapped = false;
+         ByteBuffer copy = MemoryUtil.memAlloc(ImageUtil.downloadSize(image, level));
+
+         try {
+            ImageUtil.downloadTexture(image, level, MemoryUtil.memAddress(copy));
+            PixelTransfer.fromImage(
+               image.format,
+               copy,
+               levelWidth,
+               Math.min(levelWidth, this.width),
+               Math.min(levelHeight, this.height),
+               this.format.glFormat(),
+               this.width * this.format.components(),
+               this.pixels
+            );
+         } finally {
+            MemoryUtil.memFree(copy);
          }
+      }
 
-         VkGlTexture colorAttachment = Renderer.getInstance().getMainPass().getColorAttachment();
-         boolean isBGRAFormat = colorAttachment.getVulkanImage().format == 44;
-
+      int opaque = removeAlpha && this.format.hasAlpha() ? 255 << this.format.alphaOffset() : 0;
+      if (swapped || opaque != 0) {
          for (long l = 0L; l < this.width * this.height * 4L; l += 4L) {
             int v = MemoryUtil.memGetInt(this.pixels + l);
-            if (isBGRAFormat) {
-               v = ColorUtil.BGRAtoRGBA(v);
-            }
-
-            v |= 255 << this.format.alphaOffset();
-            MemoryUtil.memPutInt(this.pixels + l, v);
+            MemoryUtil.memPutInt(this.pixels + l, (swapped ? ColorUtil.BGRAtoRGBA(v) : v) | opaque);
          }
       }
    }

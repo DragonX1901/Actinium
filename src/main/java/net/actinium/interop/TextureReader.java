@@ -165,7 +165,7 @@ final class TextureReader {
         }
     }
 
-    private static boolean convert(int vkFormat, ByteBuffer pixels, int columns, int rows, boolean topDown, int offsetX, int offsetY,
+    static boolean convert(int vkFormat, ByteBuffer pixels, int columns, int rows, boolean topDown, int offsetX, int offsetY,
                                    int width, int format, int type, long out) {
         int texel = PixelCodec.bytes(vkFormat);
         int stride = stride(width, format, type);

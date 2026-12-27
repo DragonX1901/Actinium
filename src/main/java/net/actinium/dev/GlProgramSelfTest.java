@@ -181,6 +181,7 @@ public final class GlProgramSelfTest {
 
       try {
          if (legacyProgram < 0) {
+            TextureTransferTest.run();
             legacyProgram = build("legacy", LEGACY_VERTEX, LEGACY_FRAGMENT);
             modernProgram = build("modern", MODERN_VERTEX, MODERN_FRAGMENT);
             geometryProgram = build("geometry", GEOMETRY_VERTEX, GEOMETRY_SHADER, GEOMETRY_FRAGMENT);

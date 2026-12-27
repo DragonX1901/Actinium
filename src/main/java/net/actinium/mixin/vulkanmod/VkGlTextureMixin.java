@@ -192,31 +192,4 @@ public abstract class VkGlTextureMixin {
         net.actinium.gl.VkImages.preserveLevels(VulkanModTextures.imageOf(this));
         VulkanModTextures.repointAttachments(this);
     }
-
-    @Inject(method = "pixelStoreI(II)V", at = @At("HEAD"), remap = false, require = 0)
-    private static void actinium$trackPixelStore(int name, int value, CallbackInfo ci) {
-        GLPixelConverter.pixelStore(name, value);
-    }
-
-    @Redirect(
-            method = "texSubImage2D(IIIIIIIIJ)V",
-            at = @At(value = "INVOKE",
-                     target = "getByteBuffer(IIJ)Ljava/nio/ByteBuffer;"),
-            remap = false)
-    private static ByteBuffer actinium$convertSubImage(
-            int bufWidth, int bufHeight, long bufPixels,
-            int target, int level, int xOffset, int yOffset,
-            int width, int height, int format, int type, long pixels) {
-        return GLPixelConverter.toRGBA8(bufPixels, bufWidth, bufHeight, format, type);
-    }
-
-    @ModifyArg(
-            method = "texSubImage2D(IIIIIIIIJ)V",
-            at = @At(value = "INVOKE",
-                     target = "uploadSubImage(IIIIIILjava/nio/ByteBuffer;)V"),
-            index = 5,
-            remap = false)
-    private static int actinium$uploadConvertedAsRGBA(int format) {
-        return net.vulkanmod.gl.VkGlBuffer.getPixelUnpackBufferBound() == null ? GLPixelConverter.GL_RGBA : format;
-    }
 }

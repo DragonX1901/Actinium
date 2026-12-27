@@ -159,6 +159,9 @@ final class PixelCodec {
             MemoryUtil.memPutInt(address, unorm(in[0], 1023) | unorm(in[1], 1023) << 10 | unorm(in[2], 1023) << 20 | unorm(in[3], 3) << 30);
             return;
         }
+        if (vkFormat == VK_FORMAT_B8G8R8A8_UNORM || vkFormat == VK_FORMAT_B8G8R8A8_SRGB) {
+            swapRedBlue(in);
+        }
         int type = componentType(vkFormat);
         int size = typeBytes(type);
         for (int c = 0; c < channels(vkFormat); c++) {
