@@ -4,7 +4,12 @@
 
 **Faster**
 - Mods with post effects no longer make the game wait for the graphics card in the middle of a frame. With Simple Clouds and the same storm on screen, the graphics card's time per frame went from about 13.6 to 8.3 ms on our test laptop, and the frame rate from 39 to 45 fps
+- Particles take about a third less processor time. They are written straight into one batch that shares the camera angle, and each one looks up its light once per tick instead of every frame. With 32,000 particles on screen, preparing them went from about 3.8 to 2.6 ms per frame
 - Reading back a buffer that a compute shader filled in an earlier frame only waits for that frame, not for the current one
+
+**Fixed**
+- Particles near the edge of a chunk section could disappear at negative coordinates
+- Particles from mods that use their own vertex layout or draw their own quad are no longer forced through the vanilla layout
 
 ## 0.5.2-alpha
 

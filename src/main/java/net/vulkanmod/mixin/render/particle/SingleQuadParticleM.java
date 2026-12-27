@@ -14,9 +14,10 @@ import net.minecraft.world.phys.Vec3;
 import net.vulkanmod.interfaces.ExtendedVertexBuilder;
 import net.vulkanmod.render.chunk.RenderSection;
 import net.vulkanmod.render.chunk.WorldRenderer;
+import net.vulkanmod.render.particle.Billboard;
+import net.vulkanmod.render.particle.ParticleQuads;
 import net.vulkanmod.vulkan.util.ColorUtil;
 import org.joml.Quaternionf;
-import org.joml.Vector3f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
@@ -27,9 +28,15 @@ public abstract class SingleQuadParticleM extends Particle {
    @Shadow
    protected float quadSize;
    @Unique
-   private final Quaternionf quaternionf = new Quaternionf();
+   private int lightTick = -1;
    @Unique
-   private final Vector3f vector3f = new Vector3f();
+   private int lightX;
+   @Unique
+   private int lightY;
+   @Unique
+   private int lightZ;
+   @Unique
+   private int light;
 
    @Shadow
    protected abstract float getU0();
@@ -54,68 +61,66 @@ public abstract class SingleQuadParticleM extends Particle {
       this.quadSize = 0.1F * (this.random.nextFloat() * 0.5F + 0.5F) * 2.0F;
    }
 
+   @Shadow
+   protected abstract void renderRotatedQuad(VertexConsumer vertexConsumer, Camera camera, Quaternionf quaternionf, float f);
+
    @Overwrite
    public void render(VertexConsumer vertexConsumer, Camera camera, float f) {
       double lx = Mth.lerp(f, this.xo, this.x);
       double ly = Mth.lerp(f, this.yo, this.y);
       double lz = Mth.lerp(f, this.zo, this.z);
-      if (!this.cull(WorldRenderer.getInstance(), lx, ly, lz)) {
-         Vec3 vec3 = camera.getPosition();
-         float offsetX = (float)(lx - vec3.x());
-         float offsetY = (float)(ly - vec3.y());
-         float offsetZ = (float)(lz - vec3.z());
-         this.quaternionf.identity();
-         this.getFacingCameraMode().setRotation(this.quaternionf, camera, f);
-         if (this.roll != 0.0F) {
-            this.quaternionf.rotateZ(Mth.lerp(f, this.oRoll, this.roll));
-         }
-
-         this.renderRotatedQuad(vertexConsumer, this.quaternionf, offsetX, offsetY, offsetZ, f);
+      if (this.cull(WorldRenderer.getInstance(), lx, ly, lz)) {
+         return;
       }
-   }
 
-   @Unique
-   private void renderRotatedQuad(VertexConsumer vertexConsumer, Quaternionf quaternionf, float x, float y, float z, float f) {
-      float j = this.getQuadSize(f);
-      float u0 = this.getU0();
-      float u1 = this.getU1();
-      float v0 = this.getV0();
-      float v1 = this.getV1();
-      int light = this.getLightColor(f);
-      ExtendedVertexBuilder vertexBuilder = (ExtendedVertexBuilder)vertexConsumer;
-      int packedColor = ColorUtil.RGBA.pack(this.rCol, this.gCol, this.bCol, this.alpha);
-      this.renderVertex(vertexBuilder, quaternionf, x, y, z, 1.0F, -1.0F, j, u1, v1, packedColor, light);
-      this.renderVertex(vertexBuilder, quaternionf, x, y, z, 1.0F, 1.0F, j, u1, v0, packedColor, light);
-      this.renderVertex(vertexBuilder, quaternionf, x, y, z, -1.0F, 1.0F, j, u0, v0, packedColor, light);
-      this.renderVertex(vertexBuilder, quaternionf, x, y, z, -1.0F, -1.0F, j, u0, v1, packedColor, light);
-   }
+      FacingCameraMode mode = this.getFacingCameraMode();
+      float roll = this.roll != 0.0F ? Mth.lerp(f, this.oRoll, this.roll) : 0.0F;
+      ExtendedVertexBuilder builder = ExtendedVertexBuilder.of(vertexConsumer);
+      if (builder != null && !ParticleQuads.drawsOwnQuad(this.getClass())) {
+         Vec3 position = camera.getPosition();
+         float size = this.getQuadSize(f);
+         float u0 = this.getU0();
+         float u1 = this.getU1();
+         float v0 = this.getV0();
+         float v1 = this.getV1();
+         int light = this.getLightColor(f);
+         int color = ColorUtil.RGBA.pack(this.rCol, this.gCol, this.bCol, this.alpha);
+         Billboard billboard = Billboard.facing(mode, camera, f);
+         long ptr = builder.beginParticleQuad();
+         if (ptr != 0L) {
+            billboard.write(ptr, (float)(lx - position.x()), (float)(ly - position.y()), (float)(lz - position.z()), size, roll, u0, u1, v0, v1, color, light);
+            return;
+         }
+      }
 
-   @Unique
-   private void renderVertex(
-      ExtendedVertexBuilder vertexConsumer,
-      Quaternionf quaternionf,
-      float x,
-      float y,
-      float z,
-      float i,
-      float j,
-      float k,
-      float u,
-      float v,
-      int color,
-      int light
-   ) {
-      this.vector3f.set(i, j, 0.0F).rotate(quaternionf).mul(k).add(x, y, z);
-      vertexConsumer.vertex(this.vector3f.x(), this.vector3f.y(), this.vector3f.z(), u, v, color, light);
+      Quaternionf rotation = new Quaternionf();
+      mode.setRotation(rotation, camera, f);
+      if (roll != 0.0F) {
+         rotation.rotateZ(roll);
+      }
+
+      this.renderRotatedQuad(vertexConsumer, camera, rotation, f);
    }
 
    protected int getLightColor(float f) {
-      BlockPos blockPos = BlockPos.containing(this.x, this.y, this.z);
-      return this.level.hasChunkAt(blockPos) ? LevelRenderer.getLightColor(this.level, blockPos) : 0;
+      int blockX = Mth.floor(this.x);
+      int blockY = Mth.floor(this.y);
+      int blockZ = Mth.floor(this.z);
+      int tick = ParticleQuads.lightTick();
+      if (this.lightTick != tick || this.lightX != blockX || this.lightY != blockY || this.lightZ != blockZ) {
+         BlockPos blockPos = new BlockPos(blockX, blockY, blockZ);
+         this.light = this.level.hasChunkAt(blockPos) ? LevelRenderer.getLightColor(this.level, blockPos) : 0;
+         this.lightTick = tick;
+         this.lightX = blockX;
+         this.lightY = blockY;
+         this.lightZ = blockZ;
+      }
+
+      return this.light;
    }
 
    private boolean cull(WorldRenderer worldRenderer, double x, double y, double z) {
-      RenderSection section = worldRenderer.getSectionGrid().getSectionAtBlockPos((int)x, (int)y, (int)z);
+      RenderSection section = worldRenderer.getSectionGrid().getSectionAtBlockPos(Mth.floor(x), Mth.floor(y), Mth.floor(z));
       return section != null && section.getLastFrame() != worldRenderer.getLastFrame();
    }
 

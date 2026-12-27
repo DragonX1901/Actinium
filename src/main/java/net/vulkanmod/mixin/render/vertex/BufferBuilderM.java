@@ -55,10 +55,16 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
 
    @Override
    public long beginEntityVertices(int count) {
-      if (this.format != DefaultVertexFormat.NEW_ENTITY) {
-         return 0L;
-      }
+      return this.format == DefaultVertexFormat.NEW_ENTITY ? this.reserveVertices(count) : 0L;
+   }
 
+   @Override
+   public long beginParticleQuad() {
+      return this.format == DefaultVertexFormat.PARTICLE ? this.reserveVertices(4) : 0L;
+   }
+
+   @Unique
+   private long reserveVertices(int count) {
       this.ensureBuilding();
       this.endLastVertex();
       long start = this.buffer.reserve(this.vertexSize * count);
