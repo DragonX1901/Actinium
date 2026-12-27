@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.0-alpha
+
+**Mod support**
+- Ships and other moving structures from Sable and Create Aeronautics are now visible, with everything on them
+- Other mods' changes to world and entity drawing are kept instead of being removed
+- Mods that call OpenGL directly for blending, depth, colour masks, viewports, framebuffers, renderbuffers, screen reads and screen copies now affect the picture; before, those calls were lost
+- Added instanced drawing, base vertex and multi-draw calls
+- Mods can read back the current blend, depth and viewport state, so code that saves and restores it works
+- Shaders that mods load through Veil can be used
+- OpenGL features Actinium can't provide are no longer reported as available, so mods pick a fallback
+
+**Fixed**
+- Geometry close to the camera could be cut off in shaders loaded by mods
+- A mod shader that can't be converted no longer crashes the game when it is used
+- Reading or uploading 24-bit depth textures did nothing
+- Red and blue were swapped with some graphics drivers
+
+**Known issues**
+- Shader packs (Iris) are not supported yet
+- Create's moving parts render without Flywheel acceleration
+- Veil's lighting and post effects are untested and may not show
+
 ## 0.4.0-alpha
 
 **Fixed**

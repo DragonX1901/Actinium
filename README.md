@@ -57,7 +57,7 @@ Xaero's Minimap and World Map (NeoForge), JourneyMap, JEI, Sinytra Connector, Ae
 
 ## Known limitations
 
-- OpenGL-only effects, like Veil's lighting and post effects, don't show.
+- Veil's lighting and post effects are untested and may not show.
 - Create's moving parts render without Flywheel acceleration, so very large contraptions cost
   more CPU.
 
