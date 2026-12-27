@@ -75,6 +75,10 @@ frames over 8 ms went from 13 to 2. Worlds load a little slower with it.
 ./gradlew runProdClient  # runs the built jar the way a player does, from run-prod/mods
 ```
 
+To release, add a `## <version>` section to `CHANGELOG.md`, set `mod_version` in
+`gradle.properties`, commit, and push a matching `v<version>` tag. The release workflow builds
+the jar and publishes it to Modrinth and GitHub.
+
 The build embeds the LWJGL Vulkan, VMA and shaderc jars under `META-INF/jarjar`. Gradle 8.8
 needs Java 21 to run; point `JAVA_HOME` at a JDK 21 if your default is newer.
 
