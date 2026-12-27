@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0-alpha
+## 0.5.2-alpha
 
 **Create and Flywheel**
 - Flywheel now runs on Vulkan, so Create draws its gears, shafts, belts and contraptions in batches instead of one by one. With 4,000 spinning shafts on screen this went from about 37 to 52 fps on our test laptop
