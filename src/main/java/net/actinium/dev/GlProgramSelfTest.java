@@ -582,7 +582,7 @@ public final class GlProgramSelfTest {
    }
 
    private static void runCompute() {
-      if (++computeFrames != 30 || !net.actinium.ActiniumMixinPlugin.rendererMode()) {
+      if (++computeFrames != 30) {
          return;
       }
       try {

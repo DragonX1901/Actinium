@@ -13,6 +13,9 @@ import java.util.function.IntSupplier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.EffectInstance;
 import net.minecraft.client.renderer.PostPass;
+import net.vulkanmod.gl.VkGlFramebuffer;
+import net.vulkanmod.gl.VkGlProgram;
+import net.vulkanmod.gl.VkGlTexture;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.VRenderSystem;
 import org.joml.Matrix4f;
@@ -77,6 +80,18 @@ public class PostPassM {
       Renderer.setInvertedViewport(0, 0, this.outTarget.width, this.outTarget.height);
       Renderer.resetScissor();
       this.effect.apply();
+      if (VkGlProgram.getBoundConverter() != null) {
+         Renderer.setViewportState(0, 0, this.outTarget.width, this.outTarget.height);
+      } else {
+         VkGlTexture input = VkGlTexture.getTexture(this.inTarget.getColorTextureId());
+         boolean topDown = input != null && input.getVulkanImage() != null && input.getVulkanImage().topDown;
+         if (!topDown && this.outTarget instanceof MainTarget) {
+            Renderer.setViewportState(0, 0, this.outTarget.width, this.outTarget.height);
+         }
+
+         VkGlFramebuffer.setTopDown(topDown);
+      }
+
       BufferBuilder bufferBuilder = Tesselator.getInstance().begin(Mode.QUADS, DefaultVertexFormat.POSITION);
       bufferBuilder.addVertex(0.0F, 0.0F, 500.0F);
       bufferBuilder.addVertex(g, 0.0F, 500.0F);

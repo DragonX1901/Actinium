@@ -21,7 +21,8 @@ public enum LegacyUniform {
    FOG_DENSITY("vk_Fog_density", "float", 0),
    FOG_SCALE("vk_Fog_scale", "float", 0),
    LIGHT0_DIRECTION("vk_Light0Direction", "vec3", 0),
-   LIGHT1_DIRECTION("vk_Light1Direction", "vec3", 0);
+   LIGHT1_DIRECTION("vk_Light1Direction", "vec3", 0),
+   ORIENTATION("vk_Orientation", "uvec4", 0);
 
    public final String glslName;
    public final String type;

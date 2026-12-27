@@ -113,6 +113,29 @@ public class VkGlProgram {
       }
    }
 
+   public static GlProgramConverter linkSources(int id, String vertexSource, String fragmentSource) {
+      int vertex = compiled(VkGlShader.GL_VERTEX_SHADER, vertexSource);
+      int fragment = compiled(VkGlShader.GL_FRAGMENT_SHADER, fragmentSource);
+      glAttachShader(id, vertex);
+      glAttachShader(id, fragment);
+      glLinkProgram(id);
+      VkGlShader.glDeleteShader(vertex);
+      VkGlShader.glDeleteShader(fragment);
+      GlProgramConverter converter = getProgram(id).getConverter();
+      if (converter == null) {
+         throw new IllegalStateException(glGetProgramInfoLog(id, 0));
+      }
+
+      return converter;
+   }
+
+   private static int compiled(int type, String source) {
+      int shader = VkGlShader.glCreateShader(type);
+      VkGlShader.glShaderSource(shader, source);
+      VkGlShader.glCompileShader(shader);
+      return shader;
+   }
+
    public static void glLinkProgram(int programId) {
       VkGlProgram program = map.get(programId);
       if (program != null) {
@@ -134,10 +157,10 @@ public class VkGlProgram {
          case GL_VALIDATE_STATUS -> program.linked ? 1 : 0;
          case GL_INFO_LOG_LENGTH -> program.infoLog.isEmpty() ? 0 : program.infoLog.length() + 1;
          case GL_ATTACHED_SHADERS -> program.shaders.size();
-         case GL_ACTIVE_UNIFORMS -> converter != null ? converter.activeUniformCount() : 0;
+         case GL_ACTIVE_UNIFORMS -> converter != null ? converter.resources().uniformCount() : 0;
          case 0x8A36 -> converter != null ? converter.blockCount(false) : 0;
-         case 0x8A35 -> converter != null ? 64 : 0;
-         case GL_ACTIVE_UNIFORM_MAX_LENGTH -> converter != null ? converter.longestUniformName() + 1 : 0;
+         case 0x8A35 -> converter != null ? converter.resources().interfaceValue(0x92E2, 0x92F6) : 0;
+         case GL_ACTIVE_UNIFORM_MAX_LENGTH -> converter != null ? converter.resources().longestUniformName() + 1 : 0;
          case GL_ACTIVE_ATTRIBUTES -> converter != null ? converter.attributeNames().size() : 0;
          case GL_ACTIVE_ATTRIBUTE_MAX_LENGTH -> converter != null ? converter.longestAttributeName() + 1 : 0;
          default -> 0;
@@ -184,6 +207,7 @@ public class VkGlProgram {
       VkGlShader vertex = null;
       VkGlShader geometry = null;
       VkGlShader fragment = null;
+      VkGlShader compute = null;
       for (VkGlShader shader : this.shaders) {
          if (!shader.compiled) {
             this.fail("shader %d was not compiled: %s".formatted(shader.id, shader.infoLog));
@@ -208,16 +232,23 @@ public class VkGlProgram {
                return;
             }
             fragment = shader;
+         } else if (shader.type == VkGlShader.GL_COMPUTE_SHADER) {
+            compute = shader;
          }
       }
 
-      if (vertex == null || fragment == null) {
+      if (compute != null && this.shaders.size() > 1) {
+         this.fail("a compute shader has to be the only shader in its program");
+         return;
+      }
+
+      if (compute == null && (vertex == null || fragment == null)) {
          this.fail("a program needs one vertex and one fragment shader attached");
          return;
       }
 
       try {
-         GlProgramConverter converter = GlProgramConverter.link(this.id, vertex.source, geometry != null ? geometry.source : null, fragment.source, Map.copyOf(this.attributeBindings));
+         GlProgramConverter converter = compute != null ? GlProgramConverter.linkCompute(this.id, compute.source) : GlProgramConverter.link(this.id, vertex.source, geometry != null ? geometry.source : null, fragment.source, Map.copyOf(this.attributeBindings));
          if (this.converter != null) {
             this.converter.close();
          }

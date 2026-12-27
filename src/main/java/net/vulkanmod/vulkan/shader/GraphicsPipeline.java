@@ -133,14 +133,15 @@ public class GraphicsPipeline extends Pipeline {
          for (int attachmentIndex = 0; attachmentIndex < colorCount; attachmentIndex++) {
             VkPipelineColorBlendAttachmentState attachment = colorBlendAttachment.get(attachmentIndex);
             attachment.colorWriteMask(state.colorMask_i);
-            if (PipelineState.BlendState.enable(state.blendState_i)) {
+            int blend = state.blendState(attachmentIndex);
+            if (PipelineState.BlendState.enable(blend)) {
                attachment.blendEnable(true);
-               attachment.srcColorBlendFactor(PipelineState.BlendState.getSrcRgbFactor(state.blendState_i));
-               attachment.dstColorBlendFactor(PipelineState.BlendState.getDstRgbFactor(state.blendState_i));
-               attachment.colorBlendOp(PipelineState.BlendState.blendOp(state.blendState_i));
-               attachment.srcAlphaBlendFactor(PipelineState.BlendState.getSrcAlphaFactor(state.blendState_i));
-               attachment.dstAlphaBlendFactor(PipelineState.BlendState.getDstAlphaFactor(state.blendState_i));
-               attachment.alphaBlendOp(PipelineState.BlendState.blendOp(state.blendState_i));
+               attachment.srcColorBlendFactor(PipelineState.BlendState.getSrcRgbFactor(blend));
+               attachment.dstColorBlendFactor(PipelineState.BlendState.getDstRgbFactor(blend));
+               attachment.colorBlendOp(PipelineState.BlendState.blendOp(blend));
+               attachment.srcAlphaBlendFactor(PipelineState.BlendState.getSrcAlphaFactor(blend));
+               attachment.dstAlphaBlendFactor(PipelineState.BlendState.getDstAlphaFactor(blend));
+               attachment.alphaBlendOp(PipelineState.BlendState.blendOp(blend));
             } else {
                attachment.blendEnable(false);
             }

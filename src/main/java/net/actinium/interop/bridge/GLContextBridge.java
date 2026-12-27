@@ -1,5 +1,7 @@
 package net.actinium.interop.bridge;
 
+import java.lang.reflect.Field;
+import net.neoforged.neoforge.client.loading.NoVizFallback;
 import net.neoforged.fml.loading.FMLPaths;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.glfw.GLFWErrorCallback;
@@ -71,6 +73,7 @@ public final class GLContextBridge {
             GLFW.glfwMakeContextCurrent(contextWindow);
             capabilities = GL.createCapabilities();
             active = true;
+            reportContextVersion();
             if (Boolean.getBoolean("actinium.glDebug") && capabilities.OpenGL43) {
                 java.util.Set<String> seen = java.util.concurrent.ConcurrentHashMap.newKeySet();
                 debugCallback = org.lwjgl.opengl.GLDebugMessageCallback.create((source, type, id, severity, length, message, user) -> {
@@ -96,6 +99,16 @@ public final class GLContextBridge {
             active = false;
         } finally {
             GLFW.glfwDefaultWindowHints();
+        }
+    }
+
+    private static void reportContextVersion() {
+        try {
+            Field window = NoVizFallback.class.getDeclaredField("WINDOW");
+            window.setAccessible(true);
+            window.setLong(null, contextWindow);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            LOGGER.warn("Mods that ask NeoForge for the OpenGL version will be told 0.0", e);
         }
     }
 

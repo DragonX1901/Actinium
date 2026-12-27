@@ -30,6 +30,7 @@ public final class GlslTranslator {
    private static final Pattern GEOMETRY_OUTPUT_LAYOUT = Pattern.compile("layout\\s*\\([^)]*\\)\\s*out\\s*;");
    private static final Set<String> INTERPOLATION = Set.of("flat", "smooth", "noperspective", "centroid", "invariant", "precise");
    private static final Set<String> PRECISION = Set.of("lowp", "mediump", "highp");
+   private static final Set<String> MEMBER_QUALIFIERS = Set.of("layout", "readonly", "writeonly", "coherent", "volatile", "restrict");
    private static final Set<String> STORAGE = Set.of("uniform", "in", "out", "attribute", "varying", "buffer");
    private static final Set<String> MEMORY = Set.of("coherent", "volatile", "restrict", "readonly", "writeonly");
    private static final Pattern BINDING = Pattern.compile("\\bbinding\\s*=\\s*(\\d+)");
@@ -199,8 +200,13 @@ public final class GlslTranslator {
       return new GlslTranslator(vertexSource, geometrySource, fragmentSource, boundAttributes == null ? Map.of() : boundAttributes, options);
    }
 
-   public record Options(boolean combinedBlock, Map<String, Integer> legacyLocations) {
+   public record Options(boolean combinedBlock, Map<String, Integer> legacyLocations, boolean oriented) {
       public static final Options DEFAULT = new Options(false, Map.of());
+      public static final Options ORIENTED = new Options(false, Map.of(), true);
+
+      public Options(boolean combinedBlock, Map<String, Integer> legacyLocations) {
+         this(combinedBlock, legacyLocations, false);
+      }
    }
 
    public String vertexSource(VertexFormat format) {
@@ -617,6 +623,8 @@ public final class GlslTranslator {
       public final int explicitBinding;
       public final int dataSize;
       public int binding;
+      public boolean readOnly;
+      public List<BlockMember> members = List.of();
 
       BufferBlock(String name, boolean storage, boolean atomic, int explicitBinding, int dataSize) {
          this.name = name;
@@ -624,6 +632,10 @@ public final class GlslTranslator {
          this.atomic = atomic;
          this.explicitBinding = explicitBinding;
          this.dataSize = dataSize;
+      }
+
+      public int reportedSize() {
+         return this.dataSize > 0 || this.members.isEmpty() ? this.dataSize : Std140.roundUp(this.members.get(this.members.size() - 1).end(), 4);
       }
    }
 
@@ -814,6 +826,7 @@ public final class GlslTranslator {
       final List<UniformInfo> stageUniforms = new ArrayList<>();
       final Map<String, SamplerInfo> samplerArrays = new HashMap<>();
       final Map<String, String> samplerKinds = new HashMap<>();
+      private final Map<String, String> orientedSamplers = new HashMap<>();
       final Map<String, ImageInfo> imageArrays = new HashMap<>();
       final Map<String, String> imageKinds = new HashMap<>();
       final Set<String> usedImageKinds = new LinkedHashSet<>();
@@ -1409,13 +1422,19 @@ public final class GlslTranslator {
          BufferBlock block = GlslTranslator.this.blocks.get(blockName);
          if (block == null) {
             block = new BufferBlock(blockName, ssbo, false, explicitBinding, size);
+            block.readOnly = !ssbo || memory.contains("readonly");
             GlslTranslator.this.blocks.put(blockName, block);
          } else if (block.storage != ssbo) {
             throw new GlslException("block '" + blockName + "' is a uniform block in one stage and a storage block in another");
+         } else if (!memory.contains("readonly")) {
+            block.readOnly = !ssbo;
          }
 
          String body = this.translateRange(brace, close + 1);
          String packing = ssbo ? (layout.contains("std140") ? "std140" : "std430") : "std140";
+         if (block.members.isEmpty()) {
+            block.members = this.blockMembers(brace + 1, close, instance == null ? "" : blockName + ".", packing.equals("std430"), layout.contains("row_major"));
+         }
          String major = layout.contains("row_major") ? ", row_major" : "";
          String instanceText = instance == null ? "" : " " + instance;
          BufferBlock bound = block;
@@ -1424,6 +1443,54 @@ public final class GlslTranslator {
             .append(memory).append(storage).append(' ').append(blockName).append(' ').append(body).append(instanceText).append(";\n"));
          this.trimLine();
          return true;
+      }
+
+      private List<BlockMember> blockMembers(int from, int to, String prefix, boolean std430, boolean rowMajor) {
+         List<BlockMember> members = new ArrayList<>();
+         int offset = 0;
+         int i = this.skip(from);
+         while (i < to) {
+            while (i < to && (MEMBER_QUALIFIERS.contains(this.value(i)) || PRECISION.contains(this.value(i)))) {
+               i = this.next(i);
+               if (this.value(i).equals("(")) {
+                  i = this.next(this.matching(i));
+               }
+            }
+
+            Std140 base = Std140.base(this.directives.resolve(this.value(i)));
+            do {
+               i = this.next(i);
+               String name = prefix + this.value(i);
+               i = this.next(i);
+               int arraySize = -1;
+               if (this.value(i).equals("[")) {
+                  int close = this.matchingBracket(i);
+                  arraySize = this.memberArraySize(i + 1, close, name);
+                  i = this.next(close);
+               }
+
+               if (base == null || !this.value(i).equals(",") && !this.value(i).equals(";")) {
+                  members.add(BlockMember.unknown(name, offset));
+                  return members;
+               }
+
+               BlockMember member = BlockMember.place(name, base, arraySize, offset, std430, rowMajor);
+               members.add(member);
+               offset = member.end();
+            } while (this.value(i).equals(","));
+
+            i = this.next(i);
+         }
+
+         return members;
+      }
+
+      private int memberArraySize(int from, int to, String name) {
+         try {
+            return this.join(from, to).isBlank() ? 0 : this.arraySize(from, to, name);
+         } catch (GlslException e) {
+            return 0;
+         }
       }
 
       private List<String[]> members(int from, int to) {
@@ -1590,6 +1657,11 @@ public final class GlslTranslator {
          }
 
          this.samplerKinds.put(declarator.name, kind);
+         if (this.orients(type)) {
+            this.orientedSamplers.put(declarator.name, sampler.glslName);
+            this.legacyUniform(LegacyUniform.ORIENTATION);
+         }
+
          SamplerInfo bound = sampler;
          this.pieces.add((Piece)(sb, layout) -> sb.append(bound.declarations()));
       }
@@ -1699,7 +1771,7 @@ public final class GlslTranslator {
             }
 
             this.checkIndex(samplerArray, index);
-            this.text(samplerArray.elementName(index));
+            this.text(samplerArray.elementName(index) + this.orientationArgument(name, samplerArray.elementName(index)));
             this.pos = close + 1;
             return;
          }
@@ -1745,13 +1817,17 @@ public final class GlslTranslator {
          }
 
          if (this.renames.contains(name)) {
-            this.text("vk_" + name);
+            this.text("vk_" + name + this.orientationArgument(name, "vk_" + name));
             return;
          }
 
          String kind = SamplerEmulation.kind(name);
          if (kind != null) {
             int variable = this.skip(this.pos);
+            if (this.orients(name) && this.samplerParameter(name, kind, variable)) {
+               return;
+            }
+
             if (this.type(variable) == TokenType.IDENTIFIER) {
                this.samplerKinds.put(this.value(variable), kind);
             }
@@ -1799,7 +1875,7 @@ public final class GlslTranslator {
          }
 
          if (!name.startsWith("gl_")) {
-            this.text(name);
+            this.text(name + this.orientationArgument(name, name));
             return;
          }
 
@@ -1845,6 +1921,60 @@ public final class GlslTranslator {
 
          String replacement = this.builtinReplacement(name);
          this.text(replacement != null ? replacement : name);
+      }
+
+      private boolean orients(String samplerType) {
+         return GlslTranslator.this.options.oriented() && SamplerOrientation.TYPES.contains(samplerType);
+      }
+
+      private boolean samplerParameter(String type, String kind, int variable) {
+         boolean named = this.type(variable) == TokenType.IDENTIFIER;
+         String after = this.value(named ? this.skip(variable + 1) : variable);
+         if (!after.equals(",") && !after.equals(")")) {
+            return false;
+         }
+
+         this.legacyUniform(LegacyUniform.ORIENTATION);
+         String declaration = SamplerEmulation.glslType(type);
+         if (named) {
+            String parameter = this.value(variable);
+            String printed = this.glslName(parameter);
+            this.samplerKinds.put(parameter, kind);
+            this.orientedSamplers.put(parameter, printed);
+            this.text(declaration + " " + printed + ", bool " + SamplerOrientation.flag(printed));
+            this.pos = variable + 1;
+         } else {
+            this.text(declaration + ", bool");
+         }
+
+         return true;
+      }
+
+      private String orientationArgument(String sampler, String printed) {
+         if (!this.orientedSamplers.containsKey(sampler)) {
+            return "";
+         }
+
+         int nesting = 0;
+         for (int i = this.pos - 2; i > 0; i--) {
+            TokenType type = this.type(i);
+            if (type == TokenType.RIGHT_PARENTHESIS) {
+               nesting++;
+            } else if (type == TokenType.LEFT_PARENTHESIS && nesting-- == 0) {
+               int function = i - 1;
+               while (function > 0 && this.type(function) == TokenType.SPACING) {
+                  function--;
+               }
+
+               boolean builtin = this.type(function) != TokenType.IDENTIFIER || SamplerEmulation.base(this.value(function)) != null
+                  || this.value(function).startsWith("texture");
+               return builtin ? "" : ", " + SamplerOrientation.flag(printed);
+            } else if (type == TokenType.SEMICOLON) {
+               break;
+            }
+         }
+
+         return "";
       }
 
       private Integer constantIndex(int from, int to) {
@@ -2063,7 +2193,8 @@ public final class GlslTranslator {
          String helper = SamplerEmulation.helper(kind, base, sampler);
          this.usedKinds.add(kind);
          boolean wrap = SamplerEmulation.returnsShadowVector(function) && !SamplerEmulation.NATIVE.contains(kind);
-         String rest = this.translateRange(comma, close);
+         List<String> arguments = this.orientedSamplers.containsKey(sampler) ? this.callArguments(comma, close) : null;
+         String rest = arguments == null ? this.translateRange(comma, close) : null;
          String prefix = (wrap ? "vec4(" : "") + helper + "(";
          String suffix = rest + ")" + (wrap ? ")" : "");
          if (array == null) {
@@ -2071,7 +2202,17 @@ public final class GlslTranslator {
                return false;
             }
 
-            this.text(prefix + this.translateRange(first, comma) + suffix);
+            if (arguments != null) {
+               this.text((wrap ? "vec4(" : "") + SamplerOrientation.call(helper, base, kind, this.orientedSamplers.get(sampler), arguments) + (wrap ? ")" : ""));
+            } else {
+               this.text(prefix + this.translateRange(first, comma) + suffix);
+            }
+         } else if (arguments != null) {
+            if (indexOpen < 0) {
+               throw new GlslException("sampler array '" + sampler + "' is used without an index");
+            }
+
+            this.text((wrap ? "vec4(" : "") + this.orientedElement(array, indexOpen, indexClose, helper, base, arguments) + (wrap ? ")" : ""));
          } else {
             if (indexOpen < 0) {
                throw new GlslException("sampler array '" + sampler + "' is used without an index");
@@ -2097,6 +2238,43 @@ public final class GlslTranslator {
          return true;
       }
 
+      private String orientedElement(SamplerInfo array, int indexOpen, int indexClose, String helper, String base, List<String> arguments) {
+         Integer constant = this.constantIndex(indexOpen + 1, indexClose);
+         if (constant != null) {
+            this.checkIndex(array, constant);
+            return SamplerOrientation.call(helper, base, array.kind, array.elementName(constant), arguments);
+         }
+
+         String index = this.translateRange(indexOpen + 1, indexClose);
+         StringBuilder chain = new StringBuilder("(");
+         for (int i = 0; i < array.arraySize - 1; i++) {
+            chain.append("(").append(index).append(") == ").append(i).append(" ? ")
+               .append(SamplerOrientation.call(helper, base, array.kind, array.elementName(i), arguments)).append(" : ");
+         }
+
+         return chain.append(SamplerOrientation.call(helper, base, array.kind, array.elementName(array.arraySize - 1), arguments)).append(")").toString();
+      }
+
+      private List<String> callArguments(int comma, int close) {
+         List<String> arguments = new ArrayList<>();
+         int nesting = 0;
+         int start = comma + 1;
+         for (int i = start; i <= close && comma < close; i++) {
+            TokenType type = this.type(i);
+            String value = this.value(i);
+            if (i == close || nesting == 0 && type == TokenType.COMMA) {
+               arguments.add(this.translateRange(start, i).strip());
+               start = i + 1;
+            } else if (type == TokenType.LEFT_PARENTHESIS || type == TokenType.LEFT_BRACE || value.equals("[")) {
+               nesting++;
+            } else if (type == TokenType.RIGHT_PARENTHESIS || type == TokenType.RIGHT_BRACE || value.equals("]")) {
+               nesting--;
+            }
+         }
+
+         return arguments;
+      }
+
       private String builtinReplacement(String name) {
          switch (name) {
             case "gl_VertexID":
@@ -2104,6 +2282,12 @@ public final class GlslTranslator {
                return "gl_VertexIndex";
             case "gl_InstanceID":
                return "gl_InstanceIndex";
+            case "gl_FragCoord":
+               if (this.stage == Stage.FRAGMENT && GlslTranslator.this.options.oriented()) {
+                  this.legacyUniform(LegacyUniform.ORIENTATION);
+                  return "vk_orientFragCoord(gl_FragCoord)";
+               }
+               return null;
             case "gl_VerticesIn":
                return this.stage == Stage.GEOMETRY ? "gl_in.length()" : null;
             case "gl_FragColor":
@@ -2386,6 +2570,19 @@ public final class GlslTranslator {
             }
 
             sb.append("};\n");
+         }
+
+         if (this.stageLegacy.contains(LegacyUniform.ORIENTATION)) {
+            for (Map.Entry<String, String> entry : this.orientedSamplers.entrySet()) {
+               SamplerInfo sampler = GlslTranslator.this.samplers.get(entry.getKey());
+               for (int i = 0; sampler != null && i < Math.max(1, sampler.arraySize); i++) {
+                  int bit = sampler.binding - GlslTranslator.this.firstSamplerBinding + i;
+                  sb.append("#define ").append(SamplerOrientation.flag(sampler.elementName(i))).append(' ')
+                     .append(bit < 32 ? "((vk_Orientation.x >> " + bit + " & 1u) != 0u)" : "false").append('\n');
+               }
+            }
+
+            sb.append(SamplerOrientation.CODE);
          }
 
          for (int binding : this.stageAtomicBindings) {

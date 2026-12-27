@@ -98,15 +98,13 @@ not good, so it warns.
 
 ## What this does not add
 
-- **Multiple render targets.** The emulated framebuffer holds one colour image.
-- **3D textures, cube maps, texture arrays.** Parameter calls are tolerated; no such image is
-  ever created, so a mod needing one still will not render.
-- **Drawing from emulated buffers.** A buffer bound to `GL_ARRAY_BUFFER` can be allocated,
-  written, mapped and read. It is never handed to a draw call.
-- **Compute, transform feedback, occlusion queries, sync objects.** Not present in the backend
-  and not added here.
+- **Transform feedback.** The default renderer cannot run a program that has only a vertex shader,
+  so mods that move particles on the GPU this way have to fall back.
+- **Occlusion queries.**
 
-Each of those needs real Vulkan resources behind it, not a translation of the call.
+Both need real Vulkan resources behind them, not a translation of the call. Compute shaders, storage
+buffers, image stores, several colour targets and program introspection
+(`glGetProgramInterfaceiv`, `glGetProgramResourceiv` and related calls) are supported.
 
 ## Coverage
 

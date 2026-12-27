@@ -49,6 +49,7 @@ public class VulkanImage {
    private int rangeLevel = -1;
    public int samples = 1;
    public int viewLayers = 1;
+   public boolean topDown;
    private long frameSegment;
 
    public VulkanImage(String name, long id, int format, int mipLevels, int width, int height, int formatSize, int usage, long imageView) {

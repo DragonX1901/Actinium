@@ -185,6 +185,7 @@ public final class VkGlVertexArray {
    public static void drawArrays(int mode, int first, int count, int instances) {
       GlProgramConverter converter = VkGlProgram.getBoundConverter();
       if (converter != null && count > 0 && first >= 0 && instances > 0) {
+         bound.awaitGpuWrites();
          converter.drawArrays(bound, mode, first, count, instances);
       }
    }
@@ -196,7 +197,21 @@ public final class VkGlVertexArray {
    public static void drawElements(int mode, int count, int type, long indices, int baseVertex, int instances) {
       GlProgramConverter converter = VkGlProgram.getBoundConverter();
       if (converter != null && count > 0 && instances > 0) {
+         bound.awaitGpuWrites();
          converter.drawElements(bound, mode, count, type, indices, baseVertex, instances);
+      }
+   }
+
+   private void awaitGpuWrites() {
+      VkGlBuffer elements = this.elementArray();
+      if (elements != null) {
+         elements.awaitGpuWrites();
+      }
+
+      for (Attribute attribute : this.attributes) {
+         if (attribute.enabled && attribute.buffer != null) {
+            attribute.buffer.awaitGpuWrites();
+         }
       }
    }
 

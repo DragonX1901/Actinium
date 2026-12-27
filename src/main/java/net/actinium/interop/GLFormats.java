@@ -17,6 +17,7 @@ public final class GLFormats {
     private static final int GL_DEPTH_COMPONENT16 = 0x81A5;
     private static final int GL_DEPTH_COMPONENT24 = 0x81A6;
     private static final int GL_DEPTH_COMPONENT32 = 0x81A7;
+    private static final int GL_DEPTH_COMPONENT32F = 0x8CAC;
 
     private static final int GL_RGB = 0x1907;
     private static final int GL_RGB8 = 0x8051;
@@ -122,6 +123,11 @@ public final class GLFormats {
     public static int toSizedFormat(int vkFormat) {
         return switch (vkFormat) {
             case VK10.VK_FORMAT_R8G8B8A8_UNORM, VK10.VK_FORMAT_B8G8R8A8_UNORM -> GL_RGBA8;
+            case VK10.VK_FORMAT_R8_UNORM -> GL_R8;
+            case VK10.VK_FORMAT_R8G8_UNORM -> GL_RG8;
+            case VK10.VK_FORMAT_D32_SFLOAT -> GL_DEPTH_COMPONENT32F;
+            case VK10.VK_FORMAT_D24_UNORM_S8_UINT -> GL_DEPTH24_STENCIL8;
+            case VK10.VK_FORMAT_D32_SFLOAT_S8_UINT -> GL_DEPTH32F_STENCIL8;
             case VK10.VK_FORMAT_R16_UNORM -> GL_R16;
             case VK10.VK_FORMAT_R16G16_UNORM -> GL_RG16;
             case VK10.VK_FORMAT_R16G16B16A16_UNORM -> GL_RGBA16;

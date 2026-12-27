@@ -538,12 +538,7 @@ public class Renderer {
          return false;
       }
 
-      if (!this.resumePending) {
-         this.resumeRenderPass = this.boundRenderPass;
-         this.resumeFramebuffer = this.boundFramebuffer;
-         this.resumeGlFramebuffer = VkGlFramebuffer.getBoundFramebuffer();
-      }
-
+      this.rememberRenderPass();
       this.endRenderPass(this.currentCmdBuffer);
       VK10.vkEndCommandBuffer(this.currentCmdBuffer);
       this.submitUploads();
@@ -610,6 +605,25 @@ public class Renderer {
       return true;
    }
 
+   private void rememberRenderPass() {
+      if (!this.resumePending) {
+         this.resumeRenderPass = this.boundRenderPass;
+         this.resumeFramebuffer = this.boundFramebuffer;
+         this.resumeGlFramebuffer = VkGlFramebuffer.getBoundFramebuffer();
+      }
+   }
+
+   public VkCommandBuffer pauseRenderPass() {
+      if (!this.recordingCmds) {
+         this.beginFrame();
+      }
+
+      this.rememberRenderPass();
+      this.endRenderPass(this.currentCmdBuffer);
+      this.resumePending = true;
+      return this.currentCmdBuffer;
+   }
+
    public void resumeAfterFlush() {
       if (!this.resumePending) {
          return;
@@ -622,6 +636,14 @@ public class Renderer {
       this.resumeGlFramebuffer = null;
       this.resumeFramebuffer = null;
       this.resumeRenderPass = null;
+      int viewportX = GlStateManager.Viewport.x();
+      int viewportY = GlStateManager.Viewport.y();
+      int viewportWidth = GlStateManager.Viewport.width();
+      int viewportHeight = GlStateManager.Viewport.height();
+      boolean topDown = glFramebuffer != null && glFramebuffer.isTopDown();
+      boolean cull = VRenderSystem.cull;
+      boolean restoreScissor = scissorSet;
+      int[] scissorBox = {scissorX, scissorY, scissorWidth, scissorHeight};
       if (glFramebuffer != null) {
          VkGlFramebuffer.beginRendering(glFramebuffer);
       } else if (framebuffer != null && framebuffer == this.mainPass.getMainFramebuffer()) {
@@ -630,9 +652,14 @@ public class Renderer {
          this.beginRenderPass(renderPass, framebuffer);
       }
 
-      setViewport(GlStateManager.Viewport.x(), GlStateManager.Viewport.y(), GlStateManager.Viewport.width(), GlStateManager.Viewport.height());
-      if (scissorSet) {
-         setScissor(scissorX, scissorY, scissorWidth, scissorHeight);
+      setViewportState(viewportX, viewportY, viewportWidth, viewportHeight);
+      if (glFramebuffer != null) {
+         VkGlFramebuffer.setTopDown(topDown);
+      }
+
+      VRenderSystem.cull = cull;
+      if (restoreScissor) {
+         setScissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
       } else {
          resetScissor();
       }
@@ -857,6 +884,7 @@ public class Renderer {
    }
 
    public void uploadAndBindUBOs(Pipeline pipeline) {
+      VkGlFramebuffer.markDrawn();
       VkCommandBuffer commandBuffer = this.currentCmdBuffer;
       pipeline.bindDescriptorSets(commandBuffer, currentFrame);
    }

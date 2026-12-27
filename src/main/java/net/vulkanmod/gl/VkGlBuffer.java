@@ -7,8 +7,16 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import net.vulkanmod.vulkan.Renderer;
+import net.vulkanmod.vulkan.device.DeviceManager;
+import net.vulkanmod.vulkan.memory.MemoryManager;
 import net.vulkanmod.vulkan.memory.buffer.Buffer;
+import net.vulkanmod.vulkan.shader.DispatchPipeline;
+import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
+import org.lwjgl.vulkan.VK10;
+import org.lwjgl.vulkan.VkBufferCopy;
+import org.lwjgl.vulkan.VkCommandBuffer;
 
 public class VkGlBuffer {
    private static final int IDLE_FRAMES = 240;
@@ -29,6 +37,12 @@ public class VkGlBuffer {
    private int version;
    private int indexVersion = -1;
    private final Map<IndexRange, Integer> largestIndices = new HashMap<>();
+   private static long uses;
+   private static long finishedUses;
+   private long lastUse;
+   private long lastUseFrame;
+   private long lastWrite;
+   private long lastWriteFrame;
 
    public static int glGenBuffers() {
       int id = ID_COUNTER;
@@ -195,6 +209,8 @@ public class VkGlBuffer {
          return;
       }
 
+      this.prepareCpuWrite(offset == 0L && size == this.data.capacity());
+
       MemoryUtil.memCopy(source, MemoryUtil.memAddress0(this.data) + offset, size);
       this.version++;
       this.markDirty((int)offset, (int)(offset + size));
@@ -209,6 +225,95 @@ public class VkGlBuffer {
       this.mapped = mapped;
       this.version++;
       this.markDirty(0, this.size());
+   }
+
+   void markGpuUse(boolean written) {
+      if (this.pinned == null) {
+         return;
+      }
+
+      this.lastUse = ++uses;
+      this.lastUseFrame = MemoryManager.getFrameNumber();
+      if (written) {
+         this.lastWrite = this.lastUse;
+         this.lastWriteFrame = this.lastUseFrame;
+         this.version++;
+      }
+   }
+
+   private static boolean isPending(long use, long frame) {
+      return use > finishedUses && MemoryManager.getFrameNumber() - frame < MemoryManager.getFrames();
+   }
+
+   public void awaitGpuWrites() {
+      if (this.pinned != null && isPending(this.lastWrite, this.lastWriteFrame)) {
+         Renderer renderer = Renderer.getInstance();
+         if (renderer.flushFrame()) {
+            renderer.resumeAfterFlush();
+         } else {
+            VK10.vkDeviceWaitIdle(DeviceManager.vkDevice);
+         }
+
+         finishedUses = uses;
+      }
+   }
+
+   private void prepareCpuWrite(boolean discard) {
+      if (this.pinned == null || this.mapped) {
+         return;
+      }
+
+      if (!discard) {
+         this.awaitGpuWrites();
+      }
+
+      if (isPending(this.lastUse, this.lastUseFrame)) {
+         GlBufferCopy busy = this.pinned;
+         this.pin(this.size(), discard ? null : this.data);
+         busy.free();
+         this.lastUse = 0L;
+         this.lastWrite = 0L;
+      }
+   }
+
+   public static void prepareMap(int name, boolean read, boolean write, boolean discard) {
+      VkGlBuffer buffer = map.get(name);
+      if (buffer == null) {
+         return;
+      }
+
+      if (read) {
+         buffer.awaitGpuWrites();
+      }
+
+      if (write) {
+         buffer.prepareCpuWrite(discard && !read);
+      }
+   }
+
+   public static void copy(VkGlBuffer source, VkGlBuffer target, long readOffset, long writeOffset, long size) {
+      if (size <= 0L || readOffset < 0L || writeOffset < 0L || readOffset + size > source.size() || writeOffset + size > target.size()) {
+         return;
+      }
+
+      if (source.pinned == null) {
+         target.write(writeOffset, source.address() + readOffset, size);
+         return;
+      }
+
+      Buffer to = target.vulkanStorage();
+      Renderer renderer = Renderer.getInstance();
+      VkCommandBuffer commandBuffer = renderer.pauseRenderPass();
+      try (MemoryStack stack = MemoryStack.stackPush()) {
+         DispatchPipeline.barrier(commandBuffer);
+         VkBufferCopy.Buffer region = VkBufferCopy.calloc(1, stack).srcOffset(readOffset).dstOffset(writeOffset).size(size);
+         VK10.vkCmdCopyBuffer(commandBuffer, source.pinned.buffer.getId(), to.getId(), region);
+         DispatchPipeline.barrier(commandBuffer);
+         source.markGpuUse(false);
+         target.markGpuUse(true);
+      } finally {
+         renderer.resumeAfterFlush();
+      }
    }
 
    public static void setMapped(int target, boolean mapped) {

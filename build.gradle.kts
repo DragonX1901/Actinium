@@ -88,6 +88,7 @@ neoForge {
             jvmArgument("-Dorg.lwjgl.system.stackSize=1024")
             // Vulkan validation layers in dev only. Costs ~30% CPU frame time.
             systemProperty("actinium.validation", (!project.hasProperty("novalidation")).toString())
+            systemProperty("actinium.validation.trace", project.hasProperty("validationTrace").toString())
             val profile = project.findProperty("profile") as String?
             if (profile != null) {
                 jvmArgument("-XX:+UnlockDiagnosticVMOptions")

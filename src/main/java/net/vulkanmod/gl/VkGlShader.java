@@ -6,6 +6,7 @@ public class VkGlShader {
    public static final int GL_FRAGMENT_SHADER = 0x8B30;
    public static final int GL_VERTEX_SHADER = 0x8B31;
    public static final int GL_GEOMETRY_SHADER = 0x8DD9;
+   public static final int GL_COMPUTE_SHADER = 0x91B9;
    private static final int GL_SHADER_TYPE = 0x8B4F;
    private static final int GL_DELETE_STATUS = 0x8B80;
    private static final int GL_COMPILE_STATUS = 0x8B81;
@@ -69,9 +70,10 @@ public class VkGlShader {
          return;
       }
 
-      if (shader.type != GL_VERTEX_SHADER && shader.type != GL_FRAGMENT_SHADER && shader.type != GL_GEOMETRY_SHADER) {
+      if (shader.type != GL_VERTEX_SHADER && shader.type != GL_FRAGMENT_SHADER && shader.type != GL_GEOMETRY_SHADER
+         && shader.type != GL_COMPUTE_SHADER) {
          shader.compiled = false;
-         shader.infoLog = "shader type 0x%X has no graphics pipeline stage here; vertex, geometry and fragment shaders are converted".formatted(shader.type);
+         shader.infoLog = "shader type 0x%X is not supported; vertex, geometry, fragment and compute shaders are converted".formatted(shader.type);
       } else if (shader.type == GL_GEOMETRY_SHADER && !geometrySupported()) {
          shader.compiled = false;
          shader.infoLog = "this Vulkan device does not support geometry shaders";

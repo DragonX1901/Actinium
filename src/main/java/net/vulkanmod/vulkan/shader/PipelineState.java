@@ -1,6 +1,8 @@
 package net.vulkanmod.vulkan.shader;
 
+import java.util.Arrays;
 import java.util.Objects;
+import java.util.function.Consumer;
 import net.vulkanmod.vulkan.VRenderSystem;
 import net.vulkanmod.vulkan.framebuffer.RenderPass;
 
@@ -10,6 +12,8 @@ public class PipelineState {
    public static final PipelineState DEFAULT = new PipelineState(
       getAssemblyRasterState(), getBlendState(), getDepthState(), getLogicOpState(), VRenderSystem.getColorMask(), null
    );
+   private static final int MAX_TARGETS = 8;
+   private static PipelineState.BlendInfo[] targetBlend;
    public static PipelineState currentState = DEFAULT;
    final RenderPass renderPass;
    int assemblyRasterState;
@@ -17,6 +21,7 @@ public class PipelineState {
    int depthState_i;
    int colorMask_i;
    int logicOp_i;
+   private int[] targetBlendStates;
 
    public static PipelineState getCurrentPipelineState(RenderPass renderPass) {
       int assemblyRasterState = getAssemblyRasterState();
@@ -24,9 +29,53 @@ public class PipelineState {
       int currentColorMask = VRenderSystem.getColorMask();
       int depthState = getDepthState();
       int logicOp = getLogicOpState();
-      return currentState.checkEquals(assemblyRasterState, blendState, depthState, logicOp, currentColorMask, renderPass)
-         ? currentState
-         : (currentState = new PipelineState(assemblyRasterState, blendState, depthState, logicOp, currentColorMask, renderPass));
+      if (targetBlend == null && currentState.targetBlendStates == null
+         && currentState.checkEquals(assemblyRasterState, blendState, depthState, logicOp, currentColorMask, renderPass)) {
+         return currentState;
+      }
+
+      currentState = new PipelineState(assemblyRasterState, blendState, depthState, logicOp, currentColorMask, renderPass);
+      if (targetBlend != null) {
+         currentState.targetBlendStates = Arrays.stream(targetBlend).mapToInt(PipelineState.BlendInfo::createBlendState).toArray();
+      }
+
+      return currentState;
+   }
+
+   public static void updateBlend(Consumer<PipelineState.BlendInfo> change) {
+      change.accept(blendInfo);
+      if (targetBlend != null) {
+         for (PipelineState.BlendInfo target : targetBlend) {
+            change.accept(target);
+         }
+
+         dropMatchingTargets();
+      }
+   }
+
+   public static void updateTargetBlend(int target, Consumer<PipelineState.BlendInfo> change) {
+      if (target < 0 || target >= MAX_TARGETS) {
+         return;
+      }
+
+      if (targetBlend == null) {
+         targetBlend = new PipelineState.BlendInfo[MAX_TARGETS];
+         Arrays.setAll(targetBlend, i -> blendInfo.copy());
+      }
+
+      change.accept(targetBlend[target]);
+      dropMatchingTargets();
+   }
+
+   private static void dropMatchingTargets() {
+      int shared = getBlendState();
+      if (Arrays.stream(targetBlend).allMatch(target -> target.createBlendState() == shared)) {
+         targetBlend = null;
+      }
+   }
+
+   int blendState(int target) {
+      return this.targetBlendStates != null && target < MAX_TARGETS ? this.targetBlendStates[target] : this.blendState_i;
    }
 
    public static int getBlendState() {
@@ -79,7 +128,8 @@ public class PipelineState {
             && this.renderPass == that.renderPass
             && this.logicOp_i == that.logicOp_i
             && this.assemblyRasterState == that.assemblyRasterState
-            && this.colorMask_i == that.colorMask_i;
+            && this.colorMask_i == that.colorMask_i
+            && Arrays.equals(this.targetBlendStates, that.targetBlendStates);
       } else {
          return false;
       }
@@ -87,7 +137,7 @@ public class PipelineState {
 
    @Override
    public int hashCode() {
-      return Objects.hash(this.blendState_i, this.depthState_i, this.logicOp_i, this.assemblyRasterState, this.colorMask_i, this.renderPass);
+      return Objects.hash(this.blendState_i, this.depthState_i, this.logicOp_i, this.assemblyRasterState, this.colorMask_i, this.renderPass, Arrays.hashCode(this.targetBlendStates));
    }
 
    public static PipelineState.BlendInfo defaultBlendInfo() {
@@ -154,6 +204,10 @@ public class PipelineState {
 
       public void setBlendOp(int i) {
          this.blendOp = glToVulkanBlendOp(i);
+      }
+
+      private BlendInfo copy() {
+         return new BlendInfo(this.enabled, this.srcRgbFactor, this.dstRgbFactor, this.srcAlphaFactor, this.dstAlphaFactor, this.blendOp);
       }
 
       public int createBlendState() {

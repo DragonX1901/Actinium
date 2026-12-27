@@ -52,7 +52,7 @@ public class VkGlFramebuffer {
             Framebuffer framebuffer = glFramebuffer.framebuffer;
             int viewWidth = framebuffer.getWidth();
             int viewHeight = framebuffer.getHeight();
-            if (glFramebuffer.sharesMainDepth()) {
+            if (glFramebuffer.holdsTopDownImage()) {
                Renderer.setViewportState(0, 0, viewWidth, viewHeight);
             } else {
                Renderer.setInvertedViewport(0, 0, viewWidth, viewHeight);
@@ -63,12 +63,12 @@ public class VkGlFramebuffer {
          }
 
          boundFramebuffer = glFramebuffer;
-         glFramebuffer.topDown = glFramebuffer.sharesMainDepth();
+         glFramebuffer.topDown = glFramebuffer.holdsTopDownImage();
       }
    }
 
    public static void viewport(int x, int y, int width, int height) {
-      if (isMain(boundFramebuffer) || boundFramebuffer.sharesMainDepth()) {
+      if (isMain(boundFramebuffer) || boundFramebuffer.holdsTopDownImage()) {
          GlStateManager._viewport(x, y, width, height);
       } else {
          Renderer.setInvertedViewport(x, y, width, height);
@@ -81,12 +81,52 @@ public class VkGlFramebuffer {
       }
    }
 
+   public static void setTopDown(boolean topDown) {
+      if (boundFramebuffer != null) {
+         boundFramebuffer.topDown = topDown;
+      }
+   }
+
+   public boolean isTopDown() {
+      return this.topDown;
+   }
+
+   public static int topDownHeight() {
+      if (isMain(boundFramebuffer)) {
+         return Renderer.getInstance().getMainPass().getMainFramebuffer().getHeight();
+      }
+
+      return boundFramebuffer.topDown && boundFramebuffer.framebuffer != null ? boundFramebuffer.framebuffer.getHeight() : 0;
+   }
+
+   public static void markDrawn() {
+      if (!isMain(boundFramebuffer)) {
+         boundFramebuffer.markAttachments();
+      }
+   }
+
+   private void markAttachments() {
+      if (this.colorAttachment != null) {
+         this.colorAttachment.topDown = this.topDown;
+      }
+
+      if (this.depthAttachment != null) {
+         this.depthAttachment.topDown = this.topDown;
+      }
+
+      for (VulkanImage image : this.extraColorAttachments) {
+         if (image != null) {
+            image.topDown = this.topDown;
+         }
+      }
+   }
+
    private static boolean isMain(VkGlFramebuffer framebuffer) {
       return framebuffer == null || framebuffer.id == Minecraft.getInstance().getMainRenderTarget().frameBufferId;
    }
 
-   private boolean sharesMainDepth() {
-      return this.depthAttachment != null && this.depthAttachment == Renderer.getInstance().getMainPass().getMainFramebuffer().getDepthAttachment();
+   private boolean holdsTopDownImage() {
+      return this.depthAttachment != null && this.depthAttachment.topDown || this.colorAttachment != null && this.colorAttachment.topDown;
    }
 
    private static VkGlFramebuffer readSource() {
@@ -264,12 +304,14 @@ public class VkGlFramebuffer {
       }
 
       if ((mask & 0x4000) != 0 && source.colorAttachment != null && target.colorAttachment != null) {
+         target.colorAttachment.topDown = source.colorAttachment.topDown;
          ImageUtil.blitRegion(source.colorAttachment, target.colorAttachment, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1,
                filter == 9729 ? 1 : 0);
       }
 
       if ((mask & 0x100) != 0 && source.depthAttachment != null && target.depthAttachment != null
             && source.depthAttachment.format == target.depthAttachment.format) {
+         target.depthAttachment.topDown = source.depthAttachment.topDown;
          ImageUtil.blitRegion(source.depthAttachment, target.depthAttachment, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, 0);
       }
 

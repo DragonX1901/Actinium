@@ -37,6 +37,7 @@ import org.slf4j.LoggerFactory;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -127,6 +128,7 @@ public final class GLRouter {
     private static long getTexImage;
     private static long compressedTexImage2D;
     private static long enable;
+    private static long getIntegeri;
     private static long disable;
     private static long isEnabled;
     private static long scissor;
@@ -960,8 +962,8 @@ public final class GLRouter {
         prepare(c, "glGetNamedBufferSubData", (ret, a) -> GLShaderRoutes.getBufferSubData(i(a, 0), p(a, 1), p(a, 2), p(a, 3)), v, u, p, p, p);
         prepare(c, "glCopyBufferSubData", (ret, a) -> GLShaderRoutes.copyBufferSubData(VkGlBuffer.boundId(i(a, 0)), VkGlBuffer.boundId(i(a, 1)), p(a, 2), p(a, 3), p(a, 4)), v, u, u, p, p, p);
         prepare(c, "glCopyNamedBufferSubData", (ret, a) -> GLShaderRoutes.copyBufferSubData(i(a, 0), i(a, 1), p(a, 2), p(a, 3), p(a, 4)), v, u, u, p, p, p);
-        prepare(c, "glMapNamedBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(i(a, 0), 0L)), p, u, u);
-        prepare(c, "glMapNamedBufferRange", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(i(a, 0), p(a, 1))), p, u, p, p, u);
+        prepare(c, "glMapNamedBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(i(a, 0), i(a, 1))), p, u, u);
+        prepare(c, "glMapNamedBufferRange", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBufferRange(i(a, 0), p(a, 1), i(a, 3))), p, u, p, p, u);
         prepare(c, "glFlushMappedNamedBufferRange", (ret, a) -> { }, v, u, p, p);
         prepare(c, "glUnmapNamedBuffer", (ret, a) -> {
             GLShaderRoutes.unmapBuffer(i(a, 0));
@@ -1046,30 +1048,56 @@ public final class GLRouter {
         prepare(c, "glGetActiveAttrib", (ret, a) -> GLShaderRoutes.activeVariable(i(a, 0), i(a, 1), i(a, 2), p(a, 3), p(a, 4), p(a, 5), p(a, 6), false), v, u, u, s, p, p, p, p);
         prepare(c, "glGetUniformfv", (ret, a) -> GLShaderRoutes.getUniform(i(a, 0), i(a, 1), p(a, 2), true), v, u, s, p);
         prepare(c, "glGetUniformiv", (ret, a) -> GLShaderRoutes.getUniform(i(a, 0), i(a, 1), p(a, 2), false), v, u, s, p);
-        prepare(c, "glUniform1f", (ret, a) -> GLShaderRoutes.uniformScalars(i(a, 0), f(a, 1)), v, s, fl);
-        prepare(c, "glUniform2f", (ret, a) -> GLShaderRoutes.uniformScalars(i(a, 0), f(a, 1), f(a, 2)), v, s, fl, fl);
-        prepare(c, "glUniform3f", (ret, a) -> GLShaderRoutes.uniformScalars(i(a, 0), f(a, 1), f(a, 2), f(a, 3)), v, s, fl, fl, fl);
-        prepare(c, "glUniform4f", (ret, a) -> GLShaderRoutes.uniformScalars(i(a, 0), f(a, 1), f(a, 2), f(a, 3), f(a, 4)), v, s, fl, fl, fl, fl);
-        prepare(c, "glUniform1i", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1)), v, s, s);
-        prepare(c, "glUniform2i", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1), i(a, 2)), v, s, s, s);
-        prepare(c, "glUniform3i", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, s, s, s, s);
-        prepare(c, "glUniform4i", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, s, s, s, s, s);
-        prepare(c, "glUniform1ui", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1)), v, s, u);
-        prepare(c, "glUniform2ui", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1), i(a, 2)), v, s, u, u);
-        prepare(c, "glUniform3ui", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, s, u, u, u);
-        prepare(c, "glUniform4ui", (ret, a) -> GLShaderRoutes.uniformIntegers(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, s, u, u, u, u);
+        prepare(c, "glUniform1f", (ret, a) -> GLShaderRoutes.uniformScalars(VkGlProgram.getBoundConverter(), i(a, 0), f(a, 1)), v, s, fl);
+        prepare(c, "glUniform2f", (ret, a) -> GLShaderRoutes.uniformScalars(VkGlProgram.getBoundConverter(), i(a, 0), f(a, 1), f(a, 2)), v, s, fl, fl);
+        prepare(c, "glUniform3f", (ret, a) -> GLShaderRoutes.uniformScalars(VkGlProgram.getBoundConverter(), i(a, 0), f(a, 1), f(a, 2), f(a, 3)), v, s, fl, fl, fl);
+        prepare(c, "glUniform4f", (ret, a) -> GLShaderRoutes.uniformScalars(VkGlProgram.getBoundConverter(), i(a, 0), f(a, 1), f(a, 2), f(a, 3), f(a, 4)), v, s, fl, fl, fl, fl);
+        prepare(c, "glUniform1i", (ret, a) -> GLShaderRoutes.uniformIntegers(VkGlProgram.getBoundConverter(), i(a, 0), i(a, 1)), v, s, s);
+        prepare(c, "glUniform2i", (ret, a) -> GLShaderRoutes.uniformIntegers(VkGlProgram.getBoundConverter(), i(a, 0), i(a, 1), i(a, 2)), v, s, s, s);
+        prepare(c, "glUniform3i", (ret, a) -> GLShaderRoutes.uniformIntegers(VkGlProgram.getBoundConverter(), i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, s, s, s, s);
+        prepare(c, "glUniform4i", (ret, a) -> GLShaderRoutes.uniformIntegers(VkGlProgram.getBoundConverter(), i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, s, s, s, s, s);
+        prepare(c, "glUniform1ui", (ret, a) -> GLShaderRoutes.uniformIntegers(VkGlProgram.getBoundConverter(), i(a, 0), i(a, 1)), v, s, u);
+        prepare(c, "glUniform2ui", (ret, a) -> GLShaderRoutes.uniformIntegers(VkGlProgram.getBoundConverter(), i(a, 0), i(a, 1), i(a, 2)), v, s, u, u);
+        prepare(c, "glUniform3ui", (ret, a) -> GLShaderRoutes.uniformIntegers(VkGlProgram.getBoundConverter(), i(a, 0), i(a, 1), i(a, 2), i(a, 3)), v, s, u, u, u);
+        prepare(c, "glUniform4ui", (ret, a) -> GLShaderRoutes.uniformIntegers(VkGlProgram.getBoundConverter(), i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, s, u, u, u, u);
         for (int n = 1; n <= 4; n++) {
             int components = n;
-            prepare(c, "glUniform" + n + "fv", (ret, a) -> GLShaderRoutes.uniformFloats(i(a, 0), i(a, 1), components, p(a, 2)), v, s, s, p);
-            prepare(c, "glUniform" + n + "iv", (ret, a) -> GLShaderRoutes.uniformInts(i(a, 0), i(a, 1), components, p(a, 2)), v, s, s, p);
-            prepare(c, "glUniform" + n + "uiv", (ret, a) -> GLShaderRoutes.uniformInts(i(a, 0), i(a, 1), components, p(a, 2)), v, s, s, p);
+            prepare(c, "glUniform" + n + "fv", (ret, a) -> GLShaderRoutes.uniformFloats(VkGlProgram.getBoundConverter(), i(a, 0), i(a, 1), components, p(a, 2)), v, s, s, p);
+            prepare(c, "glUniform" + n + "iv", (ret, a) -> GLShaderRoutes.uniformInts(VkGlProgram.getBoundConverter(), i(a, 0), i(a, 1), components, p(a, 2)), v, s, s, p);
+            prepare(c, "glUniform" + n + "uiv", (ret, a) -> GLShaderRoutes.uniformInts(VkGlProgram.getBoundConverter(), i(a, 0), i(a, 1), components, p(a, 2)), v, s, s, p);
+            prepare(c, "glProgramUniform" + n + "fv", (ret, a) -> GLShaderRoutes.uniformFloats(GLShaderRoutes.converter(i(a, 0)), i(a, 1), i(a, 2), components, p(a, 3)), v, u, s, s, p);
+            prepare(c, "glProgramUniform" + n + "iv", (ret, a) -> GLShaderRoutes.uniformInts(GLShaderRoutes.converter(i(a, 0)), i(a, 1), i(a, 2), components, p(a, 3)), v, u, s, s, p);
+            prepare(c, "glProgramUniform" + n + "uiv", (ret, a) -> GLShaderRoutes.uniformInts(GLShaderRoutes.converter(i(a, 0)), i(a, 1), i(a, 2), components, p(a, 3)), v, u, s, s, p);
+            FFIType[] floats = new FFIType[n + 2];
+            FFIType[] integers = new FFIType[n + 2];
+            Arrays.fill(floats, fl);
+            Arrays.fill(integers, s);
+            floats[0] = integers[0] = u;
+            floats[1] = s;
+            prepare(c, "glProgramUniform" + n + "f", (ret, a) -> {
+                float[] values = new float[components];
+                for (int k = 0; k < components; k++) {
+                    values[k] = f(a, k + 2);
+                }
+                GLShaderRoutes.uniformScalars(GLShaderRoutes.converter(i(a, 0)), i(a, 1), values);
+            }, v, floats);
+            for (String suffix : new String[]{"i", "ui"}) {
+                prepare(c, "glProgramUniform" + n + suffix, (ret, a) -> {
+                    int[] values = new int[components];
+                    for (int k = 0; k < components; k++) {
+                        values[k] = i(a, k + 2);
+                    }
+                    GLShaderRoutes.uniformIntegers(GLShaderRoutes.converter(i(a, 0)), i(a, 1), values);
+                }, v, integers);
+            }
         }
         int[][] matrices = {{2, 2}, {3, 3}, {4, 4}, {2, 3}, {3, 2}, {2, 4}, {4, 2}, {3, 4}, {4, 3}};
         for (int[] m : matrices) {
             String suffix = m[0] == m[1] ? Integer.toString(m[0]) : m[0] + "x" + m[1];
             int columns = m[0];
             int rows = m[1];
-            prepare(c, "glUniformMatrix" + suffix + "fv", (ret, a) -> GLShaderRoutes.uniformMatrix(i(a, 0), i(a, 1), columns, rows, (i(a, 2) & 0xFF) != 0, p(a, 3)), v, s, s, b, p);
+            prepare(c, "glUniformMatrix" + suffix + "fv", (ret, a) -> GLShaderRoutes.uniformMatrix(VkGlProgram.getBoundConverter(), i(a, 0), i(a, 1), columns, rows, (i(a, 2) & 0xFF) != 0, p(a, 3)), v, s, s, b, p);
+            prepare(c, "glProgramUniformMatrix" + suffix + "fv", (ret, a) -> GLShaderRoutes.uniformMatrix(GLShaderRoutes.converter(i(a, 0)), i(a, 1), i(a, 2), columns, rows, (i(a, 3) & 0xFF) != 0, p(a, 4)), v, u, s, s, b, p);
         }
         prepare(c, "glGenVertexArrays", (ret, a) -> GLShaderRoutes.genVertexArrays(i(a, 0), p(a, 1)), v, s, p);
         prepare(c, "glDeleteVertexArrays", (ret, a) -> GLShaderRoutes.deleteVertexArrays(i(a, 0), p(a, 1)), v, s, p);
@@ -1086,8 +1114,8 @@ public final class GLRouter {
         prepare(c, "glBufferData", (ret, a) -> GLShaderRoutes.bufferData(i(a, 0), p(a, 1), p(a, 2), i(a, 3)), v, u, p, p, u);
         prepare(c, "glBufferSubData", (ret, a) -> GLShaderRoutes.bufferSubData(i(a, 0), p(a, 1), p(a, 2), p(a, 3)), v, u, p, p, p);
         prepare(c, "glGetBufferSubData", (ret, a) -> GLShaderRoutes.getBufferSubData(VkGlBuffer.boundId(i(a, 0)), p(a, 1), p(a, 2), p(a, 3)), v, u, p, p, p);
-        prepare(c, "glMapBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(VkGlBuffer.boundId(i(a, 0)), 0L)), p, u, u);
-        prepare(c, "glMapBufferRange", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(VkGlBuffer.boundId(i(a, 0)), p(a, 1))), p, u, p, p, u);
+        prepare(c, "glMapBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(VkGlBuffer.boundId(i(a, 0)), i(a, 1))), p, u, u);
+        prepare(c, "glMapBufferRange", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBufferRange(VkGlBuffer.boundId(i(a, 0)), p(a, 1), i(a, 3))), p, u, p, p, u);
         prepare(c, "glFlushMappedBufferRange", (ret, a) -> { }, v, u, p, p);
         prepare(c, "glUnmapBuffer", (ret, a) -> {
             GLShaderRoutes.unmapBuffer(VkGlBuffer.boundId(i(a, 0)));
@@ -1100,16 +1128,42 @@ public final class GLRouter {
         prepare(c, "glGetActiveUniformBlockiv", (ret, a) -> GLShaderRoutes.activeBlockiv(i(a, 0), i(a, 1), i(a, 2), p(a, 3)), v, u, u, u, p);
         prepare(c, "glGetActiveUniformBlockName", (ret, a) -> GLShaderRoutes.activeBlockName(i(a, 0), i(a, 1), i(a, 2), p(a, 3), p(a, 4)), v, u, u, s, p, p);
         prepare(c, "glGetProgramResourceIndex", (ret, a) -> APIUtil.apiClosureRet(ret, GLShaderRoutes.resourceIndex(i(a, 0), i(a, 1), p(a, 2))), u, u, u, p);
+        prepare(c, "glGetProgramInterfaceiv", (ret, a) -> GLShaderRoutes.programInterface(i(a, 0), i(a, 1), i(a, 2), p(a, 3)), v, u, u, u, p);
+        prepare(c, "glGetProgramResourceName", (ret, a) -> GLShaderRoutes.resourceName(i(a, 0), i(a, 1), i(a, 2), i(a, 3), p(a, 4), p(a, 5)), v, u, u, u, s, p, p);
+        prepare(c, "glGetProgramResourceiv", (ret, a) -> GLShaderRoutes.resourceProperties(i(a, 0), i(a, 1), i(a, 2), i(a, 3), p(a, 4), i(a, 5), p(a, 6), p(a, 7)),
+                v, u, u, u, s, p, s, p, p);
+        prepare(c, "glGetProgramResourceLocation", (ret, a) -> APIUtil.apiClosureRet(ret, GLShaderRoutes.resourceLocation(i(a, 0), i(a, 1), p(a, 2))), s, u, u, p);
+        prepare(c, "glGetActiveUniformsiv", (ret, a) -> GLShaderRoutes.activeUniforms(i(a, 0), i(a, 1), p(a, 2), i(a, 3), p(a, 4)), v, u, s, p, u, p);
+        prepare(c, "glGetActiveUniformName", (ret, a) -> GLShaderRoutes.activeUniformName(i(a, 0), i(a, 1), i(a, 2), p(a, 3), p(a, 4)), v, u, u, s, p, p);
+        prepare(c, "glGetUniformIndices", (ret, a) -> GLShaderRoutes.uniformIndices(i(a, 0), i(a, 1), p(a, 2), p(a, 3)), v, u, s, p, p);
         prepare(c, "glShaderStorageBlockBinding", (ret, a) -> GLShaderRoutes.blockBinding(i(a, 0), i(a, 1), i(a, 2), true), v, u, u, u);
         prepare(c, "glBindImageTexture", (ret, a) -> net.vulkanmod.gl.GlImageUnits.bind(i(a, 0), i(a, 1), i(a, 2)), v, u, u, s, b, s, u, u);
         prepare(c, "glMemoryBarrier", (ret, a) -> { }, v, u);
+        prepare(c, "glDispatchCompute", (ret, a) -> GLShaderRoutes.dispatch(i(a, 0), i(a, 1), i(a, 2)), v, u, u, u);
+        prepare(c, "glDispatchComputeIndirect", (ret, a) -> GLShaderRoutes.dispatchIndirect(p(a, 0)), v, p);
+        getIntegeri = prepare(c, "glGetIntegeri_v", (ret, a) -> {
+            int[] values = GLShaderRoutes.indexedQuery(i(a, 0), i(a, 1));
+            if (values != null) {
+                MemoryUtil.memPutInt(p(a, 2), values[0]);
+            } else if (getIntegeri != 0L) {
+                JNI.callPV(i(a, 0), i(a, 1), p(a, 2), getIntegeri);
+            }
+        }, v, u, u, p);
+        prepare(c, "glEnablei", (ret, a) -> GLShaderRoutes.enableIndexed(i(a, 0), i(a, 1), true), v, u, u);
+        prepare(c, "glDisablei", (ret, a) -> GLShaderRoutes.enableIndexed(i(a, 0), i(a, 1), false), v, u, u);
+        for (String suffix : new String[]{"i", "iARB"}) {
+            prepare(c, "glBlendFunc" + suffix, (ret, a) -> GLShaderRoutes.blendFuncIndexed(i(a, 0), i(a, 1), i(a, 2), i(a, 1), i(a, 2)), v, u, u, u);
+            prepare(c, "glBlendFuncSeparate" + suffix, (ret, a) -> GLShaderRoutes.blendFuncIndexed(i(a, 0), i(a, 1), i(a, 2), i(a, 3), i(a, 4)), v, u, u, u, u, u);
+            prepare(c, "glBlendEquation" + suffix, (ret, a) -> GLShaderRoutes.blendEquationIndexed(i(a, 0), i(a, 1)), v, u, u);
+            prepare(c, "glBlendEquationSeparate" + suffix, (ret, a) -> GLShaderRoutes.blendEquationIndexed(i(a, 0), i(a, 1)), v, u, u, u);
+        }
         prepare(c, "glDrawArrays", (ret, a) -> VkGlVertexArray.drawArrays(i(a, 0), i(a, 1), i(a, 2)), v, u, s, s);
         prepare(c, "glDrawElements", (ret, a) -> VkGlVertexArray.drawElements(i(a, 0), i(a, 1), i(a, 2), p(a, 3)), v, u, s, u, p);
     }
 
     private static final String[] UNSERVED = {"OpenGL40", "OpenGL41", "OpenGL42", "OpenGL43", "OpenGL44", "OpenGL45", "OpenGL46",
             "GL_ARB_direct_state_access", "GL_EXT_direct_state_access", "GL_ARB_clear_texture", "GL_ARB_clear_buffer_object",
-            "GL_ARB_multi_bind", "GL_ARB_tessellation_shader", "GL_ARB_compute_shader", "GL_ARB_draw_indirect", "GL_ARB_multi_draw_indirect",
+            "GL_ARB_multi_bind", "GL_ARB_tessellation_shader", "GL_ARB_draw_indirect", "GL_ARB_multi_draw_indirect",
             "GL_ARB_separate_shader_objects", "GL_ARB_transform_feedback2", "GL_ARB_transform_feedback3", "GL_ARB_copy_image",
             "GL_ARB_sparse_buffer", "GL_ARB_sparse_texture", "GL_ARB_bindless_texture", "GL_ARB_vertex_attrib_binding", "GL_ARB_texture_view",
             "GL_ARB_buffer_storage", "GL_ARB_base_instance", "GL_NV_draw_texture", "GL_NV_mesh_shader", "GL_ARB_gpu_shader_int64",

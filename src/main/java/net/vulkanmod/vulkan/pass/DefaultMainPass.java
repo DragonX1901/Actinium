@@ -193,6 +193,8 @@ public class DefaultMainPass implements MainPass {
       }
 
       this.depthAttachmentTexture.setVulkanImage(this.mainFramebuffer.getDepthAttachment());
+      this.mainFramebuffer.getDepthAttachment().topDown = true;
+      images.forEach(image -> image.topDown = true);
       this.imageIdxSupplier = useSwapChain ? Renderer::getCurrentImage : () -> 0;
    }
 }

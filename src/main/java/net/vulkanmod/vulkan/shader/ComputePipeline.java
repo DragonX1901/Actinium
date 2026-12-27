@@ -56,20 +56,28 @@ public class ComputePipeline {
          check(VK10.vkCreatePipelineLayout(device, layoutInfo, null, pHandle), "pipeline layout", path);
          this.layout = pHandle.get(0);
 
+         this.handle = createHandle(path, source, this.layout);
+      }
+   }
+
+   static long createHandle(String name, String source, long layout) {
+      VkDevice device = Vulkan.getVkDevice();
+      try (MemoryStack stack = MemoryStack.stackPush()) {
+         LongBuffer pHandle = stack.mallocLong(1);
          long module;
-         SPIRVUtils.SPIRV spirv = SPIRVUtils.compileShader(path, source, SPIRVUtils.ShaderKind.COMPUTE_SHADER);
+         SPIRVUtils.SPIRV spirv = SPIRVUtils.compileShader(name, source, SPIRVUtils.ShaderKind.COMPUTE_SHADER);
          try {
             VkShaderModuleCreateInfo moduleInfo = VkShaderModuleCreateInfo.calloc(stack)
                .sType$Default()
                .pCode(spirv.bytecode());
-            check(VK10.vkCreateShaderModule(device, moduleInfo, null, pHandle), "shader module", path);
+            check(VK10.vkCreateShaderModule(device, moduleInfo, null, pHandle), "shader module", name);
             module = pHandle.get(0);
          } finally {
             spirv.free();
          }
 
          VkComputePipelineCreateInfo.Buffer pipelineInfo = VkComputePipelineCreateInfo.calloc(1, stack);
-         pipelineInfo.get(0).sType$Default().layout(this.layout);
+         pipelineInfo.get(0).sType$Default().layout(layout);
          pipelineInfo.get(0).stage()
             .sType$Default()
             .stage(VK10.VK_SHADER_STAGE_COMPUTE_BIT)
@@ -78,8 +86,8 @@ public class ComputePipeline {
 
          int result = VK10.vkCreateComputePipelines(device, 0L, pipelineInfo, null, pHandle);
          VK10.vkDestroyShaderModule(device, module, null);
-         check(result, "pipeline", path);
-         this.handle = pHandle.get(0);
+         check(result, "pipeline", name);
+         return pHandle.get(0);
       }
    }
 

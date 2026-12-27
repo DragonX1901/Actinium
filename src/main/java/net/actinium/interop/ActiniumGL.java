@@ -1418,7 +1418,7 @@ public final class ActiniumGL {
             case 0x1000 -> texture.width == 0 ? 0 : Math.max(1, texture.width >> level);
             case 0x1001 -> texture.height == 0 ? 0 : Math.max(1, texture.height >> level);
             case 0x8071 -> texture.width == 0 ? 0 : 1;
-            case 0x1003 -> texture.internalFormat;
+            case 0x1003 -> GLFormats.toSizedFormat(texture.internalFormat);
             default -> 0;
         };
     }

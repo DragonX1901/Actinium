@@ -24,6 +24,7 @@ import net.minecraft.FileUtil;
 import net.minecraft.ResourceLocationException;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceProvider;
+import net.neoforged.neoforge.client.ClientHooks;
 import net.vulkanmod.vulkan.shader.SPIRVUtils;
 import org.apache.commons.io.IOUtils;
 import org.slf4j.Logger;
@@ -209,15 +210,13 @@ public abstract class ShaderLoadUtil {
          private final Set<ResourceLocation> importedLocations = new ObjectArraySet();
 
          public String applyImport(boolean bl, String string) {
-            string = FileUtil.normalizeResourcePath((bl ? string3 : "shaders/include/") + string);
-
             ResourceLocation resourceLocationx;
             try {
                if (bl) {
-                  String finalString = string;
-                  resourceLocationx = resourceLocation2.withPath(string2x -> FileUtil.normalizeResourcePath(string2x + finalString));
+                  String path = FileUtil.normalizeResourcePath(string3 + string);
+                  resourceLocationx = resourceLocation2.withPath(directory -> FileUtil.normalizeResourcePath(directory + path));
                } else {
-                  resourceLocationx = ResourceLocation.parse(string);
+                  resourceLocationx = ClientHooks.getShaderImportLocation(string3, false, string);
                }
             } catch (ResourceLocationException var8) {
                ShaderLoadUtil.LOGGER.error("Malformed GLSL import {}: {}", string, var8.getMessage());

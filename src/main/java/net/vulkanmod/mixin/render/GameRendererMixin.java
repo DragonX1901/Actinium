@@ -66,7 +66,7 @@ public abstract class GameRendererMixin {
       }
 
       try {
-         this.blitShader = new ShaderInstance(resourceProvider, "blit_screen", DefaultVertexFormat.POSITION_TEX);
+         this.blitShader = new ShaderInstance(resourceProvider, "blit_screen", DefaultVertexFormat.BLIT_SCREEN);
       } catch (IOException var3) {
          throw new RuntimeException("could not preload blit shader", var3);
       }

@@ -225,23 +225,23 @@ public abstract class VRenderSystem {
    }
 
    public static void enableBlend() {
-      PipelineState.blendInfo.enabled = true;
+      PipelineState.updateBlend(blend -> blend.enabled = true);
    }
 
    public static void disableBlend() {
-      PipelineState.blendInfo.enabled = false;
+      PipelineState.updateBlend(blend -> blend.enabled = false);
    }
 
    public static void blendFunc(int srcFactor, int dstFactor) {
-      PipelineState.blendInfo.setBlendFunction(srcFactor, dstFactor);
+      PipelineState.updateBlend(blend -> blend.setBlendFunction(srcFactor, dstFactor));
    }
 
    public static void blendFuncSeparate(int srcFactorRGB, int dstFactorRGB, int srcFactorAlpha, int dstFactorAlpha) {
-      PipelineState.blendInfo.setBlendFuncSeparate(srcFactorRGB, dstFactorRGB, srcFactorAlpha, dstFactorAlpha);
+      PipelineState.updateBlend(blend -> blend.setBlendFuncSeparate(srcFactorRGB, dstFactorRGB, srcFactorAlpha, dstFactorAlpha));
    }
 
    public static void blendOp(int op) {
-      PipelineState.blendInfo.setBlendOp(op);
+      PipelineState.updateBlend(blend -> blend.setBlendOp(op));
    }
 
    public static void enableColorLogicOp() {

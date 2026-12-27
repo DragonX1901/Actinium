@@ -6,7 +6,17 @@
 - Flywheel now runs on Vulkan, so Create draws its gears, shafts, belts and contraptions in batches instead of one by one. With 4,000 spinning shafts on screen this went from about 37 to 52 fps on our test laptop
 - To go back to the old way, set `flywheelBackend = false` in `config/actinium-client.toml`
 
+**Simple Clouds**
+- Simple Clouds works, with its storm clouds and rain shafts. Before, the game never finished loading with it (#2)
+- Other mods can replace the clouds; vanilla clouds are no longer drawn on top of theirs
+
 **Mod support**
+- Tested with a 31-mod pack including Create, Create Aeronautics, Cobblemon, Aether, JourneyMap, Supplementaries and Jade
+- Mods can run compute shaders, use storage buffers and write to images from shaders
+- Veil's shaders now receive their settings and textures. Veil asks for them in a way Actinium didn't answer, so they were all left at zero
+- Mods can blend each colour target differently, which transparency effects need
+- Shaders can import files from their own mod
+- Post effects and full-screen shaders from mods are no longer upside down
 - Textures that mods ask for in float or 16-bit formats keep that format; before, they were squeezed into 8 bits per colour, which broke transparency and HDR effects
 - Mods can create and fill buffers and vertex arrays with the newer OpenGL calls that skip binding
 - A buffer changed between two draws in the same frame now shows the right data in both
@@ -20,6 +30,9 @@
 - The far plane was infinite, which gave broken depth values in mods that read it. It now matches vanilla
 - A texture loaded while a mod was using another texture slot could crash that mod's renderer
 - Wrong light or overlay values in some mod shaders on some graphics cards
+- The scene could turn upside down for a frame when a mod changed an image halfway through it
+- Smaller versions of mod textures were created in a way some graphics cards don't allow
+- Clearing a mod's framebuffer could leave the wrong one selected for the next draw
 
 ## 0.5.1-alpha
 

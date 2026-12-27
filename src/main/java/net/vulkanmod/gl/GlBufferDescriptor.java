@@ -11,10 +11,12 @@ public final class GlBufferDescriptor extends UBO {
    public final int target;
    public final int blockIndex;
    private final int descriptorType;
+   private final boolean written;
 
-   public GlBufferDescriptor(String name, int binding, boolean storage, int target, int blockIndex) {
+   public GlBufferDescriptor(String name, int binding, int target, int blockIndex, boolean written) {
       super(name, binding, 63, 16, null);
-      this.descriptorType = storage ? 9 : 8;
+      this.descriptorType = target == GlIndexedBuffers.GL_UNIFORM_BUFFER ? 8 : 9;
+      this.written = written;
       this.target = target;
       this.blockIndex = blockIndex;
       this.setUseGlobalBuffer(false);
@@ -35,6 +37,7 @@ public final class GlBufferDescriptor extends UBO {
          return;
       }
 
+      glBuffer.markGpuUse(this.written);
       long offset = Math.max(0L, binding.offset());
       int alignment = Math.max(1, GlIndexedBuffers.alignment(this.target));
       if (offset % alignment != 0) {

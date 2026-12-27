@@ -24,6 +24,8 @@ import net.minecraft.client.renderer.EffectInstance;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceProvider;
+import net.vulkanmod.Initializer;
+import net.vulkanmod.gl.GlProgramConverter;
 import net.vulkanmod.gl.VkGlProgram;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.memory.MemoryManager;
@@ -88,6 +90,8 @@ public class EffectInstanceM {
    private static GraphicsPipeline lastPipeline;
    @Unique
    private GraphicsPipeline pipeline;
+   @Unique
+   private GlProgramConverter converter;
 
    @Inject(
       method = "<init>",
@@ -126,7 +130,12 @@ public class EffectInstanceM {
          uniform.close();
       }
 
-      this.pipeline.scheduleCleanUp();
+      if (this.pipeline != null) {
+         this.pipeline.scheduleCleanUp();
+      } else {
+         VkGlProgram.glDeleteProgram(this.programId);
+      }
+
       ByteBuffer[] buffers = this.fallbackUniforms.toArray(new ByteBuffer[0]);
       this.fallbackUniforms.clear();
       if (buffers.length > 0) {
@@ -150,38 +159,65 @@ public class EffectInstanceM {
          resource = resourceManager.getResourceOrThrow(fshLocation);
          inputStream = resource.open();
          String fshSrc = IOUtils.toString(inputStream, StandardCharsets.UTF_8);
-         VertexFormat format = DefaultVertexFormat.POSITION;
-         Pipeline.Builder builder = new Pipeline.Builder(format, this.name);
-         Lexer lexer = new Lexer(vshSrc);
-         GLSLParser parser = new GLSLParser();
-         parser.setVertexFormat(format);
-
-         try {
-            parser.parse(lexer, GLSLParser.Stage.VERTEX);
-            lexer = new Lexer(fshSrc);
-            parser.parse(lexer, GLSLParser.Stage.FRAGMENT);
-         } catch (Exception e) {
-            throw new RuntimeException("Caught exception while parsing: %s".formatted(this.name), e);
+         if (fshPathInfo[0].equals("minecraft") || !this.linkGlProgram(vshSrc, fshSrc)) {
+            this.convertShaders(vshSrc, fshSrc);
          }
-
-         UBO[] ubos = parser.createUBOs();
-         List<ImageDescriptor> samplers = parser.getSamplerList();
-         Map<String, UniformBlock.Field> defaults = parser.getUniformDefaults();
-         for (UBO ubo : ubos) {
-            this.setupUniformSuppliers(ubo, defaults);
-         }
-
-         String vshProcessed = parser.getOutput(GLSLParser.Stage.VERTEX);
-         String fshProcessed = parser.getOutput(GLSLParser.Stage.FRAGMENT);
-         builder.setUniforms(List.of(ubos), samplers);
-         builder.setShaderSrc(SPIRVUtils.ShaderKind.VERTEX_SHADER, vshProcessed);
-         builder.setShaderSrc(SPIRVUtils.ShaderKind.FRAGMENT_SHADER, fshProcessed);
-         this.pipeline = builder.createGraphicsPipeline();
-         VkGlProgram program = VkGlProgram.getProgram(this.programId);
-         program.bindPipeline(this.pipeline);
       } catch (IOException e) {
          throw new RuntimeException(e);
       }
+   }
+
+   @Unique
+   private void convertShaders(String vshSrc, String fshSrc) {
+      VertexFormat format = DefaultVertexFormat.POSITION;
+      Pipeline.Builder builder = new Pipeline.Builder(format, this.name);
+      Lexer lexer = new Lexer(vshSrc);
+      GLSLParser parser = new GLSLParser();
+      parser.setVertexFormat(format);
+
+      try {
+         parser.parse(lexer, GLSLParser.Stage.VERTEX);
+         lexer = new Lexer(fshSrc);
+         parser.parse(lexer, GLSLParser.Stage.FRAGMENT);
+      } catch (Exception e) {
+         throw new RuntimeException("Caught exception while parsing: %s".formatted(this.name), e);
+      }
+
+      UBO[] ubos = parser.createUBOs();
+      List<ImageDescriptor> samplers = parser.getSamplerList();
+      Map<String, UniformBlock.Field> defaults = parser.getUniformDefaults();
+      for (UBO ubo : ubos) {
+         this.setupUniformSuppliers(ubo, defaults);
+      }
+
+      String vshProcessed = parser.getOutput(GLSLParser.Stage.VERTEX);
+      String fshProcessed = parser.getOutput(GLSLParser.Stage.FRAGMENT);
+      builder.setUniforms(List.of(ubos), samplers);
+      builder.setShaderSrc(SPIRVUtils.ShaderKind.VERTEX_SHADER, vshProcessed);
+      builder.setShaderSrc(SPIRVUtils.ShaderKind.FRAGMENT_SHADER, fshProcessed);
+      this.pipeline = builder.createGraphicsPipeline();
+      VkGlProgram program = VkGlProgram.getProgram(this.programId);
+      program.bindPipeline(this.pipeline);
+   }
+
+   @Unique
+   private boolean linkGlProgram(String vshSrc, String fshSrc) {
+      try {
+         this.converter = VkGlProgram.linkSources(this.programId, vshSrc, fshSrc);
+      } catch (RuntimeException e) {
+         Initializer.LOGGER.warn("Post effect {} uses the simple shader converter: {}", this.name, e.getMessage());
+         return false;
+      }
+
+      for (Uniform uniform : this.uniforms) {
+         uniform.setLocation(this.converter.uniformLocation(uniform.getName()));
+      }
+
+      for (int i = 0; i < this.samplerLocations.size(); i++) {
+         this.samplerLocations.set(i, this.converter.uniformLocation(this.samplerNames.get(i)));
+      }
+
+      return true;
    }
 
    @Unique
@@ -233,7 +269,7 @@ public class EffectInstanceM {
       this.blend.apply();
       ProgramManager.glUseProgram(this.programId);
       Renderer renderer = Renderer.getInstance();
-      if (this.pipeline != lastPipeline) {
+      if (this.pipeline != null && this.pipeline != lastPipeline) {
          renderer.bindGraphicsPipeline(this.pipeline);
          lastPipeline = this.pipeline;
       }
@@ -255,7 +291,9 @@ public class EffectInstanceM {
          uniform.upload();
       }
 
-      renderer.uploadAndBindUBOs(this.pipeline);
+      if (this.pipeline != null) {
+         renderer.uploadAndBindUBOs(this.pipeline);
+      }
    }
 
    @Overwrite

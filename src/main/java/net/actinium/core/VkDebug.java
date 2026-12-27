@@ -17,6 +17,7 @@ import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
 public final class VkDebug {
     private static final Logger LOGGER = LoggerFactory.getLogger("Actinium/Vulkan");
     private static final boolean STRICT = Boolean.getBoolean("actinium.validation.strict");
+    private static final boolean TRACE = Boolean.getBoolean("actinium.validation.trace");
 
     private static VkDebugUtilsMessengerCallbackEXT callback;
 
@@ -28,7 +29,11 @@ public final class VkDebug {
             VkDebugUtilsMessengerCallbackDataEXT data = VkDebugUtilsMessengerCallbackDataEXT.create(pCallbackData);
             String message = data.pMessageString();
             if ((severity & EXTDebugUtils.VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0) {
-                LOGGER.error("[validation] {}", message);
+                if (TRACE) {
+                    LOGGER.error("[validation] {}", message, new Throwable());
+                } else {
+                    LOGGER.error("[validation] {}", message);
+                }
                 if (STRICT) {
                     throw new IllegalStateException("Vulkan validation error: " + message);
                 }

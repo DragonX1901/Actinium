@@ -53,11 +53,14 @@ Don't install these alongside Actinium (NeoForge refuses to start if they're pre
 ## Tested with
 
 Create, Cobblemon, Sable, Create Aeronautics, ImmediatelyFast, Lithium, FerriteCore,
-Xaero's Minimap and World Map (NeoForge), JourneyMap, JEI, Sinytra Connector, Aether, Supplementaries and others.
+Xaero's Minimap and World Map (NeoForge), JourneyMap, JEI, Jade, Simple Clouds, Sinytra Connector, Aether,
+Supplementaries and others.
 
 ## Known limitations
 
-- Veil's lighting and post effects are untested and may not show.
+- Veil's post effects run, but its lighting is untested and may not show.
+- AsyncParticles falls back to its normal particles; its GPU particles need a kind of shader Actinium
+  does not support yet.
 - Flywheel uses its instancing backend. Its indirect backend needs OpenGL 4.6 features Actinium
   does not provide.
 

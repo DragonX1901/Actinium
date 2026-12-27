@@ -8,6 +8,7 @@ import net.vulkanmod.gl.VkGlTexture;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.framebuffer.Framebuffer;
 import net.vulkanmod.vulkan.texture.VTextureSelector;
+import net.vulkanmod.vulkan.texture.VulkanImage;
 import net.vulkanmod.vulkan.util.DrawUtil;
 import org.lwjgl.system.MemoryStack;
 import org.spongepowered.asm.mixin.Final;
@@ -130,8 +131,15 @@ public abstract class RenderTargetMixin {
    private void _blitToScreen(int width, int height, boolean disableBlend, CallbackInfo ci) {
       if (!this.needClear) {
          Framebuffer framebuffer = VkGlFramebuffer.getFramebuffer(this.frameBufferId).getFramebuffer();
-         VTextureSelector.bindTexture(0, framebuffer.getColorAttachment());
-         DrawUtil.blitToScreen();
+         VulkanImage image = framebuffer.getColorAttachment();
+         VTextureSelector.bindTexture(0, image);
+         if (image.topDown) {
+            Renderer.setInvertedViewport(0, 0, width, height);
+            DrawUtil.blitToScreen();
+            Renderer.setViewportState(0, 0, width, height);
+         } else {
+            DrawUtil.blitToScreen();
+         }
       }
 
       ci.cancel();
@@ -146,9 +154,21 @@ public abstract class RenderTargetMixin {
    private void applyClear() {
       if (this.needClear) {
          VkGlFramebuffer currentFramebuffer = VkGlFramebuffer.getBoundFramebuffer();
+         boolean topDown = currentFramebuffer != null && currentFramebuffer.isTopDown();
+         int x = GlStateManager.Viewport.x();
+         int y = GlStateManager.Viewport.y();
+         int width = GlStateManager.Viewport.width();
+         int height = GlStateManager.Viewport.height();
          this._bindWrite(false);
          if (currentFramebuffer != null) {
             VkGlFramebuffer.beginRendering(currentFramebuffer);
+         } else {
+            VkGlFramebuffer.bindFramebuffer(36160, 0);
+         }
+
+         Renderer.setViewportState(x, y, width, height);
+         if (currentFramebuffer != null) {
+            VkGlFramebuffer.setTopDown(topDown);
          }
       }
    }

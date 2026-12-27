@@ -2,6 +2,7 @@ package net.vulkanmod.mixin.render;
 
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.platform.Window;
 import com.mojang.blaze3d.preprocessor.GlslPreprocessor;
 import com.mojang.blaze3d.shaders.Program;
@@ -9,6 +10,7 @@ import com.mojang.blaze3d.shaders.ProgramManager;
 import com.mojang.blaze3d.shaders.Uniform;
 import com.mojang.blaze3d.shaders.Program.Type;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat.Mode;
 import java.io.InputStream;
@@ -18,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import net.actinium.core.GlslPatcher;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.client.renderer.texture.AbstractTexture;
@@ -25,6 +28,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceProvider;
 import net.vulkanmod.Initializer;
+import net.vulkanmod.gl.GlProgramConverter;
 import net.vulkanmod.gl.VkGlProgram;
 import net.vulkanmod.interfaces.ShaderMixed;
 import net.vulkanmod.render.shader.ShaderLoadUtil;
@@ -132,6 +136,8 @@ public abstract class ShaderInstanceM implements ShaderMixed {
    @Shadow
    private static int lastProgramId;
    @Unique
+   private static final Pattern STORAGE_BLOCK = Pattern.compile("\\bbuffer\\s+\\w+\\s*\\{");
+   @Unique
    private String vsPath;
    @Unique
    private String fsName;
@@ -143,6 +149,8 @@ public abstract class ShaderInstanceM implements ShaderMixed {
    private boolean reportedMissing;
    @Unique
    private boolean glProgram;
+   @Unique
+   private boolean ownsGlProgram;
    @Unique
    private Map<String, UniformBlock.Field> uniformDefaults = Map.of();
    @Unique
@@ -168,7 +176,9 @@ public abstract class ShaderInstanceM implements ShaderMixed {
          this.createLegacyShader(resourceProvider, format);
       }
 
-      program.bindPipeline(this.pipeline);
+      if (!this.glProgram) {
+         program.bindPipeline(this.pipeline);
+      }
    }
 
    @Redirect(
@@ -208,13 +218,23 @@ public abstract class ShaderInstanceM implements ShaderMixed {
          this.pipeline.cleanUp();
       }
 
+      if (this.ownsGlProgram) {
+         VkGlProgram.glDeleteProgram(this.programId);
+      }
+
       this.fallbackUniforms.forEach(MemoryUtil::memFree);
       this.fallbackUniforms.clear();
    }
 
    @Overwrite
    public void apply() {
+      if (this.glProgram) {
+         ProgramManager.glUseProgram(this.programId);
+         lastProgramId = this.programId;
+      }
+
       if (this.doUniformUpdate) {
+         int activeTexture = GlStateManager._getActiveTexture();
          for (int j = 0; j < this.samplerLocations.size(); j++) {
             String string = this.samplerNames.get(j);
             if (this.samplerMap.get(string) != null) {
@@ -230,13 +250,22 @@ public abstract class ShaderInstanceM implements ShaderMixed {
 
                if (texId != -1) {
                   RenderSystem.setShaderTexture(j, texId);
+                  if (this.glProgram) {
+                     RenderSystem.activeTexture(33984 + j);
+                     RenderSystem.bindTexture(texId);
+                  }
                }
             }
          }
 
+         RenderSystem.activeTexture(activeTexture);
          for (Uniform uniform : this.uniforms) {
             uniform.upload();
          }
+      }
+
+      if (this.glProgram) {
+         return;
       }
 
       if (this.programId != lastProgramId || this.programId != VkGlProgram.getBoundProgramId()) {
@@ -313,6 +342,10 @@ public abstract class ShaderInstanceM implements ShaderMixed {
 
    @Overwrite
    public void clear() {
+      if (this.glProgram) {
+         ProgramManager.glUseProgram(0);
+         lastProgramId = -1;
+      }
    }
 
    @Unique
@@ -401,6 +434,58 @@ public abstract class ShaderInstanceM implements ShaderMixed {
    }
 
    @Unique
+   private void convertLegacyShader(String vshSrc, String fshSrc, VertexFormat format) {
+      Pipeline.Builder builder = new Pipeline.Builder(format, this.name);
+      Lexer lexer = new Lexer(vshSrc);
+      GLSLParser parser = new GLSLParser();
+      parser.setVertexFormat(format);
+
+      try {
+         parser.parse(lexer, GLSLParser.Stage.VERTEX);
+         lexer = new Lexer(fshSrc);
+         parser.parse(lexer, GLSLParser.Stage.FRAGMENT);
+      } catch (Exception e) {
+         throw new RuntimeException("Caught exception while parsing: %s".formatted(this.name), e);
+      }
+
+      UBO[] ubos = parser.createUBOs();
+      List<ImageDescriptor> samplers = parser.getSamplerList();
+      this.uniformDefaults = parser.getUniformDefaults();
+      for (UBO ubo : ubos) {
+         this.setupUniformSuppliers(ubo);
+      }
+
+      String vshProcessed = GlslPatcher.remapDepthRange(parser.getOutput(GLSLParser.Stage.VERTEX));
+      String fshProcessed = parser.getOutput(GLSLParser.Stage.FRAGMENT);
+      builder.setUniforms(List.of(ubos), samplers);
+      builder.setShaderSrc(SPIRVUtils.ShaderKind.VERTEX_SHADER, vshProcessed);
+      builder.setShaderSrc(SPIRVUtils.ShaderKind.FRAGMENT_SHADER, fshProcessed);
+
+      for (ImageDescriptor imageDescriptor : samplers) {
+         imageDescriptor.setImageIdx(VTextureSelector.getTextureIdx(imageDescriptor.name));
+      }
+
+      this.pipeline = builder.createGraphicsPipeline();
+      this.doUniformUpdate = true;
+   }
+
+   @Unique
+   private void linkGlProgram(String vertexSource, String fragmentSource) {
+      GlProgramConverter converter = VkGlProgram.linkSources(this.programId, vertexSource, fragmentSource);
+      this.ownsGlProgram = true;
+      this.glProgram = true;
+      this.doUniformUpdate = true;
+
+      for (Uniform uniform : this.uniforms) {
+         uniform.setLocation(converter.uniformLocation(uniform.getName()));
+      }
+
+      for (int i = 0; i < this.samplerNames.size(); i++) {
+         converter.uniformInt(converter.uniformLocation(this.samplerNames.get(i)), i);
+      }
+   }
+
+   @Unique
    private void createPipeline(String sPath, String name, VertexFormat format) {
       Pipeline.Builder builder = new Pipeline.Builder(format, name);
       builder.setUniformSupplierGetter(info -> this.getUniformSupplier(info.name));
@@ -437,38 +522,17 @@ public abstract class ShaderInstanceM implements ShaderMixed {
          vshSrc = String.join("", glslPreprocessor.process(vshSrc));
          glslPreprocessor = ShaderLoadUtil.createPreprocessor(resourceProvider, ResourceLocation.tryParse("shaders/include/"), fsPath);
          fshSrc = String.join("", glslPreprocessor.process(fshSrc));
-         Pipeline.Builder builder = new Pipeline.Builder(format, this.name);
-         Lexer lexer = new Lexer(vshSrc);
-         GLSLParser parser = new GLSLParser();
-         parser.setVertexFormat(format);
+         if (format == DefaultVertexFormat.BLIT_SCREEN || STORAGE_BLOCK.matcher(vshSrc).find() || STORAGE_BLOCK.matcher(fshSrc).find()) {
+            this.linkGlProgram(vshSrc, fshSrc);
+            return;
+         }
 
          try {
-            parser.parse(lexer, GLSLParser.Stage.VERTEX);
-            lexer = new Lexer(fshSrc);
-            parser.parse(lexer, GLSLParser.Stage.FRAGMENT);
-         } catch (Exception e) {
-            throw new RuntimeException("Caught exception while parsing: %s".formatted(this.name), e);
+            this.convertLegacyShader(vshSrc, fshSrc, format);
+         } catch (RuntimeException e) {
+            Initializer.LOGGER.info("Shader {} needs the full OpenGL converter: {}", this.name, e.getMessage());
+            this.linkGlProgram(vshSrc, fshSrc);
          }
-
-         UBO[] ubos = parser.createUBOs();
-         List<ImageDescriptor> samplers = parser.getSamplerList();
-         this.uniformDefaults = parser.getUniformDefaults();
-         for (UBO ubo : ubos) {
-            this.setupUniformSuppliers(ubo);
-         }
-
-         String vshProcessed = GlslPatcher.remapDepthRange(parser.getOutput(GLSLParser.Stage.VERTEX));
-         String fshProcessed = parser.getOutput(GLSLParser.Stage.FRAGMENT);
-         builder.setUniforms(List.of(ubos), samplers);
-         builder.setShaderSrc(SPIRVUtils.ShaderKind.VERTEX_SHADER, vshProcessed);
-         builder.setShaderSrc(SPIRVUtils.ShaderKind.FRAGMENT_SHADER, fshProcessed);
-
-         for (ImageDescriptor imageDescriptor : samplers) {
-            imageDescriptor.setImageIdx(VTextureSelector.getTextureIdx(imageDescriptor.name));
-         }
-
-         this.pipeline = builder.createGraphicsPipeline();
-         this.doUniformUpdate = true;
       } catch (Exception e) {
          Initializer.LOGGER.error("Error on shader {} conversion/compilation", this.name);
          e.printStackTrace();

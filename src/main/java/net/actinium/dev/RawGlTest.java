@@ -1,6 +1,7 @@
 package net.actinium.dev;
 
 import net.actinium.ActiniumMixinPlugin;
+import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.vertex.BufferUploader;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
@@ -15,6 +16,9 @@ import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL32;
 import org.lwjgl.opengl.GL33;
+import org.lwjgl.opengl.GL40;
+import org.lwjgl.opengl.GL41;
+import org.lwjgl.opengl.GL42;
 import org.lwjgl.opengl.GL43;
 import org.lwjgl.opengl.GL45;
 import org.lwjgl.system.MemoryStack;
@@ -161,6 +165,10 @@ final class RawGlTest {
       textureBuffer();
       if (!ActiniumMixinPlugin.rendererMode()) {
          directAccess();
+         compute();
+         programResources();
+         blendPerTarget();
+         orientation();
       }
       floatTargets(framebuffer);
 
@@ -410,6 +418,257 @@ final class RawGlTest {
          GL45.glGetNamedBufferSubData(instances, 0L, copied);
          check("named buffer copy", -1, copied.get(0) == -1.0F && copied.get(1) == -1.0F ? -1 : 0);
       }
+   }
+
+   private static final String ACCUMULATE = """
+      #version 430
+      layout(local_size_x = 4) in;
+      layout(std430) restrict buffer Totals { float totals[]; };
+      layout(std430) restrict readonly buffer Steps { float steps[]; };
+      uniform float Scale = 1.0;
+      void main() { totals[gl_GlobalInvocationID.x] += steps[gl_GlobalInvocationID.x] * Scale; }
+      """;
+   private static final String PAINT = """
+      #version 430
+      layout(local_size_x = 8, local_size_y = 8) in;
+      layout(rgba8) restrict writeonly uniform image2D Target;
+      void main() {
+         ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+         imageStore(Target, at, at.x < 8 ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0));
+      }
+      """;
+
+   private static final String RESOURCES = """
+      #version 430
+      layout(local_size_x = 1) in;
+      layout(std140) uniform Camera { mat4 view; vec3 position; float fade[3]; } camera;
+      struct Item { vec4 color; };
+      layout(std430) buffer Items { int count; mat2 turn; vec3 moves[]; };
+      layout(std430) buffer Structured { uint total; Item items[]; };
+      uniform sampler2D First;
+      uniform sampler2D Second;
+      void main() {
+         moves[0] = camera.position * camera.fade[1] + texture(First, vec2(0.5)).rgb + texture(Second, vec2(0.5)).rgb;
+         items[0].color = camera.view[0] + vec4(turn[0], float(count), float(total));
+      }
+      """;
+
+   private static int resource(int program, int programInterface, String name, int property) {
+      int index = GL43.glGetProgramResourceIndex(program, programInterface, name);
+      int[] value = {-99};
+      if (index >= 0) {
+         GL43.glGetProgramResourceiv(program, programInterface, index, new int[]{property}, null, value);
+      }
+
+      return value[0];
+   }
+
+   private static void programResources() {
+      reset();
+      int program = computeProgram(RESOURCES);
+      check("program resources: uniform count", 5, GL43.glGetProgramInterfacei(program, GL43.GL_UNIFORM, GL43.GL_ACTIVE_RESOURCES));
+      check("program resources: sampler type", GL20.GL_SAMPLER_2D, resource(program, GL43.GL_UNIFORM, "Second", GL43.GL_TYPE));
+      check("program resources: sampler location", GL20.glGetUniformLocation(program, "Second"), resource(program, GL43.GL_UNIFORM, "Second", GL43.GL_LOCATION));
+      check("program resources: uniform block member offset", 64, resource(program, GL43.GL_UNIFORM, "Camera.position", GL43.GL_OFFSET));
+      check("program resources: uniform block array stride", 16, resource(program, GL43.GL_UNIFORM, "Camera.fade", GL43.GL_ARRAY_STRIDE));
+      check("program resources: storage matrix offset", 8, resource(program, GL43.GL_BUFFER_VARIABLE, "turn", GL43.GL_OFFSET));
+      check("program resources: storage matrix stride", 8, resource(program, GL43.GL_BUFFER_VARIABLE, "turn", GL43.GL_MATRIX_STRIDE));
+      check("program resources: runtime array offset", 32, resource(program, GL43.GL_BUFFER_VARIABLE, "moves[0]", GL43.GL_OFFSET));
+      check("program resources: runtime array size", 0, resource(program, GL43.GL_BUFFER_VARIABLE, "moves", GL43.GL_ARRAY_SIZE));
+      check("program resources: storage block variables", 3, resource(program, GL43.GL_SHADER_STORAGE_BLOCK, "Items", GL43.GL_NUM_ACTIVE_VARIABLES));
+      check("program resources: structured block variables", 2, resource(program, GL43.GL_SHADER_STORAGE_BLOCK, "Structured", GL43.GL_NUM_ACTIVE_VARIABLES));
+      int second = GL43.glGetProgramResourceIndex(program, GL43.GL_UNIFORM, "Second");
+      check("program resources: name", 1, GL43.glGetProgramResourceName(program, GL43.GL_UNIFORM, second, 64).equals("Second") ? 1 : 0);
+      check("program resources: active uniform type", GL20.GL_SAMPLER_2D, GL31.glGetActiveUniformsi(program, second, GL31.GL_UNIFORM_TYPE));
+      GL20.glDeleteProgram(program);
+   }
+
+   private static int computeProgram(String source) {
+      int shader = GL20.glCreateShader(GL43.GL_COMPUTE_SHADER);
+      GL20.glShaderSource(shader, source);
+      GL20.glCompileShader(shader);
+      int program = GL20.glCreateProgram();
+      GL20.glAttachShader(program, shader);
+      GL20.glLinkProgram(program);
+      if (GL20.glGetProgrami(program, GL20.GL_LINK_STATUS) == 0) {
+         LOGGER.error("compute program did not link: {}", GL20.glGetProgramInfoLog(program));
+      }
+
+      return program;
+   }
+
+   private static int storage(int program, String block, int binding, float[] values) {
+      int buffer = GL15.glGenBuffers();
+      GL15.glBindBuffer(GL43.GL_SHADER_STORAGE_BUFFER, buffer);
+      GL15.glBufferData(GL43.GL_SHADER_STORAGE_BUFFER, values, GL15.GL_DYNAMIC_DRAW);
+      GL30.glBindBufferBase(GL43.GL_SHADER_STORAGE_BUFFER, binding, buffer);
+      GL43.glShaderStorageBlockBinding(program, GL43.glGetProgramResourceIndex(program, GL43.GL_SHADER_STORAGE_BLOCK, block), binding);
+      return buffer;
+   }
+
+   private static void compute() {
+      reset();
+      int program = computeProgram(ACCUMULATE);
+      int totals = storage(program, "Totals", 5, new float[]{0, 0, 0, 0});
+      int steps = storage(program, "Steps", 6, new float[]{1, 2, 3, 4});
+      GL20.glUseProgram(program);
+      GL43.glDispatchCompute(1, 1, 1);
+      GL45.glNamedBufferSubData(steps, 0L, new float[]{10, 20, 30, 40});
+      GL43.glDispatchCompute(1, 1, 1);
+      GL41.glProgramUniform1f(program, GL20.glGetUniformLocation(program, "Scale"), 10.0F);
+      GL43.glDispatchCompute(1, 1, 1);
+      GL42.glMemoryBarrier(GL43.GL_SHADER_STORAGE_BARRIER_BIT);
+      int copy = GL45.glCreateBuffers();
+      GL45.glNamedBufferData(copy, 16L, GL15.GL_STATIC_DRAW);
+      GL45.glCopyNamedBufferSubData(totals, copy, 0L, 0L, 16L);
+      checkFloats("compute copied on the GPU", copy, 111, 222, 333, 444);
+      GL45.glNamedBufferSubData(totals, 4L, new float[]{5});
+      GL43.glDispatchCompute(1, 1, 1);
+      checkFloats("compute after a partial write", totals, 211, 205, 633, 844);
+
+      int arguments = GL15.glGenBuffers();
+      GL15.glBindBuffer(GL43.GL_DISPATCH_INDIRECT_BUFFER, arguments);
+      GL15.glBufferData(GL43.GL_DISPATCH_INDIRECT_BUFFER, new int[]{0, 1, 1, 1}, GL15.GL_STATIC_DRAW);
+      GL43.glDispatchComputeIndirect(4L);
+      checkFloats("indirect dispatch", totals, 311, 405, 933, 1244);
+
+      int vertices = storage(program, "Totals", 5, new float[]{-1, -1, -1, 1});
+      int moves = storage(program, "Steps", 6, new float[]{0, 0, 0, 0});
+      GL45.glNamedBufferSubData(moves, 0L, new float[]{0.1F, 0, 0.1F, 0});
+      GL43.glDispatchCompute(1, 1, 1);
+      int corners = GL45.glCreateBuffers();
+      GL45.glNamedBufferData(corners, strip(-1, -1, 1, 1), GL15.GL_STATIC_DRAW);
+      GL45.glCopyNamedBufferSubData(vertices, corners, 0L, 0L, 16L);
+      GL30.glBindVertexArray(GL30.glGenVertexArrays());
+      GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, corners);
+      GL20.glEnableVertexAttribArray(0);
+      GL20.glVertexAttribPointer(0, 2, GL11.GL_FLOAT, false, 8, 0L);
+      colour(0.0F, 1.0F, 0.0F, 1.0F, 0.0F);
+      GL11.glDrawArrays(GL11.GL_TRIANGLE_STRIP, 0, 4);
+      checkPixel("vertices moved by compute, outside", 1, 1, 0);
+      checkPixel("vertices moved by compute, inside", 12, 2, GREEN);
+
+      GL13.glActiveTexture(GL13.GL_TEXTURE0);
+      int texture = texture();
+      GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, SIZE, SIZE, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer)null);
+      int paint = computeProgram(PAINT);
+      GL41.glProgramUniform1i(paint, GL20.glGetUniformLocation(paint, "Target"), 3);
+      GL42.glBindImageTexture(3, texture, 0, false, 0, GL15.GL_WRITE_ONLY, GL11.GL_RGBA8);
+      GL20.glUseProgram(paint);
+      GL43.glDispatchCompute(SIZE / 8, SIZE / 8, 1);
+      GL42.glMemoryBarrier(GL42.GL_TEXTURE_FETCH_BARRIER_BIT);
+      int textured = program(TEXTURED_VERTEX, TEXTURED_FRAGMENT);
+      GL20.glUseProgram(textured);
+      GL30.glBindVertexArray(quad);
+      GL11.glDrawArrays(GL11.GL_TRIANGLE_STRIP, 0, 4);
+      checkPixel("image written by compute, left", 3, 8, RED);
+      checkPixel("image written by compute, right", 12, 8, BLUE);
+      GL20.glUseProgram(0);
+      GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+   }
+
+   private static void checkFloats(String name, int buffer, float... expected) {
+      try (MemoryStack stack = MemoryStack.stackPush()) {
+         FloatBuffer values = stack.callocFloat(expected.length);
+         GL45.glGetNamedBufferSubData(buffer, 0L, values);
+         for (int i = 0; i < expected.length; i++) {
+            check(name + " [" + i + "]", Math.round(expected[i]), Math.round(values.get(i)));
+         }
+      }
+   }
+
+   private static void orientation() {
+      reset();
+      int previous = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+      GL13.glActiveTexture(GL13.GL_TEXTURE0);
+      int texture = texture();
+      GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, SIZE, SIZE, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer)null);
+      int target = GL30.glGenFramebuffers();
+      GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, target);
+      GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, texture, 0);
+      int split = program(TEXTURED_VERTEX, """
+         #version 330 core
+         out vec4 color;
+         void main() { color = gl_FragCoord.y < 8.0 ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0); }
+         """);
+      int reading = program(TEXTURED_VERTEX, """
+         #version 330 core
+         uniform sampler2D image;
+         out vec4 color;
+         vec4 fetch(sampler2D source, vec2 at) { return texture(source, at); }
+         void main() {
+            vec2 at = gl_FragCoord.xy / 16.0;
+            ivec2 texel = ivec2(gl_FragCoord.xy);
+            color = texel.x < 4 ? texture(image, at) : texel.x < 8 ? texelFetch(image, texel, 0)
+               : texel.x < 12 ? fetch(image, at) : textureOffset(image, at, ivec2(0, 8));
+         }
+         """);
+      GL30.glBindVertexArray(quad);
+      for (boolean topDown : new boolean[]{false, true}) {
+         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, target);
+         if (topDown) {
+            GlStateManager._viewport(0, 0, SIZE, SIZE);
+         } else {
+            GL11.glViewport(0, 0, SIZE, SIZE);
+         }
+
+         GL20.glUseProgram(split);
+         GL11.glDrawArrays(GL11.GL_TRIANGLE_STRIP, 0, 4);
+         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previous);
+         GL11.glViewport(0, 0, SIZE, SIZE);
+         GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
+         GL20.glUseProgram(reading);
+         GL11.glDrawArrays(GL11.GL_TRIANGLE_STRIP, 0, 4);
+         String kind = topDown ? "top-down" : "bottom-up";
+         checkPixel(kind + " image sampled", 2, 3, RED);
+         checkPixel(kind + " image fetched", 6, 12, BLUE);
+         checkPixel(kind + " image passed to a function", 10, 3, RED);
+         checkPixel(kind + " image sampled with an offset", 14, 3, BLUE);
+      }
+
+      GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+      GL20.glUseProgram(0);
+   }
+
+   private static void blendPerTarget() {
+      reset();
+      int previous = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+      int targets = GL30.glGenFramebuffers();
+      GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, targets);
+      int[] textures = {texture(), texture()};
+      for (int i = 0; i < textures.length; i++) {
+         GL11.glBindTexture(GL11.GL_TEXTURE_2D, textures[i]);
+         GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, SIZE, SIZE, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer)null);
+         GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0 + i, GL11.GL_TEXTURE_2D, textures[i], 0);
+      }
+
+      GL20.glDrawBuffers(new int[]{GL30.GL_COLOR_ATTACHMENT0, GL30.GL_COLOR_ATTACHMENT1});
+      GL11.glViewport(0, 0, SIZE, SIZE);
+      GL11.glClearColor(1.0F, 0.0F, 0.0F, 1.0F);
+      GL11.glClear(GL11.GL_COLOR_BUFFER_BIT);
+      GL20.glUseProgram(program(TEXTURED_VERTEX, """
+         #version 330 core
+         layout(location = 0) out vec4 first;
+         layout(location = 1) out vec4 second;
+         void main() { first = vec4(0.0, 0.0, 1.0, 1.0); second = vec4(0.0, 0.0, 1.0, 1.0); }
+         """));
+      GL11.glDisable(GL11.GL_BLEND);
+      GL30.glEnablei(GL11.GL_BLEND, 0);
+      GL40.glBlendEquationi(0, GL14.GL_FUNC_ADD);
+      GL40.glBlendFunci(0, GL11.GL_ONE, GL11.GL_ONE);
+      GL30.glBindVertexArray(quad);
+      GL11.glDrawArrays(GL11.GL_TRIANGLE_STRIP, 0, 4);
+      GL30.glDisablei(GL11.GL_BLEND, 0);
+      GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, previous);
+      GL20.glUseProgram(program(TEXTURED_VERTEX, TEXTURED_FRAGMENT));
+      GL11.glBindTexture(GL11.GL_TEXTURE_2D, textures[0]);
+      GL11.glDrawArrays(GL11.GL_TRIANGLE_STRIP, 0, 4);
+      checkPixel("first target blended", 8, 8, RED | BLUE);
+      GL11.glBindTexture(GL11.GL_TEXTURE_2D, textures[1]);
+      GL11.glDrawArrays(GL11.GL_TRIANGLE_STRIP, 0, 4);
+      checkPixel("second target replaced", 8, 8, BLUE);
+      GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+      GL20.glUseProgram(0);
    }
 
    private static void floatTargets(int framebuffer) {

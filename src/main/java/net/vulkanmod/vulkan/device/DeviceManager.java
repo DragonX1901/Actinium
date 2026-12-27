@@ -229,6 +229,7 @@ public abstract class DeviceManager {
          deviceFeatures.features().samplerAnisotropy(device.availableFeatures.features().samplerAnisotropy());
          deviceFeatures.features().logicOp(device.availableFeatures.features().logicOp());
          deviceFeatures.features().geometryShader(device.availableFeatures.features().geometryShader());
+         deviceFeatures.features().independentBlend(device.availableFeatures.features().independentBlend());
          deviceFeatures.features().fragmentStoresAndAtomics(device.availableFeatures.features().fragmentStoresAndAtomics());
          deviceFeatures.features().imageCubeArray(device.availableFeatures.features().imageCubeArray());
          deviceFeatures.features().shaderStorageImageMultisample(device.availableFeatures.features().shaderStorageImageMultisample());

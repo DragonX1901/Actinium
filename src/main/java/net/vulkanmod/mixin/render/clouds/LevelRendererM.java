@@ -15,7 +15,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-@Mixin(LevelRenderer.class)
+@Mixin(value = LevelRenderer.class, priority = 2000)
 public abstract class LevelRendererM {
    @Shadow
    private int ticks;
@@ -29,6 +29,11 @@ public abstract class LevelRendererM {
    public void renderClouds(
       PoseStack poseStack, Matrix4f modelView, Matrix4f projection, float partialTicks, double camX, double camY, double camZ, CallbackInfo ci
    ) {
+      if (this.level.effects().renderClouds(this.level, this.ticks, partialTicks, poseStack, camX, camY, camZ, modelView, projection)) {
+         ci.cancel();
+         return;
+      }
+
       if (this.cloudRenderer == null) {
          this.cloudRenderer = new CloudRenderer();
       }

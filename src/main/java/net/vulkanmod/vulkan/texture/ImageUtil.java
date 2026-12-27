@@ -379,8 +379,8 @@ public abstract class ImageUtil {
             int prevLevel = level - 1;
             org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
             barrier.sType(45);
-            barrier.oldLayout(2);
-            barrier.newLayout(1);
+            barrier.oldLayout(7);
+            barrier.newLayout(6);
             barrier.srcQueueFamilyIndex(-1);
             barrier.dstQueueFamilyIndex(-1);
             barrier.image(image.getId());
@@ -395,17 +395,17 @@ public abstract class ImageUtil {
             prevLevel = level - 1;
             org.lwjgl.vulkan.VkImageBlit.Buffer blit = VkImageBlit.calloc(1, stack);
             blit.srcOffsets(0, VkOffset3D.calloc(stack).set(0, 0, 0));
-            blit.srcOffsets(1, VkOffset3D.calloc(stack).set(image.width >> prevLevel, image.height >> prevLevel, 1));
+            blit.srcOffsets(1, VkOffset3D.calloc(stack).set(Math.max(1, image.width >> prevLevel), Math.max(1, image.height >> prevLevel), 1));
             blit.srcSubresource().aspectMask(1).mipLevel(prevLevel).baseArrayLayer(0).layerCount(1);
             blit.dstOffsets(0, VkOffset3D.calloc(stack).set(0, 0, 0));
-            blit.dstOffsets(1, VkOffset3D.calloc(stack).set(image.width >> level, image.height >> level, 1));
+            blit.dstOffsets(1, VkOffset3D.calloc(stack).set(Math.max(1, image.width >> level), Math.max(1, image.height >> level), 1));
             blit.dstSubresource().aspectMask(1).mipLevel(level).baseArrayLayer(0).layerCount(1);
             VK10.vkCmdBlitImage(commandBuffer.getHandle(), image.getId(), 6, image.getId(), 7, blit, 1);
          }
 
          org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
          barrier.sType(45);
-         barrier.oldLayout(1);
+         barrier.oldLayout(6);
          barrier.newLayout(5);
          barrier.srcQueueFamilyIndex(-1);
          barrier.dstQueueFamilyIndex(-1);
@@ -417,8 +417,11 @@ public abstract class ImageUtil {
          barrier.subresourceRange().aspectMask(image.aspect);
          barrier.srcAccessMask(4096);
          barrier.dstAccessMask(32);
-         VK10.vkCmdPipelineBarrier(commandBuffer.getHandle(), 4096, 128, 0, null, null, barrier);
-         barrier.oldLayout(2);
+         if (image.mipLevels > 1) {
+            VK10.vkCmdPipelineBarrier(commandBuffer.getHandle(), 4096, 128, 0, null, null, barrier);
+         }
+
+         barrier.oldLayout(7);
          barrier.subresourceRange().baseMipLevel(image.mipLevels - 1);
          barrier.subresourceRange().levelCount(1);
          VK10.vkCmdPipelineBarrier(commandBuffer.getHandle(), 4096, 128, 0, null, null, barrier);

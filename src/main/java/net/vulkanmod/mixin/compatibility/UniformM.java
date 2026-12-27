@@ -21,7 +21,8 @@ public class UniformM {
 
    @Overwrite
    public static int glGetUniformLocation(int i, CharSequence charSequence) {
-      return 1;
+      VkGlProgram program = VkGlProgram.getProgram(i);
+      return program != null && program.isRaw() ? VkGlProgram.glGetUniformLocation(i, charSequence) : 1;
    }
 
    @Overwrite
@@ -31,6 +32,10 @@ public class UniformM {
 
    @Inject(method = "upload", at = @At("HEAD"), cancellable = true)
    public void redirectUpload(CallbackInfo ci) {
+      if (VkGlProgram.getBoundConverter() != null) {
+         return;
+      }
+
       Renderer renderer = Renderer.getInstance();
       Pipeline boundPipeline = renderer.getBoundPipeline();
       ci.cancel();
@@ -45,6 +50,8 @@ public class UniformM {
 
    @Inject(method = "uploadInteger", at = @At("HEAD"), cancellable = true)
    private static void cancelUploadInteger(int i, int j, CallbackInfo ci) {
-      ci.cancel();
+      if (VkGlProgram.getBoundConverter() == null) {
+         ci.cancel();
+      }
    }
 }

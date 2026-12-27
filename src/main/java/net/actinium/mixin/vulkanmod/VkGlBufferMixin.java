@@ -61,6 +61,7 @@ public abstract class VkGlBufferMixin {
         if (!VkBuffers.handles(target)) {
             return;
         }
+        net.vulkanmod.gl.VkGlBuffer.prepareMap(net.vulkanmod.gl.VkGlBuffer.boundId(target), access != 0x88B9, access != 0x88B8, false);
         ByteBuffer storage = VkBuffers.mapped(target);
         if (storage != null) {
             net.vulkanmod.gl.VkGlBuffer.setMapped(target, true);

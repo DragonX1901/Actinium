@@ -36,6 +36,11 @@ final class TypedTextures {
         boolean clamp;
         boolean general;
         long usedEpoch = -1L;
+        private ActiniumGLState.GLBuffer texels;
+        private long viewedBuffer;
+        private int texelFormat;
+        private long texelOffset;
+        private long texelSize;
 
         Texture(int id, int target) {
             super(target);
@@ -71,6 +76,29 @@ final class TypedTextures {
             } finally {
                 subject = null;
             }
+        }
+
+        void attachTexels(int internalFormat, ActiniumGLState.GLBuffer buffer, long offset, long size) {
+            this.texels = buffer;
+            this.texelFormat = internalFormat;
+            this.texelOffset = offset;
+            this.texelSize = size;
+            this.viewTexels();
+        }
+
+        void useTexels() {
+            if (this.texels == null) {
+                return;
+            }
+            if (this.viewedBuffer != this.texels.vkBuffer) {
+                this.viewTexels();
+            }
+            this.texels.markUsed();
+        }
+
+        private void viewTexels() {
+            this.viewedBuffer = this.texels != null ? this.texels.vkBuffer : 0L;
+            this.texelBuffer(this.texelFormat, this.viewedBuffer, this.texels != null ? this.texels.size : 0L, this.texelOffset, this.texelSize);
         }
 
         long sampler() {
@@ -261,6 +289,9 @@ final class TypedTextures {
 
     static long texelView(int unit, char kind) {
         Texture texture = bound(TypedImage.GL_TEXTURE_BUFFER, unit);
+        if (texture != null) {
+            texture.useTexels();
+        }
         if (texture != null && texture.bufferView() != 0L && TypedImage.kindOf(texture.format()) == kind) {
             return texture.bufferView();
         }
@@ -281,6 +312,9 @@ final class TypedTextures {
 
     static long storageTexelView(int id, char kind) {
         Texture texture = id != 0 ? TEXTURES.get(id) : null;
+        if (texture != null) {
+            texture.useTexels();
+        }
         if (texture != null && texture.target == TypedImage.GL_TEXTURE_BUFFER && texture.bufferView() != 0L
                 && TypedImage.kindOf(texture.format()) == kind) {
             return texture.bufferView();
@@ -440,8 +474,7 @@ final class TypedTextures {
         if (texture == null) {
             return;
         }
-        ActiniumGLState.GLBuffer buffer = ActiniumGLState.get().buffer(bufferName);
-        texture.texelBuffer(internalFormat, buffer != null ? buffer.vkBuffer : 0L, buffer != null ? buffer.size : 0L, offset, size);
+        texture.attachTexels(internalFormat, ActiniumGLState.get().buffer(bufferName), offset, size);
     }
 
     static boolean parameter(int target, int name, int value) {

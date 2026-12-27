@@ -615,6 +615,7 @@ public final class ShaderConverter {
             case FOG_SCALE -> "FogScale";
             case LIGHT0_DIRECTION -> "Light0Direction";
             case LIGHT1_DIRECTION -> "Light1Direction";
+            case ORIENTATION -> throw new IllegalStateException("renderer programs are not converted with image orientation");
         };
     }
 

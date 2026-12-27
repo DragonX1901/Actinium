@@ -12,6 +12,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.actinium.core.GlslPatcher;
 import net.vulkanmod.gl.shader.GlslTranslator;
@@ -20,7 +21,10 @@ import net.vulkanmod.gl.shader.LegacyUniform;
 import net.vulkanmod.gl.shader.Std140;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.VRenderSystem;
+import net.vulkanmod.vulkan.device.DeviceManager;
 import net.vulkanmod.vulkan.memory.MemoryManager;
+import net.vulkanmod.vulkan.memory.buffer.Buffer;
+import net.vulkanmod.vulkan.shader.DispatchPipeline;
 import net.vulkanmod.vulkan.shader.GraphicsPipeline;
 import net.vulkanmod.vulkan.shader.Pipeline;
 import net.vulkanmod.vulkan.shader.SPIRVUtils;
@@ -33,6 +37,8 @@ import net.vulkanmod.vulkan.util.MappedBuffer;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.lwjgl.system.MemoryUtil;
+import org.lwjgl.vulkan.VK10;
+import org.lwjgl.vulkan.VkCommandBuffer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -56,6 +62,7 @@ public final class GlProgramConverter {
    private final List<GlslTranslator.ImageInfo> images;
    private final List<GlslTranslator.BufferBlock> uniformBlocks = new ArrayList<>();
    private final List<GlslTranslator.BufferBlock> storageBlocks = new ArrayList<>();
+   private GlProgramResources resources;
    private final List<GlslTranslator.BufferBlock> atomicBlocks;
    private final Map<String, Integer> imageIndex = new HashMap<>();
    private final int[] imageUnits;
@@ -73,6 +80,7 @@ public final class GlProgramConverter {
    private final Matrix4f product = new Matrix4f();
    private final Matrix3f normal = new Matrix3f();
    private final float[] matrixValues = new float[16];
+   private DispatchPipeline compute;
    private boolean closed;
 
    private GlProgramConverter(int programId, GlslTranslator translation) {
@@ -148,7 +156,17 @@ public final class GlProgramConverter {
    }
 
    public static GlProgramConverter link(int programId, String vertexSource, String geometrySource, String fragmentSource, Map<String, Integer> attributeBindings) {
-      GlslTranslator translation = GlslTranslator.translate(vertexSource, geometrySource, fragmentSource, attributeBindings);
+      try {
+         return link(programId, vertexSource, geometrySource, fragmentSource, attributeBindings, GlslTranslator.Options.ORIENTED);
+      } catch (RuntimeException e) {
+         LOGGER.debug("Program {} is converted without image orientation", programId, e);
+         return link(programId, vertexSource, geometrySource, fragmentSource, attributeBindings, GlslTranslator.Options.DEFAULT);
+      }
+   }
+
+   private static GlProgramConverter link(int programId, String vertexSource, String geometrySource, String fragmentSource,
+      Map<String, Integer> attributeBindings, GlslTranslator.Options options) {
+      GlslTranslator translation = GlslTranslator.translate(vertexSource, geometrySource, fragmentSource, attributeBindings, options);
       String label = "gl_program_" + programId;
       compile(label + ".vsh", vertexSource(translation, translation.vertexSource((InputLayout)null)), SPIRVUtils.ShaderKind.VERTEX_SHADER);
       if (translation.hasGeometry()) {
@@ -157,6 +175,20 @@ public final class GlProgramConverter {
 
       compile(label + ".fsh", translation.fragmentSource(), SPIRVUtils.ShaderKind.FRAGMENT_SHADER);
       return new GlProgramConverter(programId, translation);
+   }
+
+   public static GlProgramConverter linkCompute(int programId, String source) {
+      GlslTranslator translation = GlslTranslator.translateCompute(source, GlslTranslator.Options.DEFAULT);
+      compile("gl_program_" + programId + ".comp", translation.computeSource(), SPIRVUtils.ShaderKind.COMPUTE_SHADER);
+      GlProgramConverter converter = new GlProgramConverter(programId, translation);
+      int limit = DeviceManager.deviceProperties.limits().maxDescriptorSetStorageBuffersDynamic();
+      int storage = converter.storageBlocks.size() + converter.atomicBlocks.size();
+      if (storage > limit) {
+         converter.close();
+         throw new IllegalStateException("it uses " + storage + " storage buffers and this graphics card allows " + limit);
+      }
+
+      return converter;
    }
 
    private static String vertexSource(GlslTranslator translation, String source) {
@@ -182,21 +214,16 @@ public final class GlProgramConverter {
       return this.translation.attributeNames();
    }
 
-   public int activeUniformCount() {
-      return this.uniforms.size() + this.samplers.size() + this.images.size();
+   public GlProgramResources resources() {
+      if (this.resources == null) {
+         this.resources = new GlProgramResources(this);
+      }
+
+      return this.resources;
    }
 
-   public int longestUniformName() {
-      int longest = 0;
-      for (GlslTranslator.UniformInfo uniform : this.uniforms) {
-         longest = Math.max(longest, uniform.name.length() + (uniform.arraySize > 0 ? 3 : 0));
-      }
-
-      for (GlslTranslator.SamplerInfo sampler : this.samplers) {
-         longest = Math.max(longest, sampler.name.length() + (sampler.arraySize > 0 ? 3 : 0));
-      }
-
-      return longest;
+   int plainUniformCount() {
+      return this.uniforms.size() + this.samplers.size() + this.images.size();
    }
 
    public int longestAttributeName() {
@@ -708,6 +735,41 @@ public final class GlProgramConverter {
       return true;
    }
 
+   public void dispatch(int groupsX, int groupsY, int groupsZ) {
+      this.dispatch(commandBuffer -> VK10.vkCmdDispatch(commandBuffer, groupsX, groupsY, groupsZ));
+   }
+
+   public void dispatchIndirect(VkGlBuffer arguments, long offset) {
+      Buffer buffer = arguments.vulkanStorage();
+      if (buffer != null) {
+         arguments.markGpuUse(false);
+         this.dispatch(commandBuffer -> VK10.vkCmdDispatchIndirect(commandBuffer, buffer.getId(), offset));
+      }
+   }
+
+   private void dispatch(Consumer<VkCommandBuffer> command) {
+      if (this.closed || !this.translation.isCompute()) {
+         return;
+      }
+
+      if (this.compute == null) {
+         this.compute = new DispatchPipeline("gl_program_" + this.programId, this.translation.computeSource(), this.buffers(), this.images());
+      }
+
+      Renderer renderer = Renderer.getInstance();
+      VkCommandBuffer commandBuffer = renderer.pauseRenderPass();
+      try {
+         if (this.bindResources(this.compute)) {
+            this.compute.bind(commandBuffer);
+            DispatchPipeline.barrier(commandBuffer);
+            command.accept(commandBuffer);
+            DispatchPipeline.barrier(commandBuffer);
+         }
+      } finally {
+         renderer.resumeAfterFlush();
+      }
+   }
+
    private void drawPacked(VkGlVertexArray array, GlVertexPacker.Indices indices, int instances) {
       if (this.closed || indices == null) {
          return;
@@ -770,6 +832,18 @@ public final class GlProgramConverter {
    }
 
    private boolean bindPipeline(GraphicsPipeline pipeline, int topology) {
+      if (!this.bindResources(pipeline)) {
+         return false;
+      }
+
+      VRenderSystem.setPrimitiveTopologyGL(topology);
+      Renderer renderer = Renderer.getInstance();
+      renderer.bindGraphicsPipeline(pipeline);
+      renderer.uploadAndBindUBOs(pipeline);
+      return true;
+   }
+
+   private boolean bindResources(Pipeline pipeline) {
       this.refreshLegacy();
       for (UBO buffer : pipeline.getBuffers()) {
          if (buffer instanceof GlBufferDescriptor descriptor) {
@@ -814,11 +888,56 @@ public final class GlProgramConverter {
          }
       }
 
-      VRenderSystem.setPrimitiveTopologyGL(topology);
-      Renderer renderer = Renderer.getInstance();
-      renderer.bindGraphicsPipeline(pipeline);
-      renderer.uploadAndBindUBOs(pipeline);
       return true;
+   }
+
+   private List<UBO> buffers() {
+      List<UBO> buffers = new ArrayList<>();
+      if (this.legacyData != null) {
+         ManualUBO legacy = new ManualUBO(this.translation.legacyBinding(), STAGES, this.legacyData.capacity() / 4);
+         legacy.setSrc(MemoryUtil.memAddress(this.legacyData), this.legacyData.capacity());
+         buffers.add(legacy);
+      }
+
+      if (this.uniformData != null) {
+         ManualUBO uniform = new ManualUBO(this.translation.uniformBinding(), STAGES, this.uniformData.capacity() / 4);
+         uniform.setSrc(MemoryUtil.memAddress(this.uniformData), this.uniformData.capacity());
+         buffers.add(uniform);
+      }
+
+      for (int i = 0; i < this.uniformBlocks.size(); i++) {
+         buffers.add(new GlBufferDescriptor(this.uniformBlocks.get(i).name, this.uniformBlocks.get(i).binding, GlIndexedBuffers.GL_UNIFORM_BUFFER, i, false));
+      }
+
+      for (int i = 0; i < this.storageBlocks.size(); i++) {
+         GlslTranslator.BufferBlock block = this.storageBlocks.get(i);
+         buffers.add(new GlBufferDescriptor(block.name, block.binding, GlIndexedBuffers.GL_SHADER_STORAGE_BUFFER, i, !block.readOnly));
+      }
+
+      for (GlslTranslator.BufferBlock block : this.atomicBlocks) {
+         buffers.add(new GlBufferDescriptor(block.name, block.binding, GlIndexedBuffers.GL_ATOMIC_COUNTER_BUFFER, block.explicitBinding, true));
+      }
+
+      return buffers;
+   }
+
+   private List<ImageDescriptor> images() {
+      List<ImageDescriptor> images = new ArrayList<>();
+      for (GlslTranslator.SamplerInfo sampler : this.samplers) {
+         for (int i = 0; i < Math.max(1, sampler.arraySize); i++) {
+            images.add(GlTypedTexture.needsTypedDescriptor(sampler.type)
+               ? new GlTypedSamplerDescriptor(sampler.binding + i, sampler.type, sampler.name)
+               : new ImageDescriptor(sampler.binding + i, "sampler2D", sampler.name, 0, 1));
+         }
+      }
+
+      for (GlslTranslator.ImageInfo image : this.images) {
+         for (int i = 0; i < Math.max(1, image.arraySize); i++) {
+            images.add(new GlImageDescriptor(image.binding + i, image.type, image.name));
+         }
+      }
+
+      return images;
    }
 
    private GraphicsPipeline pipeline(Object key, VertexFormat format, GlVertexPacker.Layout raw) {
@@ -834,47 +953,7 @@ public final class GlProgramConverter {
          if (raw != null) {
             builder.setRawVertexInput(raw.stride(), raw.instanceStride(), raw.locations(), raw.formats(), raw.offsets(), raw.perInstance());
          }
-         List<UBO> buffers = new ArrayList<>();
-         if (this.legacyData != null) {
-            ManualUBO legacy = new ManualUBO(this.translation.legacyBinding(), STAGES, this.legacyData.capacity() / 4);
-            legacy.setSrc(MemoryUtil.memAddress(this.legacyData), this.legacyData.capacity());
-            buffers.add(legacy);
-         }
-
-         if (this.uniformData != null) {
-            ManualUBO uniform = new ManualUBO(this.translation.uniformBinding(), STAGES, this.uniformData.capacity() / 4);
-            uniform.setSrc(MemoryUtil.memAddress(this.uniformData), this.uniformData.capacity());
-            buffers.add(uniform);
-         }
-
-         List<ImageDescriptor> images = new ArrayList<>();
-         for (GlslTranslator.SamplerInfo sampler : this.samplers) {
-            for (int i = 0; i < Math.max(1, sampler.arraySize); i++) {
-               images.add(GlTypedTexture.needsTypedDescriptor(sampler.type)
-                  ? new GlTypedSamplerDescriptor(sampler.binding + i, sampler.type, sampler.name)
-                  : new ImageDescriptor(sampler.binding + i, "sampler2D", sampler.name, 0, 1));
-            }
-         }
-
-         for (GlslTranslator.ImageInfo image : this.images) {
-            for (int i = 0; i < Math.max(1, image.arraySize); i++) {
-               images.add(new GlImageDescriptor(image.binding + i, image.type, image.name));
-            }
-         }
-
-         for (int i = 0; i < this.uniformBlocks.size(); i++) {
-            buffers.add(new GlBufferDescriptor(this.uniformBlocks.get(i).name, this.uniformBlocks.get(i).binding, false, GlIndexedBuffers.GL_UNIFORM_BUFFER, i));
-         }
-
-         for (int i = 0; i < this.storageBlocks.size(); i++) {
-            buffers.add(new GlBufferDescriptor(this.storageBlocks.get(i).name, this.storageBlocks.get(i).binding, true, GlIndexedBuffers.GL_SHADER_STORAGE_BUFFER, i));
-         }
-
-         for (GlslTranslator.BufferBlock block : this.atomicBlocks) {
-            buffers.add(new GlBufferDescriptor(block.name, block.binding, true, GlIndexedBuffers.GL_ATOMIC_COUNTER_BUFFER, block.explicitBinding));
-         }
-
-         builder.setUniforms(buffers, images);
+         builder.setUniforms(this.buffers(), this.images());
          builder.setShaderSrc(SPIRVUtils.ShaderKind.VERTEX_SHADER, vertexSource);
          builder.setShaderSrc(SPIRVUtils.ShaderKind.FRAGMENT_SHADER, this.translation.fragmentSource());
          if (this.translation.hasGeometry()) {
@@ -890,6 +969,18 @@ public final class GlProgramConverter {
          LOGGER.debug("Converted vertex source:\n{}", vertexSource);
          return null;
       }
+   }
+
+   private int topDownSamplers() {
+      int mask = 0;
+      for (int i = 0; i < Math.min(32, this.samplerUnits.length); i++) {
+         VulkanImage image = VTextureSelector.getImage(this.samplerUnits[i]);
+         if (image != null && image.topDown) {
+            mask |= 1 << i;
+         }
+      }
+
+      return mask;
    }
 
    private void refreshLegacy() {
@@ -912,6 +1003,10 @@ public final class GlProgramConverter {
             case MODEL_VIEW_INVERSE_TRANSPOSE -> this.putMatrix(offset, this.load(VRenderSystem.getModelViewMatrix()).invert().transpose());
             case PROJECTION_INVERSE_TRANSPOSE -> this.putMatrix(offset, this.scratch.set(VRenderSystem.getGlProjection()).invert().transpose());
             case MVP_INVERSE_TRANSPOSE -> this.putMatrix(offset, this.mvp().invert().transpose());
+            case ORIENTATION -> {
+               this.legacyData.putInt(offset, this.topDownSamplers());
+               this.legacyData.putInt(offset + 4, VkGlFramebuffer.topDownHeight());
+            }
             case NORMAL -> {
                this.normal.set(this.load(VRenderSystem.getModelViewMatrix())).invert().transpose();
                for (int column = 0; column < 3; column++) {
@@ -980,6 +1075,10 @@ public final class GlProgramConverter {
       }
 
       this.pipelines.clear();
+      if (this.compute != null) {
+         this.compute.scheduleCleanUp();
+      }
+
       ByteBuffer uniform = this.uniformData;
       ByteBuffer legacy = this.legacyData;
       MemoryManager.getInstance().addFrameOp(() -> {
