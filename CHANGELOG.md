@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.4-alpha
 
 **Fixed**
 - The game crashed while loading with Polytone (#3)
