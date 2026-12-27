@@ -11,6 +11,7 @@ public class Attribute implements GLSLParser.Node {
    int arraySize;
    String qualifiers = "";
    boolean unmatched;
+   String suppliedType;
 
    public Attribute(String ioType, String type, String id) {
       switch (ioType) {
@@ -51,6 +52,10 @@ public class Attribute implements GLSLParser.Node {
       return columns * Math.max(arraySize, 1);
    }
 
+   public void convertFrom(String suppliedType) {
+      this.suppliedType = suppliedType;
+   }
+
    public void markUnmatched() {
       this.unmatched = true;
    }
@@ -60,6 +65,10 @@ public class Attribute implements GLSLParser.Node {
       String array = this.arraySize > 0 ? "[%d]".formatted(this.arraySize) : "";
       if (this.unmatched) {
          return this.arraySize > 0 ? "%s %s%s;\n".formatted(this.type, this.id, array) : "%s %s = %s(0);\n".formatted(this.type, this.id, this.type);
+      }
+
+      if (this.suppliedType != null) {
+         return "layout(location = %d) in %s vk_%s;\n#define %s %s(vk_%s)\n".formatted(this.location, this.suppliedType, this.id, this.id, this.type, this.id);
       }
 
       return "layout(location = %d) %s%s %s %s%s;\n".formatted(this.location, this.qualifiers, this.ioType, this.type, this.id, array);

@@ -1,5 +1,7 @@
 package net.vulkanmod.vulkan;
 
+import net.vulkanmod.Initializer;
+import net.actinium.core.VkDebug;
 import net.actinium.core.MemoryStackSize;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
@@ -7,7 +9,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 import net.vulkanmod.vulkan.device.Device;
 import net.vulkanmod.vulkan.device.DeviceManager;
 import net.vulkanmod.vulkan.framebuffer.SwapChain;
@@ -30,12 +31,9 @@ import org.lwjgl.vulkan.EXTDebugUtils;
 import org.lwjgl.vulkan.KHRSurface;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VK12;
-import org.lwjgl.vulkan.VkAllocationCallbacks;
 import org.lwjgl.vulkan.VkApplicationInfo;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkCommandPoolCreateInfo;
-import org.lwjgl.vulkan.VkDebugUtilsMessengerCallbackDataEXT;
-import org.lwjgl.vulkan.VkDebugUtilsMessengerCreateInfoEXT;
 import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkInstance;
 import org.lwjgl.vulkan.VkInstanceCreateInfo;
@@ -43,9 +41,9 @@ import org.lwjgl.vulkan.VkLayerProperties;
 import org.lwjgl.vulkan.VkLayerProperties.Buffer;
 
 public class Vulkan {
-   public static final boolean ENABLE_VALIDATION_LAYERS = false;
+   private static final String VALIDATION_LAYER = "VK_LAYER_KHRONOS_validation";
+   public static final boolean ENABLE_VALIDATION_LAYERS = Boolean.getBoolean("actinium.validation") && checkValidationLayerSupport();
    public static final boolean DYNAMIC_RENDERING = false;
-   public static final Set<String> VALIDATION_LAYERS = null;
    public static final Set<String> REQUIRED_EXTENSION = getRequiredExtensionSet();
    public static long window;
    private static VkInstance instance;
@@ -62,37 +60,6 @@ public class Vulkan {
    private static Set<String> getRequiredExtensionSet() {
       ArrayList<String> extensions = new ArrayList<>(List.of("VK_KHR_swapchain"));
       return new HashSet<>(extensions);
-   }
-
-   private static int debugCallback(int messageSeverity, int messageType, long pCallbackData, long pUserData) {
-      VkDebugUtilsMessengerCallbackDataEXT callbackData = VkDebugUtilsMessengerCallbackDataEXT.create(pCallbackData);
-      String s;
-      if ((messageSeverity & 4096) != 0) {
-         s = "\u001b[31m" + callbackData.pMessageString();
-      } else {
-         s = callbackData.pMessageString();
-      }
-
-      System.err.println(s);
-      if ((messageSeverity & 4096) != 0) {
-         System.nanoTime();
-      }
-
-      return 0;
-   }
-
-   private static int createDebugUtilsMessengerEXT(
-      VkInstance instance, VkDebugUtilsMessengerCreateInfoEXT createInfo, VkAllocationCallbacks allocationCallbacks, LongBuffer pDebugMessenger
-   ) {
-      return VK10.vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT") != 0L
-         ? EXTDebugUtils.vkCreateDebugUtilsMessengerEXT(instance, createInfo, allocationCallbacks, pDebugMessenger)
-         : -7;
-   }
-
-   private static void destroyDebugUtilsMessengerEXT(VkInstance instance, long debugMessenger, VkAllocationCallbacks allocationCallbacks) {
-      if (VK10.vkGetInstanceProcAddr(instance, "vkDestroyDebugUtilsMessengerEXT") != 0L) {
-         EXTDebugUtils.vkDestroyDebugUtilsMessengerEXT(instance, debugMessenger, allocationCallbacks);
-      }
    }
 
    public static VkDevice getVkDevice() {
@@ -144,7 +111,10 @@ public class Vulkan {
       Vma.vmaDestroyAllocator(allocator);
       SamplerManager.cleanUp();
       DeviceManager.destroy();
-      destroyDebugUtilsMessengerEXT(instance, debugMessenger, null);
+      if (debugMessenger != 0L) {
+         VkDebug.remove(instance, debugMessenger);
+      }
+
       KHRSurface.vkDestroySurfaceKHR(instance, surface, null);
       VK10.vkDestroyInstance(instance, null);
    }
@@ -167,7 +137,11 @@ public class Vulkan {
          VkInstanceCreateInfo createInfo = VkInstanceCreateInfo.calloc(stack);
          createInfo.sType(1);
          createInfo.pApplicationInfo(appInfo);
-         createInfo.ppEnabledExtensionNames(getRequiredInstanceExtensions());
+         createInfo.ppEnabledExtensionNames(getRequiredInstanceExtensions(stack));
+         if (ENABLE_VALIDATION_LAYERS) {
+            createInfo.ppEnabledLayerNames(stack.pointers(stack.UTF8(VALIDATION_LAYER)));
+         }
+
          PointerBuffer instancePtr = stack.mallocPointer(1);
          int result = VK10.vkCreateInstance(createInfo, null, instancePtr);
          checkResult(result, "Failed to create instance");
@@ -189,44 +163,25 @@ public class Vulkan {
       }
    }
 
-   static boolean checkValidationLayerSupport() {
-      MemoryStack stack = MemoryStack.stackPush();
-
-      boolean var4;
-      try {
+   private static boolean checkValidationLayerSupport() {
+      try (MemoryStack stack = MemoryStack.stackPush()) {
          IntBuffer layerCount = stack.ints(0);
          VK10.vkEnumerateInstanceLayerProperties(layerCount, null);
-         Buffer availableLayers = VkLayerProperties.malloc(layerCount.get(0), stack);
-         VK10.vkEnumerateInstanceLayerProperties(layerCount, availableLayers);
-         Set<String> availableLayerNames = availableLayers.stream().<String>map(VkLayerProperties::layerNameString).collect(Collectors.toSet());
-         var4 = availableLayerNames.containsAll(VALIDATION_LAYERS);
-      } catch (Throwable var6) {
-         if (stack != null) {
-            try {
-               stack.close();
-            } catch (Throwable var5) {
-               var6.addSuppressed(var5);
-            }
+         Buffer availableLayers = VkLayerProperties.malloc(layerCount.get(0));
+         try {
+            VK10.vkEnumerateInstanceLayerProperties(layerCount, availableLayers);
+            return availableLayers.stream().anyMatch(layer -> VALIDATION_LAYER.equals(layer.layerNameString()));
+         } finally {
+            availableLayers.free();
          }
-
-         throw var6;
       }
-
-      if (stack != null) {
-         stack.close();
-      }
-
-      return var4;
-   }
-
-   private static void populateDebugMessengerCreateInfo(VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo) {
-      debugCreateInfo.sType(1000128004);
-      debugCreateInfo.messageSeverity(4352);
-      debugCreateInfo.messageType(7);
-      debugCreateInfo.pfnUserCallback(Vulkan::debugCallback);
    }
 
    private static void setupDebugMessenger() {
+      if (ENABLE_VALIDATION_LAYERS) {
+         debugMessenger = VkDebug.install(instance);
+         Initializer.LOGGER.info("Vulkan validation layers are on");
+      }
    }
 
    public static void setDebugLabel(MemoryStack stack, int objectType, long handle, String label) {
@@ -318,8 +273,15 @@ public class Vulkan {
       }
    }
 
-   private static PointerBuffer getRequiredInstanceExtensions() {
-      return GLFWVulkan.glfwGetRequiredInstanceExtensions();
+   private static PointerBuffer getRequiredInstanceExtensions(MemoryStack stack) {
+      PointerBuffer required = GLFWVulkan.glfwGetRequiredInstanceExtensions();
+      if (!ENABLE_VALIDATION_LAYERS) {
+         return required;
+      }
+
+      PointerBuffer extensions = stack.mallocPointer(required.remaining() + 1);
+      extensions.put(required).put(stack.UTF8(EXTDebugUtils.VK_EXT_DEBUG_UTILS_EXTENSION_NAME));
+      return extensions.flip();
    }
 
    public static void checkResult(int result, String errorMessage) {

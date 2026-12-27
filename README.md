@@ -58,8 +58,8 @@ Xaero's Minimap and World Map (NeoForge), JourneyMap, JEI, Sinytra Connector, Ae
 ## Known limitations
 
 - Veil's lighting and post effects are untested and may not show.
-- Create's moving parts render without Flywheel acceleration, so very large contraptions cost
-  more CPU.
+- Flywheel uses its instancing backend. Its indirect backend needs OpenGL 4.6 features Actinium
+  does not provide.
 
 ## Smoother frames
 

@@ -1,5 +1,6 @@
 package net.actinium.compat;
 
+import net.actinium.ActiniumMixinPlugin;
 import net.actinium.interop.bridge.GLContextBridge;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,7 +19,7 @@ public final class FlywheelCompat {
     }
 
     public static void forceOff(Class<?> manager) {
-        if (broken || GLContextBridge.setting("flywheelBackend", false)) {
+        if (broken || GLContextBridge.setting("flywheelBackend", !ActiniumMixinPlugin.rendererMode())) {
             return;
         }
 
@@ -37,13 +38,12 @@ public final class FlywheelCompat {
             backend.set(null, off);
             if (!reported) {
                 reported = true;
-                LOGGER.info("Switched Flywheel to its 'off' backend: its instancing draws go through OpenGL, which the "
-                        + "Vulkan renderer never presents, so Create's gears, shafts and belts were invisible. They now "
-                        + "draw through their regular block entity renderers.");
+                LOGGER.info("Flywheel is off, so gears, shafts and belts are drawn one by one. Set flywheelBackend = true in "
+                        + "actinium-client.toml to draw them in batches.");
             }
         } catch (ReflectiveOperationException | RuntimeException e) {
             broken = true;
-            LOGGER.warn("Could not switch Flywheel to its 'off' backend; Create's moving parts may be invisible", e);
+            LOGGER.warn("Could not switch Flywheel to its 'off' backend; moving parts may be invisible", e);
         }
     }
 }

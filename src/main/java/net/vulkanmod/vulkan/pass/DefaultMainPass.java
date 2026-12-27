@@ -19,6 +19,7 @@ public class DefaultMainPass implements MainPass {
    private RenderPass mainRenderPass;
    private RenderPass auxRenderPass;
    private VkGlTexture[] colorAttachmentTextures;
+   private VkGlTexture depthAttachmentTexture;
    IntSupplier imageIdxSupplier;
 
    public static DefaultMainPass create() {
@@ -168,6 +169,11 @@ public class DefaultMainPass implements MainPass {
       return this.colorAttachmentTextures[this.imageIdxSupplier.getAsInt()];
    }
 
+   @Override
+   public VkGlTexture getDepthAttachment() {
+      return this.depthAttachmentTexture;
+   }
+
    private void createAttachmentTextures() {
       SwapChain swapChain = Renderer.getInstance().getSwapChain();
       boolean useSwapChain = this.mainFramebuffer == swapChain;
@@ -182,6 +188,11 @@ public class DefaultMainPass implements MainPass {
          this.colorAttachmentTextures[i] = glTexture;
       }
 
+      if (this.depthAttachmentTexture == null) {
+         this.depthAttachmentTexture = VkGlTexture.getTexture(VkGlTexture.genTextureId());
+      }
+
+      this.depthAttachmentTexture.setVulkanImage(this.mainFramebuffer.getDepthAttachment());
       this.imageIdxSupplier = useSwapChain ? Renderer::getCurrentImage : () -> 0;
    }
 }

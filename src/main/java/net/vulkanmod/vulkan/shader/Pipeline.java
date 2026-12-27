@@ -319,6 +319,8 @@ public abstract class Pipeline {
       RenderPass renderPass;
       Function<Uniform.Info, Supplier<MappedBuffer>> uniformSupplierGetter;
       int rawVertexStride;
+      int rawInstanceStride;
+      boolean[] rawPerInstance;
       int[] rawVertexLocations;
       int[] rawVertexFormats;
       int[] rawVertexOffsets;
@@ -349,8 +351,10 @@ public abstract class Pipeline {
          this.shadersSrc.put(kind, src);
       }
 
-      public void setRawVertexInput(int stride, int[] locations, int[] formats, int[] offsets) {
+      public void setRawVertexInput(int stride, int instanceStride, int[] locations, int[] formats, int[] offsets, boolean[] perInstance) {
          this.rawVertexStride = stride;
+         this.rawInstanceStride = instanceStride;
+         this.rawPerInstance = perInstance;
          this.rawVertexLocations = locations;
          this.rawVertexFormats = formats;
          this.rawVertexOffsets = offsets;

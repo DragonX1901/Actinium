@@ -26,15 +26,13 @@ final class GlVertexPacker {
    private GlVertexPacker() {
    }
 
-   record Packed(String key, String[] kinds, int stride, int[] locations, int[] formats, int[] offsets, ByteBuffer vertices,
-                 int vertexBytes, ByteBuffer indices, int indexCount, boolean wideIndices, int topology) {
-      void free() {
-         MemoryUtil.memFree(this.vertices);
-         MemoryUtil.memFree(this.indices);
-      }
+   record Layout(String key, String[] kinds, int stride, int instanceStride, int[] locations, int[] formats, int[] offsets, boolean[] perInstance) {
    }
 
-   static Packed pack(VkGlVertexArray array, int mode, int count, int indexType, long indicesOffset, int baseVertex, int instance) {
+   record Indices(int[] data, int topology, int min, int max) {
+   }
+
+   static Indices elements(VkGlVertexArray array, int mode, int count, int indexType, long indicesOffset, int baseVertex) {
       int[] source = readIndices(array, count, indexType, indicesOffset);
       if (source == null) {
          return null;
@@ -46,19 +44,19 @@ final class GlVertexPacker {
          }
       }
 
-      return pack(array, mode, source, instance);
+      return assemble(mode, source);
    }
 
-   static Packed packArrays(VkGlVertexArray array, int mode, int first, int count, int instance) {
+   static Indices sequence(int mode, int first, int count) {
       int[] source = new int[count];
       for (int i = 0; i < count; i++) {
          source[i] = first + i;
       }
 
-      return pack(array, mode, source, instance);
+      return assemble(mode, source);
    }
 
-   private static Packed pack(VkGlVertexArray array, int mode, int[] source, int instance) {
+   private static Indices assemble(int mode, int[] source) {
       int topology;
       int[] indices;
       switch (mode) {
@@ -152,67 +150,98 @@ final class GlVertexPacker {
          return null;
       }
 
-      int vertexCount = max - min + 1;
+      return new Indices(indices, topology, min, max);
+   }
+
+   static Layout layout(VkGlVertexArray array, int maxVertex, int instances) {
       List<int[]> attributes = new ArrayList<>();
       String[] kinds = new String[VkGlVertexArray.MAX_ATTRIBUTES];
       int stride = 0;
+      int instanceStride = 0;
       for (int location = 0; location < VkGlVertexArray.MAX_ATTRIBUTES; location++) {
          VkGlVertexArray.Attribute attribute = array.attributes[location];
          if (!attribute.enabled || !attribute.specified || componentCount(attribute) <= 0 || typeSize(attribute.type) <= 0) {
             continue;
          }
 
-         long base = sourceAddress(attribute);
-         if (base == 0L || !inRange(attribute, attribute.divisor > 0 ? instance / attribute.divisor : max)) {
+         boolean perInstance = attribute.divisor > 0;
+         if (sourceAddress(attribute) == 0L || !inRange(attribute, perInstance ? (instances - 1) / attribute.divisor : maxVertex)) {
             continue;
          }
 
          int components = componentCount(attribute);
-         String kind = attribute.integer ? (unsigned(attribute.type) ? "u" : "i") : "f";
-         kinds[location] = kind;
-         attributes.add(new int[]{location, stride, components});
-         stride += components * 4;
+         kinds[location] = attribute.integer ? (unsigned(attribute.type) ? "u" : "i") : "f";
+         attributes.add(new int[]{location, perInstance ? instanceStride : stride, components, perInstance ? 1 : 0});
+         if (perInstance) {
+            instanceStride += components * 4;
+         } else {
+            stride += components * 4;
+         }
       }
 
-      if (attributes.isEmpty()) {
+      if (stride == 0) {
          stride = 4;
       }
 
-      ByteBuffer vertices = MemoryUtil.memCalloc(stride * vertexCount);
-      long out = MemoryUtil.memAddress(vertices);
       int[] locations = new int[attributes.size()];
       int[] formats = new int[attributes.size()];
       int[] offsets = new int[attributes.size()];
-      StringBuilder key = new StringBuilder().append(stride);
+      boolean[] perInstance = new boolean[attributes.size()];
+      StringBuilder key = new StringBuilder().append(stride).append('/').append(instanceStride);
       for (int a = 0; a < attributes.size(); a++) {
          int[] spec = attributes.get(a);
-         VkGlVertexArray.Attribute attribute = array.attributes[spec[0]];
-         String kind = kinds[spec[0]];
          locations[a] = spec[0];
          offsets[a] = spec[1];
-         formats[a] = format(kind, spec[2]);
-         key.append(';').append(spec[0]).append(':').append(formats[a]).append('@').append(spec[1]);
+         formats[a] = format(kinds[spec[0]], spec[2]);
+         perInstance[a] = spec[3] == 1;
+         key.append(perInstance[a] ? '|' : ';').append(spec[0]).append(':').append(formats[a]).append('@').append(spec[1]);
+      }
+
+      return new Layout(key.toString(), kinds, stride, instanceStride, locations, formats, offsets, perInstance);
+   }
+
+   static int availableVertices(VkGlVertexArray array, Layout layout) {
+      long available = Integer.MAX_VALUE;
+      for (int a = 0; a < layout.locations().length; a++) {
+         VkGlVertexArray.Attribute attribute = array.attributes[layout.locations()[a]];
+         if (!layout.perInstance()[a]) {
+            long bytes = attribute.buffer.size() - attribute.offset - elementSize(attribute);
+            available = Math.min(available, bytes < 0L ? 0L : bytes / sourceStride(attribute) + 1L);
+         }
+      }
+
+      return (int)available;
+   }
+
+   static void writeVertices(VkGlVertexArray array, Layout layout, int first, int count, long out) {
+      write(array, layout, false, first, count, out);
+   }
+
+   static void writeInstances(VkGlVertexArray array, Layout layout, int count, long out) {
+      write(array, layout, true, 0, count, out);
+   }
+
+   private static void write(VkGlVertexArray array, Layout layout, boolean instances, int first, int count, long out) {
+      int stride = instances ? layout.instanceStride() : layout.stride();
+      for (int a = 0; a < layout.locations().length; a++) {
+         if (layout.perInstance()[a] != instances) {
+            continue;
+         }
+
+         VkGlVertexArray.Attribute attribute = array.attributes[layout.locations()[a]];
+         String kind = layout.kinds()[layout.locations()[a]];
+         int components = componentCount(attribute);
          long base = sourceAddress(attribute);
-         int sourceStride = attribute.stride != 0 ? attribute.stride : elementSize(attribute);
-         for (int v = 0; v < vertexCount; v++) {
-            int element = attribute.divisor > 0 ? instance / attribute.divisor : v + min;
-            long src = base + (long)element * sourceStride;
-            long dst = out + (long)v * stride + spec[1];
-            convert(attribute, kind, spec[2], src, dst);
+         int sourceStride = sourceStride(attribute);
+         for (int i = 0; i < count; i++) {
+            int element = instances ? i / attribute.divisor : first + i;
+            convert(attribute, kind, components, base + (long)element * sourceStride, out + (long)i * stride + layout.offsets()[a]);
          }
       }
+   }
 
-      boolean wide = vertexCount > 65535;
-      ByteBuffer indexData = MemoryUtil.memAlloc(indices.length * (wide ? 4 : 2));
-      for (int i = 0; i < indices.length; i++) {
-         if (wide) {
-            indexData.putInt(i * 4, indices[i] - min);
-         } else {
-            indexData.putShort(i * 2, (short)(indices[i] - min));
-         }
-      }
-
-      return new Packed(key.toString(), kinds, stride, locations, formats, offsets, vertices, stride * vertexCount, indexData, indices.length, wide, topology);
+   private static int sourceStride(VkGlVertexArray.Attribute attribute) {
+      return attribute.stride != 0 ? attribute.stride : elementSize(attribute);
    }
 
    private static int[] trim(int[] indices, int multiple) {
@@ -274,8 +303,7 @@ final class GlVertexPacker {
       }
 
       ByteBuffer data = attribute.buffer.data;
-      int sourceStride = attribute.stride != 0 ? attribute.stride : elementSize(attribute);
-      return data != null && attribute.offset + (long)maxIndex * sourceStride + elementSize(attribute) <= data.capacity();
+      return data != null && attribute.offset + (long)maxIndex * sourceStride(attribute) + elementSize(attribute) <= data.capacity();
    }
 
    private static int componentCount(VkGlVertexArray.Attribute attribute) {

@@ -351,7 +351,7 @@ public class VulkanImage {
    }
 
    public void readOnlyLayout() {
-      if (this.currentLayout != 5 || !this.childrenInSync()) {
+      if ((this.currentLayout != 5 || !this.childrenInSync()) && !this.readableInPlace()) {
          boolean resume = Renderer.getInstance().getBoundRenderPass() != null && this.isUsedInFrameSegment()
             && Renderer.getInstance().flushFrame();
          MemoryStack stack = MemoryStack.stackPush();
@@ -382,8 +382,28 @@ public class VulkanImage {
 
          if (resume) {
             Renderer.getInstance().resumeAfterFlush();
+            Renderer.getInstance().markDepthReadable(this);
          }
       }
+   }
+
+   private boolean readableInPlace() {
+      Renderer renderer = Renderer.getInstance();
+      if (renderer.isAttached(this)) {
+         return !isDepthFormat(this.format) || renderer.isDepthReadable(this);
+      }
+
+      if (this.currentLayout != 5) {
+         return false;
+      }
+
+      for (VulkanImage child : this.children) {
+         if (child.currentLayout != 5 && !renderer.isAttached(child)) {
+            return false;
+         }
+      }
+
+      return true;
    }
 
    public void generalLayout() {

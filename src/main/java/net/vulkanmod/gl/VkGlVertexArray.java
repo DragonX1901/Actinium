@@ -14,12 +14,16 @@ public final class VkGlVertexArray {
 
    final int id;
    final Attribute[] attributes = new Attribute[MAX_ATTRIBUTES];
+   private final Binding[] bindings = new Binding[MAX_ATTRIBUTES];
    int elementBuffer;
+   GlVertexCache.Entry cached;
 
    private VkGlVertexArray(int id) {
       this.id = id;
       for (int i = 0; i < MAX_ATTRIBUTES; i++) {
          this.attributes[i] = new Attribute();
+         this.attributes[i].binding = i;
+         this.bindings[i] = new Binding();
       }
    }
 
@@ -57,26 +61,108 @@ public final class VkGlVertexArray {
       return bound;
    }
 
+   public static VkGlVertexArray get(int id) {
+      return id == 0 ? DEFAULT : map.get(id);
+   }
+
    public static void enable(int index, boolean enabled) {
-      if (index >= 0 && index < MAX_ATTRIBUTES) {
-         bound.attributes[index].enabled = enabled;
+      enable(bound, index, enabled);
+   }
+
+   public static void enable(VkGlVertexArray array, int index, boolean enabled) {
+      if (array != null && valid(index)) {
+         array.attributes[index].enabled = enabled;
+         array.changed();
       }
    }
 
    public static void pointer(int index, int size, int type, boolean normalized, int stride, long offset, boolean integer) {
-      if (index < 0 || index >= MAX_ATTRIBUTES) {
+      if (!valid(index)) {
          return;
       }
 
-      Attribute attribute = bound.attributes[index];
-      attribute.buffer = VkBuffers.bound(GL_ARRAY_BUFFER) instanceof VkGlBuffer buffer ? buffer : null;
+      VkGlBuffer buffer = VkBuffers.bound(GL_ARRAY_BUFFER) instanceof VkGlBuffer source ? source : null;
+      format(bound, index, size, type, normalized, integer, 0);
+      attributeBinding(bound, index, index);
+      vertexBuffer(bound, index, buffer, offset, stride);
+   }
+
+   public static void format(VkGlVertexArray array, int index, int size, int type, boolean normalized, boolean integer, int relativeOffset) {
+      if (array == null || !valid(index)) {
+         return;
+      }
+
+      Attribute attribute = array.attributes[index];
       attribute.size = size;
       attribute.type = type;
       attribute.normalized = normalized;
-      attribute.stride = stride;
-      attribute.offset = offset;
       attribute.integer = integer;
+      attribute.relativeOffset = relativeOffset;
       attribute.specified = true;
+      array.resolve(attribute);
+   }
+
+   public static void attributeBinding(VkGlVertexArray array, int index, int binding) {
+      if (array != null && valid(index) && valid(binding)) {
+         array.attributes[index].binding = binding;
+         array.resolve(array.attributes[index]);
+      }
+   }
+
+   public static void vertexBuffer(VkGlVertexArray array, int binding, int buffer, long offset, int stride) {
+      vertexBuffer(array, binding, VkGlBuffer.getBuffer(buffer), offset, stride);
+   }
+
+   private static void vertexBuffer(VkGlVertexArray array, int index, VkGlBuffer buffer, long offset, int stride) {
+      if (array == null || !valid(index)) {
+         return;
+      }
+
+      Binding binding = array.bindings[index];
+      binding.buffer = buffer;
+      binding.offset = offset;
+      binding.stride = stride;
+      array.resolve(index);
+   }
+
+   public static void bindingDivisor(VkGlVertexArray array, int binding, int divisor) {
+      if (array != null && valid(binding)) {
+         array.bindings[binding].divisor = Math.max(0, divisor);
+         array.resolve(binding);
+      }
+   }
+
+   public static void elementBuffer(VkGlVertexArray array, int buffer) {
+      if (array == bound) {
+         VkBuffers.bind(GL_ELEMENT_ARRAY_BUFFER, buffer);
+      } else if (array != null) {
+         array.elementBuffer = buffer;
+      }
+   }
+
+   private static boolean valid(int index) {
+      return index >= 0 && index < MAX_ATTRIBUTES;
+   }
+
+   private void resolve(int binding) {
+      for (Attribute attribute : this.attributes) {
+         if (attribute.binding == binding) {
+            this.resolve(attribute);
+         }
+      }
+   }
+
+   private void resolve(Attribute attribute) {
+      Binding binding = this.bindings[attribute.binding];
+      attribute.buffer = binding.buffer;
+      attribute.offset = binding.offset + attribute.relativeOffset;
+      attribute.stride = binding.stride;
+      attribute.divisor = binding.divisor;
+      this.changed();
+   }
+
+   private void changed() {
+      this.cached = null;
    }
 
    public static int boundId() {
@@ -88,9 +174,8 @@ public final class VkGlVertexArray {
    }
 
    public static void divisor(int index, int divisor) {
-      if (index >= 0 && index < MAX_ATTRIBUTES) {
-         bound.attributes[index].divisor = Math.max(0, divisor);
-      }
+      attributeBinding(bound, index, index);
+      bindingDivisor(bound, index, divisor);
    }
 
    public static void drawArrays(int mode, int first, int count) {
@@ -115,16 +200,6 @@ public final class VkGlVertexArray {
       }
    }
 
-   boolean hasInstancedAttributes() {
-      for (Attribute attribute : this.attributes) {
-         if (attribute.enabled && attribute.specified && attribute.divisor > 0) {
-            return true;
-         }
-      }
-
-      return false;
-   }
-
    VkGlBuffer elementArray() {
       return VkBuffers.bound(GL_ELEMENT_ARRAY_BUFFER) instanceof VkGlBuffer buffer ? buffer : null;
    }
@@ -144,5 +219,14 @@ public final class VkGlVertexArray {
       int stride;
       int divisor;
       long offset;
+      int binding;
+      int relativeOffset;
+   }
+
+   private static final class Binding {
+      VkGlBuffer buffer;
+      long offset;
+      int stride;
+      int divisor;
    }
 }

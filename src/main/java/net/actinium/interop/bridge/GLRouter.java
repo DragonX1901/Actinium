@@ -7,6 +7,7 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.objects.Object2IntLinkedOpenHashMap;
+import net.actinium.interop.GLFormats;
 import net.actinium.interop.GLPixelConverter;
 import net.actinium.interop.PixelTransfer;
 import net.actinium.interop.GpuQueries;
@@ -29,6 +30,7 @@ import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.system.Pointer;
 import org.lwjgl.system.libffi.FFICIF;
 import org.lwjgl.system.libffi.FFIType;
+import org.lwjgl.vulkan.VK10;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -63,6 +65,21 @@ public final class GLRouter {
     private static final int GL_RGBA = 0x1908;
     private static final int GL_UNSIGNED_BYTE = 0x1401;
     private static final int GL_RGBA8 = 0x8058;
+    private static final int GL_R16 = 0x822A;
+    private static final int GL_RG16 = 0x822C;
+    private static final int GL_RGB16 = 0x8054;
+    private static final int GL_RGBA16 = 0x805B;
+    private static final int GL_R16F = 0x822D;
+    private static final int GL_RG16F = 0x822F;
+    private static final int GL_RGB16F = 0x881B;
+    private static final int GL_RGBA16F = 0x881A;
+    private static final int GL_R32F = 0x822E;
+    private static final int GL_RG32F = 0x8230;
+    private static final int GL_RGB32F = 0x8815;
+    private static final int GL_RGBA32F = 0x8814;
+    private static final int GL_RGB10_A2 = 0x8059;
+    private static final int GL_R11F_G11F_B10F = 0x8C3A;
+    private static final int GL_RGB9_E5 = 0x8C3D;
     private static final int GL_TEXTURE_BINDING_2D = 0x8069;
     private static final int GL_ACTIVE_TEXTURE = 0x84E0;
     private static final int GL_TEXTURE0 = 0x84C0;
@@ -249,6 +266,7 @@ public final class GLRouter {
 
             if (GLContextBridge.setting("glShaderRouting", true)) {
                 installShaderRoutes(capabilities);
+                installDirectAccessRoutes(capabilities);
                 installStateRoutes(capabilities);
                 shaderRouting = true;
             }
@@ -928,6 +946,45 @@ public final class GLRouter {
         prepare(c, "glMultiDrawElementsBaseVertex", (ret, a) -> GLStateRoutes.multiDrawElements(i(a, 0), p(a, 1), i(a, 2), p(a, 3), i(a, 4), p(a, 5)), v, u, p, u, p, s, p);
     }
 
+    private static void installDirectAccessRoutes(GLCapabilities c) throws ReflectiveOperationException {
+        FFIType v = ffi_type_void;
+        FFIType u = ffi_type_uint32;
+        FFIType s = ffi_type_sint32;
+        FFIType p = ffi_type_pointer;
+        FFIType b = ffi_type_uint8;
+        prepare(c, "glCreateBuffers", (ret, a) -> GLShaderRoutes.genBuffers(i(a, 0), p(a, 1)), v, s, p);
+        prepare(c, "glNamedBufferData", (ret, a) -> GLShaderRoutes.namedBufferData(i(a, 0), p(a, 1), p(a, 2)), v, u, p, p, u);
+        prepare(c, "glNamedBufferStorage", (ret, a) -> GLShaderRoutes.namedBufferData(i(a, 0), p(a, 1), p(a, 2)), v, u, p, p, u);
+        prepare(c, "glBufferStorage", (ret, a) -> GLShaderRoutes.namedBufferData(VkGlBuffer.boundId(i(a, 0)), p(a, 1), p(a, 2)), v, u, p, p, u);
+        prepare(c, "glNamedBufferSubData", (ret, a) -> GLShaderRoutes.namedBufferSubData(i(a, 0), p(a, 1), p(a, 2), p(a, 3)), v, u, p, p, p);
+        prepare(c, "glGetNamedBufferSubData", (ret, a) -> GLShaderRoutes.getBufferSubData(i(a, 0), p(a, 1), p(a, 2), p(a, 3)), v, u, p, p, p);
+        prepare(c, "glCopyBufferSubData", (ret, a) -> GLShaderRoutes.copyBufferSubData(VkGlBuffer.boundId(i(a, 0)), VkGlBuffer.boundId(i(a, 1)), p(a, 2), p(a, 3), p(a, 4)), v, u, u, p, p, p);
+        prepare(c, "glCopyNamedBufferSubData", (ret, a) -> GLShaderRoutes.copyBufferSubData(i(a, 0), i(a, 1), p(a, 2), p(a, 3), p(a, 4)), v, u, u, p, p, p);
+        prepare(c, "glMapNamedBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(i(a, 0), 0L)), p, u, u);
+        prepare(c, "glMapNamedBufferRange", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(i(a, 0), p(a, 1))), p, u, p, p, u);
+        prepare(c, "glFlushMappedNamedBufferRange", (ret, a) -> { }, v, u, p, p);
+        prepare(c, "glUnmapNamedBuffer", (ret, a) -> {
+            GLShaderRoutes.unmapBuffer(i(a, 0));
+            APIUtil.apiClosureRetP(ret, 1L);
+        }, b, u);
+        prepare(c, "glCreateVertexArrays", (ret, a) -> GLShaderRoutes.genVertexArrays(i(a, 0), p(a, 1)), v, s, p);
+        prepare(c, "glVertexArrayElementBuffer", (ret, a) -> VkGlVertexArray.elementBuffer(VkGlVertexArray.get(i(a, 0)), i(a, 1)), v, u, u);
+        prepare(c, "glEnableVertexArrayAttrib", (ret, a) -> VkGlVertexArray.enable(VkGlVertexArray.get(i(a, 0)), i(a, 1), true), v, u, u);
+        prepare(c, "glDisableVertexArrayAttrib", (ret, a) -> VkGlVertexArray.enable(VkGlVertexArray.get(i(a, 0)), i(a, 1), false), v, u, u);
+        prepare(c, "glVertexArrayVertexBuffer", (ret, a) -> VkGlVertexArray.vertexBuffer(VkGlVertexArray.get(i(a, 0)), i(a, 1), i(a, 2), p(a, 3), i(a, 4)), v, u, u, u, p, s);
+        prepare(c, "glVertexArrayVertexBuffers", (ret, a) -> GLShaderRoutes.vertexBuffers(VkGlVertexArray.get(i(a, 0)), i(a, 1), i(a, 2), p(a, 3), p(a, 4), p(a, 5)), v, u, u, s, p, p, p);
+        prepare(c, "glVertexArrayAttribFormat", (ret, a) -> VkGlVertexArray.format(VkGlVertexArray.get(i(a, 0)), i(a, 1), i(a, 2), i(a, 3), (i(a, 4) & 0xFF) != 0, false, i(a, 5)), v, u, u, s, u, b, u);
+        prepare(c, "glVertexArrayAttribIFormat", (ret, a) -> VkGlVertexArray.format(VkGlVertexArray.get(i(a, 0)), i(a, 1), i(a, 2), i(a, 3), false, true, i(a, 4)), v, u, u, s, u, u);
+        prepare(c, "glVertexArrayAttribBinding", (ret, a) -> VkGlVertexArray.attributeBinding(VkGlVertexArray.get(i(a, 0)), i(a, 1), i(a, 2)), v, u, u, u);
+        prepare(c, "glVertexArrayBindingDivisor", (ret, a) -> VkGlVertexArray.bindingDivisor(VkGlVertexArray.get(i(a, 0)), i(a, 1), i(a, 2)), v, u, u, u);
+        prepare(c, "glBindVertexBuffer", (ret, a) -> VkGlVertexArray.vertexBuffer(VkGlVertexArray.current(), i(a, 0), i(a, 1), p(a, 2), i(a, 3)), v, u, u, p, s);
+        prepare(c, "glBindVertexBuffers", (ret, a) -> GLShaderRoutes.vertexBuffers(VkGlVertexArray.current(), i(a, 0), i(a, 1), p(a, 2), p(a, 3), p(a, 4)), v, u, s, p, p, p);
+        prepare(c, "glVertexAttribFormat", (ret, a) -> VkGlVertexArray.format(VkGlVertexArray.current(), i(a, 0), i(a, 1), i(a, 2), (i(a, 3) & 0xFF) != 0, false, i(a, 4)), v, u, s, u, b, u);
+        prepare(c, "glVertexAttribIFormat", (ret, a) -> VkGlVertexArray.format(VkGlVertexArray.current(), i(a, 0), i(a, 1), i(a, 2), false, true, i(a, 3)), v, u, s, u, u);
+        prepare(c, "glVertexAttribBinding", (ret, a) -> VkGlVertexArray.attributeBinding(VkGlVertexArray.current(), i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glVertexBindingDivisor", (ret, a) -> VkGlVertexArray.bindingDivisor(VkGlVertexArray.current(), i(a, 0), i(a, 1)), v, u, u);
+    }
+
     private static void writeIntegers(int name, int[] values, long out) {
         if (values == null) {
             JNI.callPV(name, out, getIntegerv);
@@ -1028,11 +1085,14 @@ public final class GLRouter {
         prepare(c, "glBindBuffer", (ret, a) -> GlStateManager._glBindBuffer(i(a, 0), i(a, 1)), v, u, u);
         prepare(c, "glBufferData", (ret, a) -> GLShaderRoutes.bufferData(i(a, 0), p(a, 1), p(a, 2), i(a, 3)), v, u, p, p, u);
         prepare(c, "glBufferSubData", (ret, a) -> GLShaderRoutes.bufferSubData(i(a, 0), p(a, 1), p(a, 2), p(a, 3)), v, u, p, p, p);
-        prepare(c, "glGetBufferSubData", (ret, a) -> GLShaderRoutes.getBufferSubData(i(a, 0), p(a, 1), p(a, 2), p(a, 3)), v, u, p, p, p);
-        prepare(c, "glMapBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(i(a, 0), 0L)), p, u, u);
-        prepare(c, "glMapBufferRange", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(i(a, 0), p(a, 1))), p, u, p, p, u);
+        prepare(c, "glGetBufferSubData", (ret, a) -> GLShaderRoutes.getBufferSubData(VkGlBuffer.boundId(i(a, 0)), p(a, 1), p(a, 2), p(a, 3)), v, u, p, p, p);
+        prepare(c, "glMapBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(VkGlBuffer.boundId(i(a, 0)), 0L)), p, u, u);
+        prepare(c, "glMapBufferRange", (ret, a) -> APIUtil.apiClosureRetP(ret, GLShaderRoutes.mapBuffer(VkGlBuffer.boundId(i(a, 0)), p(a, 1))), p, u, p, p, u);
         prepare(c, "glFlushMappedBufferRange", (ret, a) -> { }, v, u, p, p);
-        prepare(c, "glUnmapBuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, 1L), b, u);
+        prepare(c, "glUnmapBuffer", (ret, a) -> {
+            GLShaderRoutes.unmapBuffer(VkGlBuffer.boundId(i(a, 0)));
+            APIUtil.apiClosureRetP(ret, 1L);
+        }, b, u);
         prepare(c, "glBindBufferBase", (ret, a) -> GLShaderRoutes.bindBufferRange(i(a, 0), i(a, 1), i(a, 2), 0L, 0L), v, u, u, u);
         prepare(c, "glBindBufferRange", (ret, a) -> GLShaderRoutes.bindBufferRange(i(a, 0), i(a, 1), i(a, 2), p(a, 3), p(a, 4)), v, u, u, u, p, p);
         prepare(c, "glGetUniformBlockIndex", (ret, a) -> APIUtil.apiClosureRet(ret, GLShaderRoutes.blockIndex(i(a, 0), p(a, 1), false)), u, u, p);
@@ -1371,8 +1431,17 @@ public final class GLRouter {
             return;
         }
 
-        VkGlTexture.texImage2D(target, level, GL_RGBA8, width, height, border, GL_RGBA, GL_UNSIGNED_BYTE, 0L);
+        VkGlTexture.texImage2D(target, level, storedFormat(internalFormat), width, height, border, GL_RGBA, GL_UNSIGNED_BYTE, 0L);
         upload(level, 0, 0, width, height, format, type, pixels);
+    }
+
+    private static int storedFormat(int internalFormat) {
+        return switch (internalFormat) {
+            case GL_R16, GL_RG16, GL_RGBA16, GL_R16F, GL_RG16F, GL_RGB16F, GL_RGBA16F, GL_R32F, GL_RG32F, GL_RGB32F, GL_RGBA32F -> internalFormat;
+            case GL_RGB16, GL_RGB10_A2 -> GL_RGBA16;
+            case GL_R11F_G11F_B10F, GL_RGB9_E5 -> GL_RGBA16F;
+            default -> GL_RGBA8;
+        };
     }
 
     private static void texSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height,
@@ -1428,7 +1497,9 @@ public final class GLRouter {
         }
 
         try {
-            if (source != 0L) {
+            if (source != 0L && !storedAsBytes(VkGlTexture.getBoundTexture())) {
+                VkGlTexture.texSubImage2D(GL_TEXTURE_2D, level, xOffset, yOffset, width, height, format, type, source);
+            } else if (source != 0L) {
                 VkGlTexture.texSubImage2DPacked(level, xOffset, yOffset, width, height,
                         GLPixelConverter.toRGBA8(source, width, height, format, type));
             }
@@ -1437,6 +1508,15 @@ public final class GLRouter {
                 MemoryUtil.memFree(staged);
             }
         }
+    }
+
+    private static boolean storedAsBytes(VkGlTexture texture) {
+        if (texture == null || texture.getVulkanImage() == null) {
+            return true;
+        }
+
+        int format = texture.getVulkanImage().format;
+        return format == VK10.VK_FORMAT_R8G8B8A8_UNORM || format == VK10.VK_FORMAT_B8G8R8A8_UNORM;
     }
 
     private static void texParameteri(int target, int name, int value) {
@@ -1579,8 +1659,9 @@ public final class GLRouter {
         }
 
         int format = texture.getVulkanImage().format;
-        if (name == GL_TEXTURE_INTERNAL_FORMAT && (format == 37 || format == 44)) {
-            MemoryUtil.memPutInt(out, GL_RGBA8);
+        int sized = name == GL_TEXTURE_INTERNAL_FORMAT ? GLFormats.toSizedFormat(format) : 0;
+        if (sized != 0) {
+            MemoryUtil.memPutInt(out, sized);
         } else {
             MemoryUtil.memPutInt(out, VkGlTexture.getTexLevelParameter(target, level, name));
         }

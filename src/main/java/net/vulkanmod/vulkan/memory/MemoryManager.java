@@ -35,6 +35,7 @@ public class MemoryManager {
    static int Frames;
    private static long deviceMemory = 0L;
    private static long nativeMemory = 0L;
+   private static long frameNumber;
    private int currentFrame = 0;
    private final ObjectArrayList<Buffer.BufferInfo>[] freeableBuffers;
    private final ObjectArrayList<VulkanImage>[] freeableImages;
@@ -65,7 +66,16 @@ public class MemoryManager {
       }
    }
 
+   public static long getFrameNumber() {
+      return frameNumber;
+   }
+
+   public static int getFrames() {
+      return Frames;
+   }
+
    public synchronized void initFrame(int frame) {
+      frameNumber++;
       this.setCurrentFrame(frame);
       this.freeBuffers(frame);
       this.freeImages(frame);

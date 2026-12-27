@@ -94,16 +94,43 @@ public class Drawer {
       }
    }
 
-   public void drawRaw(ByteBuffer vertexData, int vertexBytes, ByteBuffer indexData, int indexCount, boolean wideIndices) {
-      this.drawRaw(vertexData, vertexBytes, indexData, indexCount, wideIndices, 1, 0);
-   }
-
-   public void drawRaw(ByteBuffer vertexData, int vertexBytes, ByteBuffer indexData, int indexCount, boolean wideIndices, int instances, int firstInstance) {
+   public void drawRaw(ByteBuffer vertexData, int vertexBytes, ByteBuffer instanceData, int instances, ByteBuffer indexData, int indexCount, boolean wideIndices) {
+      this.bindInstances(instanceData);
       VertexBuffer vertexBuffer = this.vertexBuffers[this.currentFrame];
       vertexBuffer.copyBuffer(vertexData, vertexBytes, (int)((vertexBuffer.getUsedBytes() + 15L) & ~15L));
+      this.bindVertices(0, vertexBuffer, vertexBuffer.getOffset());
       IndexBuffer indexBuffer = this.indexBuffers[this.currentFrame];
       indexBuffer.copyBuffer(indexData, indexCount * (wideIndices ? 4 : 2), (int)((indexBuffer.getUsedBytes() + 3L) & ~3L));
-      this.drawIndexed(vertexBuffer, indexBuffer, indexCount, wideIndices ? 1 : 0, instances, firstInstance);
+      this.bindIndexBuffer(Renderer.getCommandBuffer(), indexBuffer, wideIndices ? 1 : 0);
+      VK10.vkCmdDrawIndexed(Renderer.getCommandBuffer(), indexCount, instances, 0, 0, 0);
+   }
+
+   public void drawCached(Buffer vertices, ByteBuffer instanceData, int instances, int first, int count) {
+      this.bindInstances(instanceData);
+      this.bindVertices(0, vertices, 0L);
+      VK10.vkCmdDraw(Renderer.getCommandBuffer(), count, instances, first, 0);
+   }
+
+   public void drawCachedIndexed(Buffer vertices, ByteBuffer instanceData, int instances, Buffer indices, long indexOffset, boolean wideIndices, int indexCount, int baseVertex) {
+      this.bindInstances(instanceData);
+      this.bindVertices(0, vertices, 0L);
+      VkCommandBuffer commandBuffer = Renderer.getCommandBuffer();
+      VK10.vkCmdBindIndexBuffer(commandBuffer, indices.getId(), indexOffset, wideIndices ? 1 : 0);
+      VK10.vkCmdDrawIndexed(commandBuffer, indexCount, instances, 0, baseVertex, 0);
+   }
+
+   private void bindInstances(ByteBuffer instanceData) {
+      if (instanceData != null) {
+         VertexBuffer vertexBuffer = this.vertexBuffers[this.currentFrame];
+         vertexBuffer.copyBuffer(instanceData, instanceData.limit(), (int)((vertexBuffer.getUsedBytes() + 15L) & ~15L));
+         this.bindVertices(1, vertexBuffer, vertexBuffer.getOffset());
+      }
+   }
+
+   private void bindVertices(int binding, Buffer buffer, long offset) {
+      VUtil.UNSAFE.putLong(pBuffers, buffer.getId());
+      VUtil.UNSAFE.putLong(pOffsets, offset);
+      VK10.nvkCmdBindVertexBuffers(Renderer.getCommandBuffer(), binding, 1, pBuffers, pOffsets);
    }
 
    public void drawIndexed(Buffer vertexBuffer, IndexBuffer indexBuffer, int indexCount) {
@@ -111,16 +138,12 @@ public class Drawer {
    }
 
    public void drawIndexed(Buffer vertexBuffer, Buffer indexBuffer, int indexCount, int indexType) {
-      this.drawIndexed(vertexBuffer, indexBuffer, indexCount, indexType, 1, 0);
-   }
-
-   private void drawIndexed(Buffer vertexBuffer, Buffer indexBuffer, int indexCount, int indexType, int instances, int firstInstance) {
-      VkCommandBuffer commandBuffer = Renderer.getCommandBuffer();
+            VkCommandBuffer commandBuffer = Renderer.getCommandBuffer();
       VUtil.UNSAFE.putLong(pBuffers, vertexBuffer.getId());
       VUtil.UNSAFE.putLong(pOffsets, vertexBuffer.getOffset());
       VK10.nvkCmdBindVertexBuffers(commandBuffer, 0, 1, pBuffers, pOffsets);
       this.bindIndexBuffer(commandBuffer, indexBuffer, indexType);
-      VK10.vkCmdDrawIndexed(commandBuffer, indexCount, instances, 0, 0, firstInstance);
+      VK10.vkCmdDrawIndexed(commandBuffer, indexCount, 1, 0, 0, 0);
    }
 
    public void draw(VertexBuffer vertexBuffer, int vertexCount) {

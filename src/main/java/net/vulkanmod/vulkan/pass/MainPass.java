@@ -2,7 +2,6 @@ package net.vulkanmod.vulkan.pass;
 
 import net.vulkanmod.gl.VkGlTexture;
 import net.vulkanmod.vulkan.framebuffer.Framebuffer;
-import net.vulkanmod.vulkan.texture.VulkanImage;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 
@@ -35,7 +34,7 @@ public interface MainPass {
       return null;
    }
 
-   default VulkanImage getDepthAttachment() {
+   default VkGlTexture getDepthAttachment() {
       return null;
    }
 }

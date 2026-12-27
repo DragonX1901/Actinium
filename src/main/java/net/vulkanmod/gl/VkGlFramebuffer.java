@@ -3,6 +3,11 @@ package net.vulkanmod.gl;
 import com.mojang.blaze3d.platform.GlStateManager;
 import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import net.actinium.interop.PixelTransfer;
 import net.minecraft.client.Minecraft;
 import net.vulkanmod.vulkan.Renderer;
@@ -27,6 +32,14 @@ public class VkGlFramebuffer {
    VulkanImage depthAttachment;
    boolean needsUpdate;
    private boolean topDown;
+   private final Map<List<VulkanImage>, Target> targets = new HashMap<>();
+
+   private record Target(Framebuffer framebuffer, RenderPass renderPass) {
+      void destroy(boolean freeAttachments) {
+         this.framebuffer.cleanUp(freeAttachments);
+         this.renderPass.cleanUp();
+      }
+   }
 
    public static void resetBoundFramebuffer() {
       boundFramebuffer = null;
@@ -39,18 +52,23 @@ public class VkGlFramebuffer {
             Framebuffer framebuffer = glFramebuffer.framebuffer;
             int viewWidth = framebuffer.getWidth();
             int viewHeight = framebuffer.getHeight();
-            Renderer.setInvertedViewport(0, 0, viewWidth, viewHeight);
+            if (glFramebuffer.sharesMainDepth()) {
+               Renderer.setViewportState(0, 0, viewWidth, viewHeight);
+            } else {
+               Renderer.setInvertedViewport(0, 0, viewWidth, viewHeight);
+            }
+
             Renderer.setScissor(0, 0, viewWidth, viewHeight);
             VRenderSystem.disableCull();
          }
 
          boundFramebuffer = glFramebuffer;
-         glFramebuffer.topDown = false;
+         glFramebuffer.topDown = glFramebuffer.sharesMainDepth();
       }
    }
 
    public static void viewport(int x, int y, int width, int height) {
-      if (isMain(boundFramebuffer)) {
+      if (isMain(boundFramebuffer) || boundFramebuffer.sharesMainDepth()) {
          GlStateManager._viewport(x, y, width, height);
       } else {
          Renderer.setInvertedViewport(x, y, width, height);
@@ -65,6 +83,10 @@ public class VkGlFramebuffer {
 
    private static boolean isMain(VkGlFramebuffer framebuffer) {
       return framebuffer == null || framebuffer.id == Minecraft.getInstance().getMainRenderTarget().frameBufferId;
+   }
+
+   private boolean sharesMainDepth() {
+      return this.depthAttachment != null && this.depthAttachment == Renderer.getInstance().getMainPass().getMainFramebuffer().getDepthAttachment();
    }
 
    private static VkGlFramebuffer readSource() {
@@ -301,16 +323,19 @@ public class VkGlFramebuffer {
 
       switch (attachment) {
          case 36064:
+            this.forget(this.colorAttachment, image);
             this.setColorAttachment(image);
             break;
          case 36096:
          case 33306:
+            this.forget(this.depthAttachment, image);
             this.setDepthAttachment(image);
             break;
          case 36128:
             return;
          default:
             if (attachment > 36064 && attachment <= 36071) {
+               this.forget(this.extraColorAttachments[attachment - 36065], image);
                this.extraColorAttachments[attachment - 36065] = image;
                break;
             }
@@ -330,7 +355,7 @@ public class VkGlFramebuffer {
    }
 
    public static void drawBuffers(int[] buffers) {
-      if (boundFramebuffer != null && !java.util.Arrays.equals(boundFramebuffer.drawBuffers, buffers)) {
+      if (boundFramebuffer != null && !Arrays.equals(boundFramebuffer.drawBuffers, buffers)) {
          boundFramebuffer.drawBuffers = buffers.clone();
          boundFramebuffer.create();
          if (boundFramebuffer.framebuffer != null) {
@@ -370,25 +395,47 @@ public class VkGlFramebuffer {
       }
 
       if (first != null || depthImage != null) {
-         if (this.framebuffer != null) {
-            this.cleanUp(false);
+         List<VulkanImage> images = new ArrayList<>(Arrays.asList(slots).subList(0, used));
+         images.add(depthImage);
+         Target target = this.targets.get(images);
+         if (target == null) {
+            target = createTarget(Arrays.copyOf(slots, used), first, depthImage);
+            this.targets.put(images, target);
          }
 
-         boolean hasDepthImage = depthImage != null;
-         this.framebuffer = Framebuffer.builder(first, depthImage)
-            .setColorSlots(java.util.Arrays.copyOf(slots, used))
-            .build();
-         RenderPass.Builder builder = RenderPass.builder(this.framebuffer);
-         if (builder.getColorAttachmentInfo() != null) {
-            builder.getColorAttachmentInfo().setLoadOp(0).setFinalLayout(5);
-         }
-         if (hasDepthImage) {
-            builder.getDepthAttachmentInfo().setOps(0, 0);
-         }
-
-         this.renderPass = builder.build();
+         this.framebuffer = target.framebuffer;
+         this.renderPass = target.renderPass;
          this.needsUpdate = false;
       }
+   }
+
+   private static Target createTarget(VulkanImage[] slots, VulkanImage first, VulkanImage depthImage) {
+      Framebuffer framebuffer = Framebuffer.builder(first, depthImage).setColorSlots(slots).build();
+      RenderPass.Builder builder = RenderPass.builder(framebuffer);
+      if (builder.getColorAttachmentInfo() != null) {
+         builder.getColorAttachmentInfo().setLoadOp(0).setFinalLayout(5);
+      }
+
+      if (depthImage != null) {
+         builder.getDepthAttachmentInfo().setOps(0, 0);
+      }
+
+      return new Target(framebuffer, builder.build());
+   }
+
+   private void forget(VulkanImage previous, VulkanImage replacement) {
+      if (previous == null || previous == replacement) {
+         return;
+      }
+
+      this.targets.entrySet().removeIf(entry -> {
+         if (!entry.getKey().contains(previous)) {
+            return false;
+         }
+
+         entry.getValue().destroy(false);
+         return true;
+      });
    }
 
    public Framebuffer getFramebuffer() {
@@ -399,12 +446,12 @@ public class VkGlFramebuffer {
       return this.renderPass;
    }
 
-   void cleanUp(boolean freeAttachments) {
-      if (this.framebuffer != null) {
-         this.framebuffer.cleanUp(freeAttachments);
-         this.renderPass.cleanUp();
+   public void cleanUp(boolean freeAttachments) {
+      for (Target target : this.targets.values()) {
+         target.destroy(freeAttachments && target.framebuffer == this.framebuffer);
       }
 
+      this.targets.clear();
       this.framebuffer = null;
       this.renderPass = null;
    }

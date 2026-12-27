@@ -23,7 +23,7 @@ public final class VkDebug {
     private VkDebug() {
     }
 
-    static long install(VkInstance instance) {
+    public static long install(VkInstance instance) {
         callback = VkDebugUtilsMessengerCallbackEXT.create((severity, types, pCallbackData, pUserData) -> {
             VkDebugUtilsMessengerCallbackDataEXT data = VkDebugUtilsMessengerCallbackDataEXT.create(pCallbackData);
             String message = data.pMessageString();
@@ -62,7 +62,7 @@ public final class VkDebug {
         }
     }
 
-    static void remove(VkInstance instance, long messenger) {
+    public static void remove(VkInstance instance, long messenger) {
         EXTDebugUtils.vkDestroyDebugUtilsMessengerEXT(instance, messenger, null);
         if (callback != null) {
             callback.free();

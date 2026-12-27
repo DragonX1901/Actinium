@@ -219,6 +219,10 @@ public class DescriptorSets {
       }
    }
 
+   private static long bindingKey(UBO ubo, Buffer buffer) {
+      return ubo.useGlobalBuffer() ? buffer.getId() : buffer.getId() * 31L + ubo.getSize();
+   }
+
    private boolean needsUpdate(UniformBuffer uniformBuffer) {
       boolean changed = this.currentIdx == -1;
       for (int j = 0; j < this.pipeline.imageDescriptors.size(); j++) {
@@ -254,8 +258,8 @@ public class DescriptorSets {
             uniformBufferI = uniformBuffer;
          }
 
-         this.currentBuffers[j] = uniformBufferI.getId();
-         if (!changed && this.boundUBs[j] != uniformBufferI.getId()) {
+         this.currentBuffers[j] = bindingKey(ubo, uniformBufferI);
+         if (!changed && this.boundUBs[j] != this.currentBuffers[j]) {
             changed = true;
          }
       }
@@ -340,9 +344,9 @@ public class DescriptorSets {
 
          for (UBO ubo : this.pipeline.getBuffers()) {
             Buffer ub = ubo.getBufferSlice().getBuffer();
-            this.boundUBs[i] = ub.getId();
+            this.boundUBs[i] = bindingKey(ubo, ub);
             bufferInfos[i] = VkDescriptorBufferInfo.calloc(1, stack);
-            bufferInfos[i].buffer(this.boundUBs[i]);
+            bufferInfos[i].buffer(ub.getId());
             bufferInfos[i].range(ubo.getSize());
             VkWriteDescriptorSet descriptorWrite = (VkWriteDescriptorSet)descriptorWrites.get(i);
             descriptorWrite.sType$Default();

@@ -3,7 +3,7 @@ package net.vulkanmod.render.chunk.build.task;
 import net.actinium.perf.SpriteActivity;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.client.renderer.chunk.VisGraph;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.BlockPos.MutableBlockPos;
@@ -27,6 +27,8 @@ import org.joml.Vector3d;
 import org.joml.Vector3f;
 
 public class BuildTask extends ChunkTask {
+   private static volatile SectionCompiler vanillaCompiler;
+
    @Nullable
    protected RenderRegion region;
 
@@ -156,13 +158,22 @@ public class BuildTask extends ChunkTask {
       return TerrainRenderType.getRemapped(renderType);
    }
 
-   private <E extends BlockEntity> void handleBlockEntity(CompileResult compileResult, E blockEntity) {
-      BlockEntityRenderer<E> blockEntityRenderer = Minecraft.getInstance().getBlockEntityRenderDispatcher().getRenderer(blockEntity);
-      if (blockEntityRenderer != null) {
-         compileResult.blockEntities.add(blockEntity);
-         if (blockEntityRenderer.shouldRenderOffScreen(blockEntity)) {
-            compileResult.globalBlockEntities.add(blockEntity);
-         }
+   private void handleBlockEntity(CompileResult compileResult, BlockEntity blockEntity) {
+      SectionCompiler.Results results = new SectionCompiler.Results();
+      sectionCompiler().handleBlockEntity(results, blockEntity);
+      compileResult.blockEntities.addAll(results.blockEntities);
+      compileResult.blockEntities.addAll(results.globalBlockEntities);
+      compileResult.globalBlockEntities.addAll(results.globalBlockEntities);
+   }
+
+   private static SectionCompiler sectionCompiler() {
+      SectionCompiler compiler = vanillaCompiler;
+      if (compiler == null) {
+         Minecraft minecraft = Minecraft.getInstance();
+         compiler = new SectionCompiler(minecraft.getBlockRenderer(), minecraft.getBlockEntityRenderDispatcher());
+         vanillaCompiler = compiler;
       }
+
+      return compiler;
    }
 }

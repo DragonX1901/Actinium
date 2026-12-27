@@ -79,9 +79,4 @@ public abstract class GameRendererMixin {
       rendertypeGuiShader = positionColorShader;
       rendertypeGuiOverlayShader = positionColorShader;
    }
-
-   @Overwrite
-   public float getDepthFar() {
-      return Float.POSITIVE_INFINITY;
-   }
 }

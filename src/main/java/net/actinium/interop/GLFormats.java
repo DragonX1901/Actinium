@@ -119,6 +119,22 @@ public final class GLFormats {
         };
     }
 
+    public static int toSizedFormat(int vkFormat) {
+        return switch (vkFormat) {
+            case VK10.VK_FORMAT_R8G8B8A8_UNORM, VK10.VK_FORMAT_B8G8R8A8_UNORM -> GL_RGBA8;
+            case VK10.VK_FORMAT_R16_UNORM -> GL_R16;
+            case VK10.VK_FORMAT_R16G16_UNORM -> GL_RG16;
+            case VK10.VK_FORMAT_R16G16B16A16_UNORM -> GL_RGBA16;
+            case VK10.VK_FORMAT_R16_SFLOAT -> GL_R16F;
+            case VK10.VK_FORMAT_R16G16_SFLOAT -> GL_RG16F;
+            case VK10.VK_FORMAT_R16G16B16A16_SFLOAT -> GL_RGBA16F;
+            case VK10.VK_FORMAT_R32_SFLOAT -> GL_R32F;
+            case VK10.VK_FORMAT_R32G32_SFLOAT -> GL_RG32F;
+            case VK10.VK_FORMAT_R32G32B32A32_SFLOAT -> GL_RGBA32F;
+            default -> 0;
+        };
+    }
+
     private static final int GL_RG = 0x8227;
     private static final int GL_DEPTH_COMPONENT = 0x1902;
 

@@ -47,7 +47,7 @@ public class GraphicsPipeline extends Pipeline {
       this.pushConstants = builder.pushConstants;
       this.vertexFormat = builder.vertexFormat;
       this.vertexInputDescription = builder.rawVertexLocations != null
-         ? new GraphicsPipeline.VertexInputDescription(builder.rawVertexStride, builder.rawVertexLocations, builder.rawVertexFormats, builder.rawVertexOffsets)
+         ? new GraphicsPipeline.VertexInputDescription(builder)
          : new GraphicsPipeline.VertexInputDescription(this.vertexFormat);
       this.createDescriptorSetLayout();
       this.createPipelineLayout();
@@ -365,12 +365,17 @@ public class GraphicsPipeline extends Pipeline {
          }
       }
 
-      VertexInputDescription(int stride, int[] locations, int[] formats, int[] offsets) {
-         this.bindingDescriptions = VkVertexInputBindingDescription.calloc(1);
-         this.bindingDescriptions.get(0).binding(0).stride(stride).inputRate(0);
+      VertexInputDescription(Pipeline.Builder builder) {
+         int[] locations = builder.rawVertexLocations;
+         this.bindingDescriptions = VkVertexInputBindingDescription.calloc(builder.rawInstanceStride > 0 ? 2 : 1);
+         this.bindingDescriptions.get(0).binding(0).stride(builder.rawVertexStride).inputRate(0);
+         if (builder.rawInstanceStride > 0) {
+            this.bindingDescriptions.get(1).binding(1).stride(builder.rawInstanceStride).inputRate(1);
+         }
+
          this.attributeDescriptions = VkVertexInputAttributeDescription.calloc(locations.length);
          for (int i = 0; i < locations.length; i++) {
-            this.attributeDescriptions.get(i).binding(0).location(locations[i]).format(formats[i]).offset(offsets[i]);
+            this.attributeDescriptions.get(i).binding(builder.rawPerInstance[i] ? 1 : 0).location(locations[i]).format(builder.rawVertexFormats[i]).offset(builder.rawVertexOffsets[i]);
          }
       }
 

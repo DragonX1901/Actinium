@@ -220,10 +220,7 @@ public final class VulkanModTextures {
             if (framebuffer == null) {
                 return true;
             }
-            Object inner = innerFramebuffer.get(framebuffer);
-            if (inner != null) {
-                cleanUp.invoke(inner, false);
-            }
+            ((net.vulkanmod.gl.VkGlFramebuffer) framebuffer).cleanUp(false);
             recordFree(colorAttachment.get(framebuffer), "detached by glDeleteFramebuffers " + id);
             recordFree(depthAttachment.get(framebuffer), "detached by glDeleteFramebuffers " + id);
             detached++;

@@ -74,6 +74,8 @@ public class Renderer {
    private ArrayList<Long> inFlightFences;
    private List<CommandPool.CommandBuffer> transferCbs;
    private Framebuffer boundFramebuffer;
+   private VulkanImage readableDepth;
+   private long readableDepthSegment;
    private RenderPass boundRenderPass;
    private static int currentFrame = 0;
    private static int imageIndex = 0;
@@ -835,6 +837,9 @@ public class Renderer {
       }
 
       this.lastGraphicsPipeline = pipeline;
+      if (VRenderSystem.depthTest && VRenderSystem.depthMask) {
+         this.readableDepth = null;
+      }
    }
 
    public void clearDrawPipeline() {
@@ -889,6 +894,33 @@ public class Renderer {
 
    public void setBoundFramebuffer(Framebuffer framebuffer) {
       this.boundFramebuffer = framebuffer;
+   }
+
+   public boolean isAttached(VulkanImage image) {
+      if (this.boundFramebuffer == null) {
+         return false;
+      }
+
+      if (this.boundFramebuffer.getDepthAttachment() == image) {
+         return true;
+      }
+
+      for (VulkanImage slot : this.boundFramebuffer.getColorSlots()) {
+         if (slot == image) {
+            return true;
+         }
+      }
+
+      return false;
+   }
+
+   public boolean isDepthReadable(VulkanImage image) {
+      return VRenderSystem.depthTest && VRenderSystem.depthMask || this.readableDepth == image && this.readableDepthSegment == this.frameSegment;
+   }
+
+   public void markDepthReadable(VulkanImage image) {
+      this.readableDepth = this.isAttached(image) ? image : null;
+      this.readableDepthSegment = this.frameSegment;
    }
 
    public Framebuffer getBoundFramebuffer() {

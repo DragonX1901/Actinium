@@ -11,7 +11,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.function.IntFunction;
 import java.util.Set;
 import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.actinium.core.GlslPatcher;
@@ -46,6 +45,9 @@ public final class GlProgramConverter {
    private static final int ELEMENT_MASK = (1 << ELEMENT_BITS) - 1;
    private static final int STAGES = 63;
    private static final int TEXTURE_UNITS = 12;
+   private static final int GL_UNSIGNED_SHORT = 0x1403;
+   private static final int GL_UNSIGNED_INT = 0x1405;
+   private static ByteBuffer instanceScratch;
 
    private final int programId;
    private final GlslTranslator translation;
@@ -658,42 +660,113 @@ public final class GlProgramConverter {
    }
 
    public void drawArrays(VkGlVertexArray array, int mode, int first, int count, int instances) {
-      this.drawInstances(array, instances, instance -> GlVertexPacker.packArrays(array, mode, first, count, instance));
-   }
-
-   public void drawElements(VkGlVertexArray array, int mode, int count, int type, long indices, int baseVertex, int instances) {
-      this.drawInstances(array, instances, instance -> GlVertexPacker.pack(array, mode, count, type, indices, baseVertex, instance));
-   }
-
-   private void drawInstances(VkGlVertexArray array, int instances, IntFunction<GlVertexPacker.Packed> packer) {
       if (this.closed) {
          return;
       }
 
-      if (instances == 1 || !array.hasInstancedAttributes()) {
-         this.drawPacked(packer.apply(0), instances, 0);
-         return;
+      if (isList(mode)) {
+         int vertices = count - count % verticesPerPrimitive(mode);
+         GlVertexPacker.Layout layout = GlVertexPacker.layout(array, first + count - 1, instances);
+         GlVertexCache.Entry cached = GlVertexCache.find(array, layout);
+         if (cached != null && vertices > 0 && first + vertices <= cached.vertexCount() && this.prepare(layout, mode)) {
+            Renderer.getDrawer().drawCached(cached.vertices(), instanceData(array, layout, instances), instances, first, vertices);
+            return;
+         }
       }
 
-      for (int instance = 0; instance < instances; instance++) {
-         this.drawPacked(packer.apply(instance), 1, instance);
+      this.drawPacked(array, GlVertexPacker.sequence(mode, first, count), instances);
+   }
+
+   public void drawElements(VkGlVertexArray array, int mode, int count, int type, long indices, int baseVertex, int instances) {
+      if (!this.closed && !this.drawCachedElements(array, mode, count, type, indices, baseVertex, instances)) {
+         this.drawPacked(array, GlVertexPacker.elements(array, mode, count, type, indices, baseVertex), instances);
       }
    }
 
-   private void drawPacked(GlVertexPacker.Packed packed, int instances, int firstInstance) {
-      if (packed == null) {
+   private boolean drawCachedElements(VkGlVertexArray array, int mode, int count, int type, long offset, int baseVertex, int instances) {
+      VkGlBuffer elements = array.elementArray();
+      int indexSize = type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
+      int indexCount = isList(mode) ? count - count % verticesPerPrimitive(mode) : 0;
+      if (elements == null || indexSize == 0 || indexCount == 0 || baseVertex < 0 || offset < 0L || offset % indexSize != 0
+         || offset + (long)count * indexSize > elements.size()) {
+         return false;
+      }
+
+      long last = (long)elements.largestIndex(type, offset, indexCount) + baseVertex;
+      if (last >= Integer.MAX_VALUE) {
+         return false;
+      }
+
+      GlVertexPacker.Layout layout = GlVertexPacker.layout(array, (int)last, instances);
+      GlVertexCache.Entry cached = GlVertexCache.find(array, layout);
+      if (cached == null || last >= cached.vertexCount() || !this.prepare(layout, mode)) {
+         return false;
+      }
+
+      Renderer.getDrawer().drawCachedIndexed(cached.vertices(), instanceData(array, layout, instances), instances,
+         elements.gpuStorage(), offset, indexSize == 4, indexCount, baseVertex);
+      return true;
+   }
+
+   private void drawPacked(VkGlVertexArray array, GlVertexPacker.Indices indices, int instances) {
+      if (this.closed || indices == null) {
          return;
       }
 
-      try {
-         GraphicsPipeline pipeline = this.pipeline(packed.key(), null, packed);
-         if (pipeline != null && this.bindPipeline(pipeline, packed.topology())) {
-            Renderer.getDrawer().drawRaw(packed.vertices(), packed.vertexBytes(), packed.indices(), packed.indexCount(), packed.wideIndices(),
-               instances, firstInstance);
-         }
-      } finally {
-         packed.free();
+      GlVertexPacker.Layout layout = GlVertexPacker.layout(array, indices.max(), instances);
+      int first = this.translation.usesVertexId() ? 0 : indices.min();
+      int count = indices.max() - first + 1;
+      if (!this.prepare(layout, indices.topology())) {
+         return;
       }
+
+      ByteBuffer vertices = MemoryUtil.memCalloc(count, layout.stride());
+      boolean wide = count > 65535;
+      ByteBuffer indexData = MemoryUtil.memAlloc(indices.data().length * (wide ? 4 : 2));
+      try {
+         GlVertexPacker.writeVertices(array, layout, first, count, MemoryUtil.memAddress(vertices));
+         for (int i = 0; i < indices.data().length; i++) {
+            if (wide) {
+               indexData.putInt(i * 4, indices.data()[i] - first);
+            } else {
+               indexData.putShort(i * 2, (short)(indices.data()[i] - first));
+            }
+         }
+
+         Renderer.getDrawer().drawRaw(vertices, vertices.capacity(), instanceData(array, layout, instances), instances, indexData, indices.data().length, wide);
+      } finally {
+         MemoryUtil.memFree(vertices);
+         MemoryUtil.memFree(indexData);
+      }
+   }
+
+   private boolean prepare(GlVertexPacker.Layout layout, int topology) {
+      GraphicsPipeline pipeline = this.pipeline(layout.key(), null, layout);
+      return pipeline != null && this.bindPipeline(pipeline, topology);
+   }
+
+   private static ByteBuffer instanceData(VkGlVertexArray array, GlVertexPacker.Layout layout, int instances) {
+      if (layout.instanceStride() == 0) {
+         return null;
+      }
+
+      int size = instances * layout.instanceStride();
+      if (instanceScratch == null || instanceScratch.capacity() < size) {
+         MemoryUtil.memFree(instanceScratch);
+         instanceScratch = MemoryUtil.memAlloc(size * 2);
+      }
+
+      instanceScratch.limit(size);
+      GlVertexPacker.writeInstances(array, layout, instances, MemoryUtil.memAddress0(instanceScratch));
+      return instanceScratch;
+   }
+
+   private static boolean isList(int mode) {
+      return mode == GlVertexPacker.GL_POINTS || mode == GlVertexPacker.GL_LINES || mode == GlVertexPacker.GL_TRIANGLES;
+   }
+
+   private static int verticesPerPrimitive(int mode) {
+      return mode == GlVertexPacker.GL_TRIANGLES ? 3 : mode == GlVertexPacker.GL_LINES ? 2 : 1;
    }
 
    private boolean bindPipeline(GraphicsPipeline pipeline, int topology) {
@@ -748,7 +821,7 @@ public final class GlProgramConverter {
       return true;
    }
 
-   private GraphicsPipeline pipeline(Object key, VertexFormat format, GlVertexPacker.Packed raw) {
+   private GraphicsPipeline pipeline(Object key, VertexFormat format, GlVertexPacker.Layout raw) {
       GraphicsPipeline pipeline = this.pipelines.get(key);
       if (pipeline != null || this.failedLayouts.contains(key)) {
          return pipeline;
@@ -759,7 +832,7 @@ public final class GlProgramConverter {
       try {
          Pipeline.Builder builder = new Pipeline.Builder(format, "gl_program_" + this.programId);
          if (raw != null) {
-            builder.setRawVertexInput(raw.stride(), raw.locations(), raw.formats(), raw.offsets());
+            builder.setRawVertexInput(raw.stride(), raw.instanceStride(), raw.locations(), raw.formats(), raw.offsets(), raw.perInstance());
          }
          List<UBO> buffers = new ArrayList<>();
          if (this.legacyData != null) {

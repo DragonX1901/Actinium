@@ -28,7 +28,8 @@ public final class GlBufferDescriptor extends UBO {
    public void attach(int bindingPoint) {
       GlIndexedBuffers.Binding binding = GlIndexedBuffers.get(this.target, bindingPoint);
       VkGlBuffer glBuffer = binding != null ? VkGlBuffer.getBuffer(binding.buffer()) : null;
-      Buffer buffer = glBuffer != null ? glBuffer.vulkanStorage() : null;
+      boolean uniform = this.target == GlIndexedBuffers.GL_UNIFORM_BUFFER;
+      Buffer buffer = glBuffer == null ? null : uniform ? glBuffer.gpuStorage() : glBuffer.vulkanStorage();
       if (buffer == null) {
          this.point(GlIndexedBuffers.dummy(), 0, GlIndexedBuffers.dummySize());
          return;

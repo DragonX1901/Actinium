@@ -45,7 +45,7 @@ public class MTextureUtil {
             .setClamp(false)
             .createVulkanImage();
          glTexture.setVulkanImage(image);
-         VTextureSelector.bindTexture(image);
+         VTextureSelector.bindTexture(VkGlTexture.getActiveTexture(), image);
       }
    }
 

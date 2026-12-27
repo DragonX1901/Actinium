@@ -126,6 +126,7 @@ public final class GlslTranslator {
    private final Map<LegacyUniform, Integer> legacyOffsets = new HashMap<>();
    private final Map<Integer, Integer> nextAtomicOffset = new HashMap<>();
    private int uniformBlockSize;
+   private boolean vertexIdUsed;
    private int legacyBlockSize;
    private int samplerBindings;
    private int legacyBinding = -1;
@@ -248,6 +249,10 @@ public final class GlslTranslator {
 
    public int legacyOffset(LegacyUniform uniform) {
       return this.legacyOffsets.getOrDefault(uniform, -1);
+   }
+
+   public boolean usesVertexId() {
+      return this.vertexIdUsed;
    }
 
    public int uniformBlockSize() {
@@ -2095,6 +2100,7 @@ public final class GlslTranslator {
       private String builtinReplacement(String name) {
          switch (name) {
             case "gl_VertexID":
+               GlslTranslator.this.vertexIdUsed = true;
                return "gl_VertexIndex";
             case "gl_InstanceID":
                return "gl_InstanceIndex";

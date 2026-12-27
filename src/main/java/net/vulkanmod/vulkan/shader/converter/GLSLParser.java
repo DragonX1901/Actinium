@@ -1,6 +1,7 @@
 package net.vulkanmod.vulkan.shader.converter;
 
 import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -105,6 +106,9 @@ public class GLSLParser {
          if (index >= 0) {
             attribute.setLocation(index);
             used.add(index);
+            if (attribute.type.equals("vec2") && attribute.arraySize == 0 && suppliesIntegers(this.vertexFormat.getElements().get(index))) {
+               attribute.convertFrom("ivec2");
+            }
          }
       }
 
@@ -126,6 +130,10 @@ public class GLSLParser {
             next += attribute.slotCount();
          }
       }
+   }
+
+   private static boolean suppliesIntegers(VertexFormatElement element) {
+      return element.usage() == VertexFormatElement.Usage.UV && element.type() == VertexFormatElement.Type.SHORT;
    }
 
    private Token current() {

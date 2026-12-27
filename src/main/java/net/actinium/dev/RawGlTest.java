@@ -1,10 +1,12 @@
 package net.actinium.dev;
 
+import net.actinium.ActiniumMixinPlugin;
 import com.mojang.blaze3d.vertex.BufferUploader;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL15;
@@ -13,6 +15,8 @@ import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL32;
 import org.lwjgl.opengl.GL33;
+import org.lwjgl.opengl.GL43;
+import org.lwjgl.opengl.GL45;
 import org.lwjgl.system.MemoryStack;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,6 +75,53 @@ final class RawGlTest {
       void main() { fragColor = texture(image, vUv); }
       """;
 
+   private static final String FULLSCREEN_VERTEX = """
+      #version 330
+      void main() {
+          vec2 corners[3] = vec2[3](vec2(-1, -1), vec2(3, -1), vec2(-1, 3));
+          gl_Position = vec4(corners[gl_VertexID], 0, 1);
+      }
+      """;
+   private static final String RANGE_FRAGMENT = """
+      #version 330
+      uniform vec2 range;
+      out vec2 result;
+      void main() { result = range; }
+      """;
+   private static final String LAYERS_FRAGMENT = """
+      #version 330
+      uniform sampler2DArray layers;
+      out vec4 first;
+      out vec4 second;
+      float stored() { return texelFetch(layers, ivec3(gl_FragCoord.xy, 0), 0).r; }
+      void main() { first = vec4(4.0, -2.0, 0.0, 1.0); second = vec4(0.5, 0.0, 9.0, 1.0); }
+      """;
+   private static final String RESOLVE_FRAGMENT = """
+      #version 330
+      uniform sampler2D range;
+      uniform sampler2DArray layers;
+      out vec4 fragColor;
+      void main() {
+          ivec2 at = ivec2(gl_FragCoord.xy);
+          bool ranged = texelFetch(range, at, 0).rg == vec2(-5.0, 7.0);
+          bool first = texelFetch(layers, ivec3(at, 0), 0) == vec4(8.0, -4.0, 0.0, 2.0);
+          bool second = texelFetch(layers, ivec3(at, 1), 0) == vec4(1.0, 0.0, 18.0, 2.0);
+          fragColor = vec4(ranged ? 1.0 : 0.0, first ? 1.0 : 0.0, second ? 1.0 : 0.0, 1.0);
+      }
+      """;
+   private static final String BUFFER_FRAGMENT = """
+      #version 330
+      uniform samplerBuffer values;
+      out vec4 fragColor;
+      void main() { fragColor = texelFetch(values, 1); }
+      """;
+   private static final String VERTEX_ID_VERTEX = """
+      #version 330
+      layout(location = 0) in vec2 aPos;
+      out vec4 vColor;
+      void main() { gl_Position = vec4(aPos, 0.0, 1.0); vColor = gl_VertexID >= 4 ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0); }
+      """;
+
    private static int passed;
    private static int checks;
    private static int flat;
@@ -106,6 +157,12 @@ final class RawGlTest {
       instancing();
       baseVertex();
       copies(framebuffer);
+      bufferUpdates();
+      textureBuffer();
+      if (!ActiniumMixinPlugin.rendererMode()) {
+         directAccess();
+      }
+      floatTargets(framebuffer);
 
       GL30.glBindVertexArray(0);
       GL20.glUseProgram(0);
@@ -243,6 +300,11 @@ final class RawGlTest {
       colour(0.0F, 1.0F, 0.0F, 1.0F, 0.0F);
       GL32.glDrawElementsBaseVertex(GL11.GL_TRIANGLES, 6, GL11.GL_UNSIGNED_SHORT, 0L, 4);
       checkPixel("base vertex", 8, 8, GREEN);
+
+      reset();
+      GL20.glUseProgram(program(VERTEX_ID_VERTEX, FRAGMENT));
+      GL32.glDrawElementsBaseVertex(GL11.GL_TRIANGLES, 6, GL11.GL_UNSIGNED_SHORT, 0L, 4);
+      checkPixel("vertex id counts from the base vertex", 8, 8, GREEN);
    }
 
    private static void copies(int framebuffer) {
@@ -265,6 +327,151 @@ final class RawGlTest {
       checkPixel("copied texture bottom", 8, 2, RED);
       checkPixel("copied texture top", 8, 13, 0);
       GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+   }
+
+   private static void bufferUpdates() {
+      reset();
+      GL30.glBindVertexArray(GL30.glGenVertexArrays());
+      int vertices = GL15.glGenBuffers();
+      GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vertices);
+      GL15.glBufferData(GL15.GL_ARRAY_BUFFER, strip(-1, -1, 0, 1), GL15.GL_DYNAMIC_DRAW);
+      GL20.glEnableVertexAttribArray(0);
+      GL20.glVertexAttribPointer(0, 2, GL11.GL_FLOAT, false, 8, 0L);
+      colour(1.0F, 0.0F, 0.0F, 1.0F, 0.0F);
+      GL11.glDrawArrays(GL11.GL_TRIANGLE_STRIP, 0, 4);
+      GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0L, strip(0, -1, 1, 0));
+      colour(0.0F, 1.0F, 0.0F, 1.0F, 0.0F);
+      GL11.glDrawArrays(GL11.GL_TRIANGLE_STRIP, 0, 4);
+      int source = GL15.glGenBuffers();
+      GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, source);
+      GL15.glBufferData(GL31.GL_COPY_READ_BUFFER, strip(0, 0, 1, 1), GL15.GL_STATIC_DRAW);
+      GL31.glCopyBufferSubData(GL31.GL_COPY_READ_BUFFER, GL15.GL_ARRAY_BUFFER, 0L, 0L, 32L);
+      colour(0.0F, 0.0F, 1.0F, 1.0F, 0.0F);
+      GL11.glDrawArrays(GL11.GL_TRIANGLE_STRIP, 0, 4);
+      checkPixel("buffer before an update", 3, 8, RED);
+      checkPixel("buffer after an update", 12, 3, GREEN);
+      checkPixel("buffer after a copy", 12, 12, BLUE);
+   }
+
+   private static void textureBuffer() {
+      reset();
+      int program = program(TEXTURED_VERTEX, BUFFER_FRAGMENT);
+      int buffer = GL15.glGenBuffers();
+      GL15.glBindBuffer(GL31.GL_TEXTURE_BUFFER, buffer);
+      GL15.glBufferData(GL31.GL_TEXTURE_BUFFER, new float[]{0, 0, 0, 0, 1, 0, 0, 1}, GL15.GL_DYNAMIC_DRAW);
+      GL13.glActiveTexture(GL13.GL_TEXTURE0);
+      GL11.glBindTexture(GL31.GL_TEXTURE_BUFFER, GL11.glGenTextures());
+      GL31.glTexBuffer(GL31.GL_TEXTURE_BUFFER, GL30.GL_RGBA32F, buffer);
+      GL20.glUseProgram(program);
+      GL20.glUniform1i(GL20.glGetUniformLocation(program, "values"), 0);
+      GL30.glBindVertexArray(quad);
+      GL11.glViewport(0, 0, SIZE / 2, SIZE);
+      GL11.glDrawArrays(GL11.GL_TRIANGLE_STRIP, 0, 4);
+      GL15.glBufferSubData(GL31.GL_TEXTURE_BUFFER, 16L, new float[]{0, 1, 0, 1});
+      GL11.glViewport(SIZE / 2, 0, SIZE / 2, SIZE);
+      GL11.glDrawArrays(GL11.GL_TRIANGLE_STRIP, 0, 4);
+      GL11.glViewport(0, 0, SIZE, SIZE);
+      checkPixel("texture buffer", 3, 8, RED);
+      checkPixel("texture buffer after an update", 12, 8, GREEN);
+      GL11.glBindTexture(GL31.GL_TEXTURE_BUFFER, 0);
+   }
+
+   private static void directAccess() {
+      reset();
+      int vertices = GL45.glCreateBuffers();
+      GL45.glNamedBufferData(vertices, strip(-1, -1, 1, 1), GL15.GL_STATIC_DRAW);
+      int instances = GL45.glCreateBuffers();
+      GL45.glNamedBufferData(instances, 48L, GL15.GL_DYNAMIC_DRAW);
+      GL45.glNamedBufferSubData(instances, 0L, new float[]{-0.5F, 0, 1, 0, 0, 1, 0.5F, 0, 0, 1, 0, 1});
+      int elements = GL45.glCreateBuffers();
+      GL45.glNamedBufferData(elements, new int[]{0, 1, 2, 2, 1, 3}, GL15.GL_STATIC_DRAW);
+      int array = GL45.glCreateVertexArrays();
+      GL45.glVertexArrayVertexBuffer(array, 0, vertices, 0L, 8);
+      GL45.glVertexArrayVertexBuffer(array, 3, instances, 0L, 24);
+      GL45.glVertexArrayBindingDivisor(array, 3, 1);
+      GL45.glVertexArrayElementBuffer(array, elements);
+      int[][] attributes = {{0, 0, 2, 0}, {1, 3, 2, 0}, {2, 3, 4, 8}};
+      for (int[] attribute : attributes) {
+         GL45.glEnableVertexArrayAttrib(array, attribute[0]);
+         GL45.glVertexArrayAttribBinding(array, attribute[0], attribute[1]);
+         GL45.glVertexArrayAttribFormat(array, attribute[0], attribute[2], GL11.GL_FLOAT, false, attribute[3]);
+      }
+      GL20.glUseProgram(program(INSTANCED_VERTEX, FRAGMENT));
+      GL30.glBindVertexArray(array);
+      GL31.glDrawElementsInstanced(GL11.GL_TRIANGLES, 6, GL11.GL_UNSIGNED_INT, 0L, 2);
+      checkPixel("direct access first instance", 3, 8, RED);
+      checkPixel("direct access second instance", 12, 8, GREEN);
+      GL43.glBindVertexBuffer(3, instances, 24L, 24);
+      GL31.glDrawElementsInstanced(GL11.GL_TRIANGLES, 6, GL11.GL_UNSIGNED_INT, 0L, 1);
+      checkPixel("rebound vertex buffer offset", 12, 8, GREEN);
+      GL45.glCopyNamedBufferSubData(vertices, instances, 0L, 0L, 8L);
+      try (MemoryStack stack = MemoryStack.stackPush()) {
+         FloatBuffer copied = stack.callocFloat(2);
+         GL45.glGetNamedBufferSubData(instances, 0L, copied);
+         check("named buffer copy", -1, copied.get(0) == -1.0F && copied.get(1) == -1.0F ? -1 : 0);
+      }
+   }
+
+   private static void floatTargets(int framebuffer) {
+      GL13.glActiveTexture(GL13.GL_TEXTURE0);
+      int range = texture();
+      GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RG32F, SIZE, SIZE, 0, GL30.GL_RG, GL11.GL_BYTE, (ByteBuffer)null);
+      check("float texture format", GL30.GL_RG32F, GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_INTERNAL_FORMAT));
+      GL13.glActiveTexture(GL13.GL_TEXTURE1);
+      int layers = GL11.glGenTextures();
+      GL11.glBindTexture(GL30.GL_TEXTURE_2D_ARRAY, layers);
+      GL12.glTexImage3D(GL30.GL_TEXTURE_2D_ARRAY, 0, GL30.GL_RGBA16F, SIZE, SIZE, 2, 0, GL11.GL_RGBA, GL11.GL_BYTE, (ByteBuffer)null);
+      GL11.glTexParameteri(GL30.GL_TEXTURE_2D_ARRAY, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+      GL11.glTexParameteri(GL30.GL_TEXTURE_2D_ARRAY, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+
+      int targets = GL30.glGenFramebuffers();
+      GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, targets);
+      GL32.glFramebufferTexture(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, range, 0);
+      GL30.glFramebufferTextureLayer(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT1, layers, 0, 0);
+      GL30.glFramebufferTextureLayer(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT2, layers, 0, 1);
+      GL30.glBindVertexArray(GL30.glGenVertexArrays());
+      GL11.glEnable(GL11.GL_BLEND);
+      GL11.glBlendFunc(GL11.GL_ONE, GL11.GL_ONE);
+
+      GL20.glDrawBuffers(GL30.GL_COLOR_ATTACHMENT0);
+      GL11.glViewport(0, 0, SIZE, SIZE);
+      GL11.glClearColor(-512.0F, -512.0F, -512.0F, -512.0F);
+      GL11.glClear(GL11.GL_COLOR_BUFFER_BIT);
+      GL14.glBlendEquation(GL14.GL_MAX);
+      int ranged = program(FULLSCREEN_VERTEX, RANGE_FRAGMENT);
+      GL20.glUseProgram(ranged);
+      GL20.glUniform2f(GL20.glGetUniformLocation(ranged, "range"), -5.0F, 3.0F);
+      GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+      GL20.glUniform2f(GL20.glGetUniformLocation(ranged, "range"), -9.0F, 7.0F);
+      GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+
+      GL20.glDrawBuffers(new int[]{GL30.GL_COLOR_ATTACHMENT1, GL30.GL_COLOR_ATTACHMENT2});
+      reset();
+      GL14.glBlendEquation(GL14.GL_FUNC_ADD);
+      int layered = program(FULLSCREEN_VERTEX, LAYERS_FRAGMENT);
+      GL20.glUseProgram(layered);
+      GL20.glUniform1i(GL20.glGetUniformLocation(layered, "layers"), 1);
+      GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+      GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+      GL11.glDisable(GL11.GL_BLEND);
+
+      GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
+      GL11.glViewport(0, 0, SIZE, SIZE);
+      reset();
+      int resolve = program(FULLSCREEN_VERTEX, RESOLVE_FRAGMENT);
+      GL20.glUseProgram(resolve);
+      GL20.glUniform1i(GL20.glGetUniformLocation(resolve, "range"), 0);
+      GL20.glUniform1i(GL20.glGetUniformLocation(resolve, "layers"), 1);
+      GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+      checkPixel("float, layered and multiple targets", 8, 8, -1);
+      GL11.glBindTexture(GL30.GL_TEXTURE_2D_ARRAY, 0);
+      GL13.glActiveTexture(GL13.GL_TEXTURE0);
+      GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+      GL30.glDeleteFramebuffers(targets);
+   }
+
+   private static float[] strip(float left, float bottom, float right, float top) {
+      return new float[]{left, bottom, left, top, right, bottom, right, top};
    }
 
    private static void reset() {

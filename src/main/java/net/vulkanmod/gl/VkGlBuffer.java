@@ -3,9 +3,15 @@ package net.vulkanmod.gl;
 import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import net.vulkanmod.vulkan.memory.buffer.Buffer;
 import org.lwjgl.system.MemoryUtil;
 
 public class VkGlBuffer {
+   private static final int IDLE_FRAMES = 240;
    private static int ID_COUNTER = 1;
    private static final Int2ReferenceOpenHashMap<VkGlBuffer> map = new Int2ReferenceOpenHashMap();
    private static int boundId = 0;
@@ -16,7 +22,13 @@ public class VkGlBuffer {
    int id;
    int target;
    ByteBuffer data;
-   net.vulkanmod.vulkan.memory.buffer.Buffer vulkan;
+   private final List<GlBufferCopy> copies = new ArrayList<>();
+   private GlBufferCopy current;
+   private GlBufferCopy pinned;
+   private boolean mapped;
+   private int version;
+   private int indexVersion = -1;
+   private final Map<IndexRange, Integer> largestIndices = new HashMap<>();
 
    public static int glGenBuffers() {
       int id = ID_COUNTER;
@@ -77,6 +89,7 @@ public class VkGlBuffer {
    }
 
    public static boolean glUnmapBuffer(int i) {
+      setMapped(i, false);
       return true;
    }
 
@@ -129,6 +142,7 @@ public class VkGlBuffer {
       }
 
       ByteBuffer data = pixelPackBufferBound.data;
+      pixelPackBufferBound.setMapped(pixelPackBufferBound.mapped);
       return data != null && pixels >= 0L && pixels + size <= data.capacity() ? MemoryUtil.memAddress0(data) + pixels : 0L;
    }
 
@@ -147,34 +161,172 @@ public class VkGlBuffer {
    }
 
    private void allocate(int size) {
-      boolean backed = this.vulkan != null;
-      if (this.data != null) {
+      this.version++;
+      if (this.pinned != null) {
          this.freeData();
+         this.pin(size, null);
+         return;
       }
 
-      if (backed) {
-         this.createVulkanStorage(size, null);
-      } else {
+      if (this.data == null || this.data.capacity() != size) {
+         if (this.data != null) {
+            MemoryUtil.memFree(this.data);
+         }
+
          this.data = MemoryUtil.memAlloc(size);
+         this.copies.removeIf(copy -> {
+            boolean unsuitable = copy.capacity < size || copy.capacity / 4 > Math.max(size, 1024);
+            if (unsuitable) {
+               copy.free();
+            }
+
+            return unsuitable;
+         });
+         if (!this.copies.contains(this.current)) {
+            this.current = null;
+         }
+      }
+
+      this.markDirty(0, size);
+   }
+
+   public void write(long offset, long source, long size) {
+      if (this.data == null || source == 0L || size <= 0L || offset < 0L || offset + size > this.data.capacity()) {
+         return;
+      }
+
+      MemoryUtil.memCopy(source, MemoryUtil.memAddress0(this.data) + offset, size);
+      this.version++;
+      this.markDirty((int)offset, (int)(offset + size));
+   }
+
+   public void store(long source, long size) {
+      this.allocate((int)size);
+      this.write(0L, source, size);
+   }
+
+   public void setMapped(boolean mapped) {
+      this.mapped = mapped;
+      this.version++;
+      this.markDirty(0, this.size());
+   }
+
+   public static void setMapped(int target, boolean mapped) {
+      VkGlBuffer buffer = map.get(boundId(target));
+      if (buffer != null) {
+         buffer.setMapped(mapped);
       }
    }
 
-   public net.vulkanmod.vulkan.memory.buffer.Buffer vulkanStorage() {
+   int largestIndex(int type, long offset, int count) {
+      if (this.indexVersion != this.version()) {
+         this.indexVersion = this.version;
+         this.largestIndices.clear();
+      }
+
+      return this.largestIndices.computeIfAbsent(new IndexRange(type, offset, count), range -> {
+         long address = this.address() + offset;
+         int largest = 0;
+         for (int i = 0; i < count; i++) {
+            int index = type == 0x1403 ? MemoryUtil.memGetShort(address + i * 2L) & 0xFFFF : MemoryUtil.memGetInt(address + i * 4L);
+            if (index < 0) {
+               return Integer.MAX_VALUE;
+            }
+
+            largest = Math.max(largest, index);
+         }
+
+         return largest;
+      });
+   }
+
+   private record IndexRange(int type, long offset, int count) {
+   }
+
+   private void markDirty(int from, int to) {
+      for (GlBufferCopy copy : this.copies) {
+         copy.markDirty(from, to);
+      }
+   }
+
+   int version() {
+      if (this.mapped) {
+         this.version++;
+      }
+
+      return this.version;
+   }
+
+   GlBufferCopy forReading() {
       if (this.data == null) {
          return null;
       }
 
-      if (this.vulkan == null) {
+      if (this.pinned != null) {
+         return this.pinned;
+      }
+
+      if (this.mapped) {
+         this.markDirty(0, this.size());
+      }
+
+      if (this.current == null || this.current.isDirty() && this.current.isInFlight()) {
+         this.current = this.idleCopy();
+      }
+
+      this.current.synchronize(this.address(), this.size());
+      this.current.markUsed();
+      return this.current;
+   }
+
+   private GlBufferCopy idleCopy() {
+      GlBufferCopy idle = null;
+      for (int i = this.copies.size() - 1; i >= 0; i--) {
+         GlBufferCopy copy = this.copies.get(i);
+         if (copy.isInFlight()) {
+            continue;
+         }
+
+         if (idle == null) {
+            idle = copy;
+         } else if (copy.idleFrames() > IDLE_FRAMES) {
+            copy.free();
+            this.copies.remove(i);
+         }
+      }
+
+      if (idle == null) {
+         idle = new GlBufferCopy("GlBuffer " + this.id, this.size());
+         idle.markDirty(0, this.size());
+         this.copies.add(idle);
+      }
+
+      return idle;
+   }
+
+   public Buffer gpuStorage() {
+      GlBufferCopy copy = this.forReading();
+      return copy != null ? copy.buffer : null;
+   }
+
+   GlBufferCopy forWriting() {
+      if (this.data != null && this.pinned == null) {
          ByteBuffer previous = this.data;
-         this.createVulkanStorage(previous.capacity(), previous);
+         this.freeCopies();
+         this.pin(previous.capacity(), previous);
          MemoryUtil.memFree(previous);
       }
 
-      return this.vulkan;
+      return this.pinned;
+   }
+
+   public Buffer vulkanStorage() {
+      GlBufferCopy copy = this.forWriting();
+      return copy != null ? copy.buffer : null;
    }
 
    public boolean isVulkanBacked() {
-      return this.vulkan != null;
+      return this.pinned != null;
    }
 
    public int getId() {
@@ -189,32 +341,35 @@ public class VkGlBuffer {
       return this.data == null ? 0 : this.data.capacity();
    }
 
-   private void createVulkanStorage(int size, ByteBuffer contents) {
-      net.vulkanmod.vulkan.memory.buffer.Buffer buffer = new net.vulkanmod.vulkan.memory.buffer.Buffer("GlBuffer " + this.id, 0x4 | 0x8 | 0x10 | 0x20, net.vulkanmod.vulkan.memory.MemoryTypes.HOST_MEM);
-      buffer.createBuffer(Math.max(size, 16));
-      ByteBuffer mapped = MemoryUtil.memByteBuffer(buffer.getDataPtr(), size);
+   private void pin(int size, ByteBuffer contents) {
+      GlBufferCopy copy = new GlBufferCopy("GlBuffer " + this.id, size);
+      long target = copy.buffer.getDataPtr();
       if (contents != null) {
-         MemoryUtil.memCopy(MemoryUtil.memAddress0(contents), buffer.getDataPtr(), Math.min(size, contents.capacity()));
+         MemoryUtil.memCopy(MemoryUtil.memAddress0(contents), target, Math.min(size, contents.capacity()));
       } else {
-         MemoryUtil.memSet(buffer.getDataPtr(), 0, size);
+         MemoryUtil.memSet(target, 0, size);
       }
 
-      this.vulkan = buffer;
-      this.data = mapped;
+      this.pinned = copy;
+      this.data = MemoryUtil.memByteBuffer(target, size);
    }
 
-   private ByteBuffer getData() {
-      return this.data;
+   private void freeCopies() {
+      this.copies.forEach(GlBufferCopy::free);
+      this.copies.clear();
+      this.current = null;
    }
 
    private void freeData() {
-      if (this.vulkan != null) {
-         this.vulkan.scheduleFree();
-         this.vulkan = null;
+      this.freeCopies();
+      if (this.pinned != null) {
+         this.pinned.free();
+         this.pinned = null;
       } else if (this.data != null) {
          MemoryUtil.memFree(this.data);
       }
 
       this.data = null;
+      this.version++;
    }
 }

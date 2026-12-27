@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.6.0-alpha
+
+**Create and Flywheel**
+- Flywheel now runs on Vulkan, so Create draws its gears, shafts, belts and contraptions in batches instead of one by one. With 4,000 spinning shafts on screen this went from about 37 to 52 fps on our test laptop
+- To go back to the old way, set `flywheelBackend = false` in `config/actinium-client.toml`
+
+**Mod support**
+- Textures that mods ask for in float or 16-bit formats keep that format; before, they were squeezed into 8 bits per colour, which broke transparency and HDR effects
+- Mods can create and fill buffers and vertex arrays with the newer OpenGL calls that skip binding
+- A buffer changed between two draws in the same frame now shows the right data in both
+- Block entities that mods hide or replace while a chunk is built are respected
+
+**Faster**
+- Meshes that mods draw through OpenGL are prepared once and reused, instead of being repacked for every draw
+- Switching a framebuffer between its images no longer rebuilds it, and no longer splits the frame
+
+**Fixed**
+- The far plane was infinite, which gave broken depth values in mods that read it. It now matches vanilla
+- A texture loaded while a mod was using another texture slot could crash that mod's renderer
+- Wrong light or overlay values in some mod shaders on some graphics cards
+
 ## 0.5.1-alpha
 
 **Fixed**

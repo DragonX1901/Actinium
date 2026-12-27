@@ -31,6 +31,9 @@ public final class GlTypedTexture extends TypedImage {
    private boolean linear = true;
    private boolean mipmapped;
    private boolean clamp;
+   private int texelBufferId;
+   private long texelOffset;
+   private long texelSize;
 
    private GlTypedTexture(int id, int target) {
       super(target);
@@ -114,7 +117,7 @@ public final class GlTypedTexture extends TypedImage {
 
    public static GlTypedTexture ensure(int target, int id) {
       GlTypedTexture texture = TEXTURES.get(id);
-      if (texture == null || texture.target != target && texture.image == 0L && texture.bufferView == 0L) {
+      if (texture == null || texture.target != target && texture.image == 0L && texture.texelBufferId == 0) {
          if (texture != null) {
             texture.free();
          }
@@ -157,11 +160,8 @@ public final class GlTypedTexture extends TypedImage {
 
    public static long bufferViewFor(int unit, char kind) {
       GlTypedTexture texture = bound(GL_TEXTURE_BUFFER, unit);
-      if (texture != null && texture.bufferView != 0L && kindOf(texture.vkFormat) == kind) {
-         return texture.bufferView;
-      }
-
-      return dummy(GL_TEXTURE_BUFFER, kind).bufferView;
+      long view = texture != null && kindOf(texture.vkFormat) == kind ? texture.texelView(false) : 0L;
+      return view != 0L ? view : dummy(GL_TEXTURE_BUFFER, kind).bufferView;
    }
 
    public static VulkanImage storageImage(int id, int target, char kind) {
@@ -176,11 +176,8 @@ public final class GlTypedTexture extends TypedImage {
 
    public static long storageBufferView(int id, char kind) {
       GlTypedTexture texture = id != 0 ? TEXTURES.get(id) : null;
-      if (texture != null && texture.target == GL_TEXTURE_BUFFER && texture.bufferView != 0L && kindOf(texture.vkFormat) == kind) {
-         return texture.bufferView;
-      }
-
-      return dummy(GL_TEXTURE_BUFFER, kind).bufferView;
+      long view = texture != null && texture.target == GL_TEXTURE_BUFFER && kindOf(texture.vkFormat) == kind ? texture.texelView(true) : 0L;
+      return view != 0L ? view : dummy(GL_TEXTURE_BUFFER, kind).bufferView;
    }
 
    private static GlTypedTexture dummy(int target, char kind) {
@@ -219,9 +216,24 @@ public final class GlTypedTexture extends TypedImage {
    }
 
    public void texBuffer(int internalFormat, int bufferId, long offset, long size) {
-      VkGlBuffer glBuffer = VkGlBuffer.getBuffer(bufferId);
-      net.vulkanmod.vulkan.memory.buffer.Buffer buffer = glBuffer != null ? glBuffer.vulkanStorage() : null;
-      this.texelBuffer(internalFormat, buffer != null ? buffer.getId() : 0L, glBuffer != null ? glBuffer.size() : 0L, offset, size);
+      this.vkFormat = vulkanFormat(internalFormat);
+      this.texelBufferId = bufferId;
+      this.texelOffset = offset;
+      this.texelSize = size;
+   }
+
+   private long texelView(boolean writable) {
+      VkGlBuffer glBuffer = VkGlBuffer.getBuffer(this.texelBufferId);
+      GlBufferCopy storage = glBuffer == null ? null : writable ? glBuffer.forWriting() : glBuffer.forReading();
+      if (storage == null) {
+         return 0L;
+      }
+
+      int texel = texelBytes(this.vkFormat);
+      long range = this.texelSize > 0L ? Math.min(this.texelSize, glBuffer.size() - this.texelOffset) : glBuffer.size() - this.texelOffset;
+      range = Math.min(range, Integer.toUnsignedLong(DeviceManager.deviceProperties.limits().maxTexelBufferElements()) * texel);
+      range -= range % texel;
+      return range > 0L ? storage.view(this.vkFormat, this.texelOffset, range) : 0L;
    }
 
    public void parameter(int name, int value) {

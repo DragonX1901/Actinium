@@ -197,12 +197,7 @@ final class GLShaderRoutes {
    }
 
    static void bufferSubData(int target, long offset, long size, long data) {
-      ByteBuffer storage = VkGlBuffer.boundData(target);
-      if (storage == null || data == 0L || offset < 0 || offset + size > storage.capacity()) {
-         return;
-      }
-
-      MemoryUtil.memCopy(data, MemoryUtil.memAddress0(storage) + offset, size);
+      namedBufferSubData(VkGlBuffer.boundId(target), offset, size, data);
    }
 
    static void bindBufferRange(int target, int index, int buffer, long offset, long size) {
@@ -257,8 +252,8 @@ final class GLShaderRoutes {
       };
    }
 
-   static void synchronizeForRead(int target) {
-      VkGlBuffer buffer = VkGlBuffer.getBuffer(VkGlBuffer.boundId(target));
+   private static void synchronizeForRead(int name) {
+      VkGlBuffer buffer = VkGlBuffer.getBuffer(name);
       if (buffer == null || !buffer.isVulkanBacked()) {
          return;
       }
@@ -271,19 +266,63 @@ final class GLShaderRoutes {
       }
    }
 
-   static void getBufferSubData(int target, long offset, long size, long data) {
-      synchronizeForRead(target);
-      ByteBuffer storage = VkGlBuffer.boundData(target);
-      if (storage == null || data == 0L || offset < 0 || offset + size > storage.capacity()) {
+   static void getBufferSubData(int buffer, long offset, long size, long data) {
+      synchronizeForRead(buffer);
+      VkGlBuffer source = VkGlBuffer.getBuffer(buffer);
+      if (source == null || data == 0L || offset < 0 || offset + size > source.size()) {
          return;
       }
 
-      MemoryUtil.memCopy(MemoryUtil.memAddress0(storage) + offset, data, size);
+      MemoryUtil.memCopy(source.address() + offset, data, size);
    }
 
-   static long mapBuffer(int target, long offset) {
-      synchronizeForRead(target);
-      ByteBuffer storage = VkGlBuffer.boundData(target);
-      return storage == null ? 0L : MemoryUtil.memAddress0(storage) + offset;
+   static long mapBuffer(int buffer, long offset) {
+      synchronizeForRead(buffer);
+      VkGlBuffer mapped = VkGlBuffer.getBuffer(buffer);
+      if (mapped == null || mapped.size() == 0) {
+         return 0L;
+      }
+
+      mapped.setMapped(true);
+      return mapped.address() + offset;
+   }
+
+   static void unmapBuffer(int buffer) {
+      VkGlBuffer mapped = VkGlBuffer.getBuffer(buffer);
+      if (mapped != null) {
+         mapped.setMapped(false);
+      }
+   }
+
+   static void namedBufferData(int buffer, long size, long data) {
+      VkGlBuffer target = VkGlBuffer.getBuffer(buffer);
+      if (target != null && size >= 0L && size <= Integer.MAX_VALUE) {
+         target.store(data, size);
+      }
+   }
+
+   static void namedBufferSubData(int buffer, long offset, long size, long data) {
+      VkGlBuffer target = VkGlBuffer.getBuffer(buffer);
+      if (target != null) {
+         target.write(offset, data, size);
+      }
+   }
+
+   static void copyBufferSubData(int from, int to, long readOffset, long writeOffset, long size) {
+      VkGlBuffer source = VkGlBuffer.getBuffer(from);
+      VkGlBuffer target = VkGlBuffer.getBuffer(to);
+      if (source == null || target == null || readOffset < 0L || readOffset + size > source.size()) {
+         return;
+      }
+
+      synchronizeForRead(from);
+      target.write(writeOffset, source.address() + readOffset, size);
+   }
+
+   static void vertexBuffers(VkGlVertexArray array, int first, int count, long buffers, long offsets, long strides) {
+      for (int i = 0; i < count; i++) {
+         VkGlVertexArray.vertexBuffer(array, first + i, buffers == 0L ? 0 : MemoryUtil.memGetInt(buffers + i * 4L),
+            buffers == 0L ? 0L : MemoryUtil.memGetAddress(offsets + i * 8L), buffers == 0L ? 16 : MemoryUtil.memGetInt(strides + i * 4L));
+      }
    }
 }

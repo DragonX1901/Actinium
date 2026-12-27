@@ -29,6 +29,10 @@ public class MainTargetMixin extends RenderTarget {
       Renderer.getInstance().getMainPass().bindAsTexture();
    }
 
+   public int getDepthTextureId() {
+      return Renderer.getInstance().getMainPass().getDepthAttachment().id;
+   }
+
    public int getColorTextureId() {
       return Renderer.getInstance().getMainPass().getColorAttachment().id;
    }
