@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1-alpha
+
+**Fixed**
+- Crash on startup with Create Aeronautics, and any other mod that uses Veil, on AMD graphics cards (#1)
+- A mod calling an OpenGL function the graphics driver doesn't have no longer closes the game; the call is ignored and named in the log
+
 ## 0.5.0-alpha
 
 **Mod support**

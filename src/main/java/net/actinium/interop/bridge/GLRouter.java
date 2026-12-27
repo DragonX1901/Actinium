@@ -5,6 +5,8 @@ import net.actinium.interop.ActiniumGLState;
 import net.actinium.interop.ConditionalRender;
 import com.mojang.blaze3d.platform.GlStateManager;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.objects.Object2IntLinkedOpenHashMap;
 import net.actinium.interop.GLPixelConverter;
 import net.actinium.interop.PixelTransfer;
 import net.actinium.interop.GpuQueries;
@@ -81,6 +83,8 @@ public final class GLRouter {
     private static final List<Route> ROUTES = new ArrayList<>();
     private static final Int2IntOpenHashMap DRIVER_NAMES = new Int2IntOpenHashMap();
     private static final Set<String> FAILED = new HashSet<>();
+    private static final LongArrayList DRIVER_TABLE = new LongArrayList();
+    private static Object2IntLinkedOpenHashMap<String> slots;
 
     private static long genTextures;
     private static long deleteTextures;
@@ -135,7 +139,7 @@ public final class GLRouter {
         void call(long ret, long args);
     }
 
-    private record Route(Field field, long driver, long stub) {
+    private record Route(Field field, int slot, long driver, long stub) {
     }
 
     private record Stub(String name, FFICIF cif, Handler handler) implements CallbackI {
@@ -162,16 +166,7 @@ public final class GLRouter {
         if (net.actinium.ActiniumMixinPlugin.rendererMode()) {
             try {
                 installRendererRoutes(capabilities);
-                PointerBuffer table = capabilities.getAddressBuffer();
-                for (Route route : ROUTES) {
-                    route.field().setAccessible(true);
-                    route.field().setLong(capabilities, route.stub());
-                    for (int i = 0; i < table.capacity(); i++) {
-                        if (table.get(i) == route.driver()) {
-                            table.put(i, route.stub());
-                        }
-                    }
-                }
+                applyRoutes(capabilities);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                 LOGGER.warn("Could not route OpenGL calls into Actinium's renderer; they stay in the hidden context", e);
                 restore(capabilities);
@@ -258,16 +253,7 @@ public final class GLRouter {
                 shaderRouting = true;
             }
 
-            PointerBuffer table = capabilities.getAddressBuffer();
-            for (Route route : ROUTES) {
-                route.field().setAccessible(true);
-                route.field().setLong(capabilities, route.stub());
-                for (int i = 0; i < table.capacity(); i++) {
-                    if (table.get(i) == route.driver()) {
-                        table.put(i, route.stub());
-                    }
-                }
-            }
+            applyRoutes(capabilities);
             hideCapabilities(capabilities, UNSERVED);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             LOGGER.warn("Could not route OpenGL texture calls into the renderer; they stay in the hidden context", e);
@@ -1069,6 +1055,82 @@ public final class GLRouter {
             "GL_ARB_buffer_storage", "GL_ARB_base_instance", "GL_NV_draw_texture", "GL_NV_mesh_shader", "GL_ARB_gpu_shader_int64",
             "GL_ARB_vertex_attrib_64bit"};
 
+    private static void applyRoutes(GLCapabilities capabilities) throws ReflectiveOperationException {
+        PointerBuffer table = capabilities.getAddressBuffer();
+        for (int slot = 0; slot < table.capacity(); slot++) {
+            DRIVER_TABLE.add(table.get(slot));
+        }
+
+        for (Route route : ROUTES) {
+            route.field().setAccessible(true);
+            route.field().setLong(capabilities, route.stub());
+            if (route.slot() >= 0) {
+                table.put(route.slot(), route.stub());
+            }
+            for (int i = 0; route.driver() != 0L && i < table.capacity(); i++) {
+                if (table.get(i) == route.driver()) {
+                    table.put(i, route.stub());
+                }
+            }
+        }
+
+        ignoreMissingFunctions(capabilities, table);
+    }
+
+    private static void ignoreMissingFunctions(GLCapabilities capabilities, PointerBuffer table) throws ReflectiveOperationException {
+        long ignore = new MissingFunction(APIUtil.apiCreateCIF(APIUtil.apiStdcall(), ffi_type_pointer)).address();
+        int missing = 0;
+        for (String name : slots(capabilities).keySet()) {
+            if (GLCapabilities.class.getField(name).getLong(capabilities) == 0L) {
+                table.put(slots(capabilities).getInt(name), ignore);
+                missing++;
+            }
+        }
+        LOGGER.debug("{} OpenGL functions are missing from this driver; calls to them are ignored", missing);
+    }
+
+    private static Object2IntLinkedOpenHashMap<String> slots(GLCapabilities capabilities) throws ReflectiveOperationException {
+        if (slots != null) {
+            return slots;
+        }
+
+        PointerBuffer table = capabilities.getAddressBuffer();
+        Object2IntLinkedOpenHashMap<String> found = new Object2IntLinkedOpenHashMap<>();
+        found.defaultReturnValue(-1);
+        for (Field field : GLCapabilities.class.getDeclaredFields()) {
+            if (field.getType() == long.class && field.getName().startsWith("gl")) {
+                int slot = found.size();
+                long driver = field.getLong(capabilities);
+                if (slot >= table.capacity() || driver != 0L && table.get(slot) != driver) {
+                    LOGGER.warn("LWJGL orders its OpenGL functions differently here ({}); functions this driver lacks stay unavailable", field.getName());
+                    found.clear();
+                    break;
+                }
+                found.put(field.getName(), slot);
+            }
+        }
+        slots = found;
+        return found;
+    }
+
+    private record MissingFunction(FFICIF cif) implements CallbackI {
+        @Override
+        public FFICIF getCallInterface() {
+            return this.cif;
+        }
+
+        @Override
+        public void callback(long ret, long args) {
+            String name = StackWalker.getInstance().walk(frames -> frames
+                    .filter(frame -> frame.getClassName().startsWith("org.lwjgl.opengl."))
+                    .map(StackWalker.StackFrame::getMethodName).findFirst().orElse("an OpenGL function"));
+            if (FAILED.add(name)) {
+                LOGGER.warn("Ignored {}: this graphics driver does not provide it and the renderer does not translate it", name);
+            }
+            APIUtil.apiClosureRetP(ret, 0L);
+        }
+    }
+
     private static void restore(GLCapabilities capabilities) {
         PointerBuffer table = capabilities.getAddressBuffer();
         for (Route route : ROUTES) {
@@ -1078,12 +1140,11 @@ public final class GLRouter {
             } catch (ReflectiveOperationException | RuntimeException e) {
                 LOGGER.debug("Could not restore {}", route.field().getName(), e);
             }
-            for (int i = 0; i < table.capacity(); i++) {
-                if (table.get(i) == route.stub()) {
-                    table.put(i, route.driver());
-                }
-            }
         }
+        for (int slot = 0; slot < DRIVER_TABLE.size(); slot++) {
+            table.put(slot, DRIVER_TABLE.getLong(slot));
+        }
+        DRIVER_TABLE.clear();
         ROUTES.clear();
     }
 
@@ -1091,13 +1152,14 @@ public final class GLRouter {
             throws ReflectiveOperationException {
         Field field = GLCapabilities.class.getField(name);
         long driver = field.getLong(capabilities);
-        if (driver == 0L) {
+        int slot = slots(capabilities).getInt(name);
+        if (driver == 0L && slot < 0) {
             return 0L;
         }
 
         FFICIF cif = APIUtil.apiCreateCIF(APIUtil.apiStdcall(), returnType, arguments);
         long stub = new Stub(name, cif, handler).address();
-        ROUTES.add(new Route(field, driver, stub));
+        ROUTES.add(new Route(field, slot, driver, stub));
         return driver;
     }
 

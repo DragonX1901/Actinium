@@ -2,6 +2,7 @@ package net.actinium.interop.bridge;
 
 import net.neoforged.fml.loading.FMLPaths;
 import org.lwjgl.glfw.GLFW;
+import org.lwjgl.glfw.GLFWErrorCallback;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GLCapabilities;
@@ -13,6 +14,8 @@ import java.nio.file.Path;
 
 public final class GLContextBridge {
     private static final Logger LOGGER = LoggerFactory.getLogger("Actinium/GLBridge");
+
+    private static final int[] CONTEXT_VERSIONS = {46, 45, 43, 41, 33, 32};
 
     private static long contextWindow;
     private static GLCapabilities capabilities;
@@ -51,15 +54,13 @@ public final class GLContextBridge {
             GLFW.glfwWindowHint(GLFW.GLFW_FOCUS_ON_SHOW, GLFW.GLFW_FALSE);
             GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_OPENGL_API);
 
-            GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR, 3);
-            GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR, 2);
             GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_PROFILE, GLFW.GLFW_OPENGL_CORE_PROFILE);
             GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_FORWARD_COMPAT, GLFW.GLFW_TRUE);
             if (Boolean.getBoolean("actinium.glDebug")) {
                 GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_DEBUG_CONTEXT, GLFW.GLFW_TRUE);
             }
 
-            contextWindow = GLFW.glfwCreateWindow(1, 1, "Actinium GL bridge", 0L, 0L);
+            contextWindow = createNewestContext();
             if (contextWindow == 0L) {
                 LOGGER.warn("Could not create an OpenGL context. Mods calling LWJGL's GL "
                         + "directly will still fail; everything through GlStateManager is "
@@ -95,6 +96,23 @@ public final class GLContextBridge {
             active = false;
         } finally {
             GLFW.glfwDefaultWindowHints();
+        }
+    }
+
+    private static long createNewestContext() {
+        GLFWErrorCallback callback = GLFW.glfwSetErrorCallback(null);
+        try {
+            for (int version : CONTEXT_VERSIONS) {
+                GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR, version / 10);
+                GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR, version % 10);
+                long window = GLFW.glfwCreateWindow(1, 1, "Actinium GL bridge", 0L, 0L);
+                if (window != 0L) {
+                    return window;
+                }
+            }
+            return 0L;
+        } finally {
+            GLFW.glfwSetErrorCallback(callback);
         }
     }
 
