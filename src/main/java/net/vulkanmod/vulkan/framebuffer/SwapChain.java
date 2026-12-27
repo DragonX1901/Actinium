@@ -32,7 +32,6 @@ public class SwapChain extends Framebuffer {
    private long swapChainId = 0L;
    private List<VulkanImage> swapChainImages;
    private VkExtent2D extent2D;
-   public boolean isBGRAformat;
    private boolean vsync = false;
    private boolean hasImages = false;
    private boolean acquired = false;
@@ -228,17 +227,17 @@ public class SwapChain extends Framebuffer {
       VkSurfaceFormatKHR format = list.get(0);
 
       for (VkSurfaceFormatKHR availableFormat : list) {
-         if (availableFormat.format() == 37 && availableFormat.colorSpace() == 0) {
+         if (availableFormat.colorSpace() != 0) {
+            continue;
+         }
+
+         if (availableFormat.format() == 44) {
             return availableFormat;
          }
 
-         if (availableFormat.format() == 44 && availableFormat.colorSpace() == 0) {
+         if (availableFormat.format() == 37) {
             format = availableFormat;
          }
-      }
-
-      if (format.format() == 44) {
-         this.isBGRAformat = true;
       }
 
       return format;
