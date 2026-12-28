@@ -1,8 +1,10 @@
 package net.actinium.compat;
 
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,7 +42,8 @@ public final class MixinPreflight {
     private MixinPreflight() {
     }
 
-    private record Replaced(String target, String method, int priority, String mixinClassName) {
+    private record Replaced(String target, String method, int priority, String mixinClassName,
+                            Map<String, Integer> calls) {
     }
 
     private record Registered(IMixinInfo info, Object config, List<Object> owningList) {
@@ -74,13 +77,18 @@ public final class MixinPreflight {
                 if (node == null) {
                     continue;
                 }
+                Map<String, Map<String, Integer>> bodies = null;
                 for (MethodNode method : node.methods) {
                     if (!annotated(method, OVERWRITE)) {
                         continue;
                     }
+                    if (bodies == null) {
+                        bodies = callsByMethod(entry.info());
+                    }
                     for (String target : targets(entry.info())) {
                         replaced.add(new Replaced(target, method.name,
-                                entry.info().getPriority(), entry.info().getClassName()));
+                                entry.info().getPriority(), entry.info().getClassName(),
+                                bodies.getOrDefault(method.name + method.desc, Map.of())));
                     }
                 }
             }
@@ -160,7 +168,7 @@ public final class MixinPreflight {
                         continue;
                     }
 
-                    if (injection.survivesReplacement()) {
+                    if (injection.survivesReplacement() || pointsStillExist(injection, candidate, info)) {
                         continue;
                     }
 
@@ -171,6 +179,38 @@ public final class MixinPreflight {
             }
         }
         return conflicts;
+    }
+
+    private static boolean pointsStillExist(Injection injection, Replaced candidate, IMixinInfo info) {
+        if (injection.calls().isEmpty() || candidate.priority() >= info.getPriority()) {
+            return false;
+        }
+        for (Call call : injection.calls()) {
+            if (candidate.calls().getOrDefault(call.target(), 0) <= call.ordinal()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Map<String, Map<String, Integer>> callsByMethod(IMixinInfo info) {
+        Map<String, Map<String, Integer>> bodies = new HashMap<>();
+        ClassNode node;
+        try {
+            node = info.getClassNode(ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        } catch (RuntimeException | LinkageError e) {
+            return bodies;
+        }
+        for (MethodNode method : node.methods) {
+            Map<String, Integer> calls = new HashMap<>();
+            for (AbstractInsnNode instruction : method.instructions) {
+                if (instruction instanceof MethodInsnNode call) {
+                    calls.merge(call.owner + '.' + call.name + call.desc, 1, Integer::sum);
+                }
+            }
+            bodies.put(method.name + method.desc, calls);
+        }
+        return bodies;
     }
 
     private static boolean ownBody(Replaced candidate) {
@@ -365,7 +405,10 @@ public final class MixinPreflight {
         return targets;
     }
 
-    private record Injection(String selector, boolean survivesReplacement, boolean atHead) {
+    private record Injection(String selector, boolean survivesReplacement, boolean atHead, List<Call> calls) {
+    }
+
+    private record Call(String target, int ordinal) {
     }
 
     private static final Set<String> STRUCTURAL = Set.of("HEAD", "RETURN", "TAIL");
@@ -383,6 +426,8 @@ public final class MixinPreflight {
                 }
                 List<String> selectors = new ArrayList<>();
                 boolean structural = true;
+                boolean dependsOnBody = readsLocals;
+                List<Call> calls = List.of();
                 boolean atHead = WRAP_METHOD.equals(annotation.desc);
                 for (int i = 0; i + 1 < annotation.values.size(); i += 2) {
                     String key = (String) annotation.values.get(i);
@@ -391,16 +436,20 @@ public final class MixinPreflight {
                         collectStrings(value, selectors);
                     } else if ("at".equals(key)) {
                         structural = allStructural(value);
+                        calls = calls(value);
                         atHead = atHead || anyHead(value);
                     } else if ("locals".equals(key)) {
                         readsLocals = true;
+                    } else if ("slice".equals(key)) {
+                        dependsOnBody = true;
                     }
                 }
                 if (readsLocals) {
                     structural = false;
+                    dependsOnBody = true;
                 }
                 for (String selector : selectors) {
-                    injections.add(new Injection(selector, structural, atHead));
+                    injections.add(new Injection(selector, structural, atHead, dependsOnBody ? List.of() : calls));
                 }
             }
         }
@@ -470,6 +519,45 @@ public final class MixinPreflight {
             }
         }
         return true;
+    }
+
+    private static List<Call> calls(Object at) {
+        List<Call> calls = new ArrayList<>();
+        for (Object point : at instanceof List<?> list ? list : List.of(at)) {
+            if (!(point instanceof AnnotationNode node) || node.values == null) {
+                return List.of();
+            }
+            String value = null;
+            String target = null;
+            int ordinal = 0;
+            for (int i = 0; i + 1 < node.values.size(); i += 2) {
+                Object setting = node.values.get(i + 1);
+                switch ((String) node.values.get(i)) {
+                    case "value" -> value = String.valueOf(setting);
+                    case "target" -> target = methodReference(String.valueOf(setting));
+                    case "ordinal" -> ordinal = Math.max(0, (Integer) setting);
+                    default -> {
+                    }
+                }
+            }
+            if (!"INVOKE".equals(value) || target == null) {
+                return List.of();
+            }
+            calls.add(new Call(target, ordinal));
+        }
+        return calls;
+    }
+
+    private static String methodReference(String target) {
+        int descriptor = target.indexOf('(');
+        if (descriptor < 0) {
+            return null;
+        }
+        int owner = target.indexOf(';');
+        if (target.startsWith("L") && owner > 0 && owner < descriptor) {
+            return target.substring(1, owner) + '.' + target.substring(owner + 1);
+        }
+        return target.lastIndexOf('.', descriptor) > 0 ? target : null;
     }
 
     private static void collectStrings(Object value, List<String> into) {

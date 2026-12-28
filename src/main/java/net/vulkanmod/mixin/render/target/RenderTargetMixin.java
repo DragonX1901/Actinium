@@ -129,7 +129,7 @@ public abstract class RenderTargetMixin {
 
    @Inject(method = "_blitToScreen", at = @At("HEAD"), cancellable = true)
    private void _blitToScreen(int width, int height, boolean disableBlend, CallbackInfo ci) {
-      if (!this.needClear) {
+      if (!this.needClear && this.frameBufferId != 0) {
          Framebuffer framebuffer = VkGlFramebuffer.getFramebuffer(this.frameBufferId).getFramebuffer();
          VulkanImage image = framebuffer.getColorAttachment();
          VTextureSelector.bindTexture(0, image);

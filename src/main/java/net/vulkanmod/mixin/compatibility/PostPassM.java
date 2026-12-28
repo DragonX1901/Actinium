@@ -24,7 +24,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 
-@Mixin(PostPass.class)
+@Mixin(value = PostPass.class, priority = 500)
 public class PostPassM {
    @Shadow
    @Final

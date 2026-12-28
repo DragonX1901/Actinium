@@ -95,7 +95,7 @@ public class SwapChain extends Framebuffer {
             createInfo.imageColorSpace(surfaceFormat.colorSpace());
             createInfo.imageExtent(extent);
             createInfo.imageArrayLayers(1);
-            createInfo.imageUsage(20);
+            createInfo.imageUsage(20 | surfaceProperties.capabilities.supportedUsageFlags() & 3);
             Queue.QueueFamilyIndices indices = Queue.getQueueFamilies();
             if (indices.graphicsFamily != indices.presentFamily) {
                createInfo.imageSharingMode(1);
@@ -203,7 +203,7 @@ public class SwapChain extends Framebuffer {
    }
 
    private void createDepthResources() {
-      this.depthAttachment = VulkanImage.createDepthImage(this.depthFormat, this.width, this.height, 36, false, false);
+      this.depthAttachment = VulkanImage.createDepthImage(this.depthFormat, this.width, this.height, 39, false, false);
    }
 
    @Override

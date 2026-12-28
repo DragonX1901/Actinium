@@ -1194,6 +1194,12 @@ public class Renderer {
       }
    }
 
+   public static void applyDefaultScissor() {
+      if (!scissorSet) {
+         resetScissor();
+      }
+   }
+
    public static void resetScissor() {
       scissorSet = false;
       if (INSTANCE.boundFramebuffer != null) {

@@ -21,6 +21,10 @@ public class MainTargetMixin extends RenderTarget {
       this.height = height;
    }
 
+   public void createBuffers(int width, int height, boolean clearError) {
+      this.createFrameBuffer(width, height);
+   }
+
    public void bindWrite(boolean updateScissor) {
       Renderer.getInstance().getMainPass().rebindMainTarget();
    }

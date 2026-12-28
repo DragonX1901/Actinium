@@ -38,6 +38,21 @@ public final class VkImages {
         }
     }
 
+    private static final Set<Long> FREED = ConcurrentHashMap.newKeySet();
+
+    public static void markAlive(long handle) {
+        FREED.remove(handle);
+        FREED_BY.remove(handle);
+    }
+
+    public static void markFreed(long handle) {
+        FREED.add(handle);
+    }
+
+    public static boolean isFreed(long handle) {
+        return FREED.contains(handle);
+    }
+
     public static void forget(long handle) {
         UPLOADED.remove(handle);
     }

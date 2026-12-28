@@ -4,6 +4,7 @@ import it.unimi.dsi.fastutil.ints.Int2LongArrayMap;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 import java.util.Arrays;
+import net.actinium.gl.VkImages;
 import net.actinium.interop.GLFormats;
 import net.actinium.interop.PixelTransfer;
 import net.vulkanmod.render.texture.ImageUploadHelper;
@@ -68,6 +69,7 @@ public class VulkanImage {
       this.size = width * height * formatSize;
       this.levelImageViews = new long[mipLevels];
       this.sampler = SamplerManager.getDefaultSampler();
+      VkImages.markAlive(id);
    }
 
    private VulkanImage(VulkanImage.Builder builder) {

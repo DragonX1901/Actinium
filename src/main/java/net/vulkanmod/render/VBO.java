@@ -133,30 +133,48 @@ public class VBO {
          return;
       }
 
-      this.drawWithShader(modelView, projection, ShaderMixed.of(shaderInstance).getPipeline());
+      this.applyDrawState(modelView, projection);
+      shaderInstance.apply();
+      if (ShaderMixed.of(shaderInstance).getPipeline() != null) {
+         this.drawBuffers();
+      }
+
+      shaderInstance.clear();
+      this.restoreMatrices();
    }
 
    public void drawWithShader(Matrix4f modelView, Matrix4f projection, GraphicsPipeline pipeline) {
       if (this.indexCount != 0) {
-         RenderSystem.assertOnRenderThread();
-         VRenderSystem.applyModelViewMatrix(modelView);
-         VRenderSystem.applyProjectionMatrix(projection);
-         VRenderSystem.applyMVP(modelView, projection);
-         VRenderSystem.setPrimitiveTopologyGL(this.mode.asGLMode);
+         this.applyDrawState(modelView, projection);
          this.bind(pipeline);
-         if (this.autoIndexed) {
-            this.indexBuffer = this.getAutoIndexBuffer();
-         }
+         this.drawBuffers();
+         this.restoreMatrices();
+      }
+   }
 
-         if (this.indexBuffer != null) {
-            Renderer.getDrawer().drawIndexed(this.vertexBuffer, this.indexBuffer, this.indexCount);
-         } else {
-            Renderer.getDrawer().draw(this.vertexBuffer, this.vertexCount);
-         }
+   private void applyDrawState(Matrix4f modelView, Matrix4f projection) {
+      RenderSystem.assertOnRenderThread();
+      VRenderSystem.applyModelViewMatrix(modelView);
+      VRenderSystem.applyProjectionMatrix(projection);
+      VRenderSystem.applyMVP(modelView, projection);
+      VRenderSystem.setPrimitiveTopologyGL(this.mode.asGLMode);
+   }
 
-         VRenderSystem.applyModelViewMatrix(RenderSystem.getModelViewMatrix());
-         VRenderSystem.applyProjectionMatrix(RenderSystem.getProjectionMatrix());
-         VRenderSystem.applyMVP(RenderSystem.getModelViewMatrix(), RenderSystem.getProjectionMatrix());
+   private void restoreMatrices() {
+      VRenderSystem.applyModelViewMatrix(RenderSystem.getModelViewMatrix());
+      VRenderSystem.applyProjectionMatrix(RenderSystem.getProjectionMatrix());
+      VRenderSystem.applyMVP(RenderSystem.getModelViewMatrix(), RenderSystem.getProjectionMatrix());
+   }
+
+   private void drawBuffers() {
+      if (this.autoIndexed) {
+         this.indexBuffer = this.getAutoIndexBuffer();
+      }
+
+      if (this.indexBuffer != null) {
+         Renderer.getDrawer().drawIndexed(this.vertexBuffer, this.indexBuffer, this.indexCount);
+      } else {
+         Renderer.getDrawer().draw(this.vertexBuffer, this.vertexCount);
       }
    }
 
@@ -176,15 +194,8 @@ public class VBO {
 
             renderer.uploadAndBindUBOs(pipeline);
          }
-         if (this.autoIndexed) {
-            this.indexBuffer = this.getAutoIndexBuffer();
-         }
 
-         if (this.indexBuffer != null) {
-            Renderer.getDrawer().drawIndexed(this.vertexBuffer, this.indexBuffer, this.indexCount);
-         } else {
-            Renderer.getDrawer().draw(this.vertexBuffer, this.vertexCount);
-         }
+         this.drawBuffers();
       }
    }
 

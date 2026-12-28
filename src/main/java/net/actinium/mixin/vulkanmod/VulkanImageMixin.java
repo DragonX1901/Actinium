@@ -34,8 +34,7 @@ public abstract class VulkanImageMixin {
             CallbackInfo ci) {
         long handle = image == null ? 0L : handleOf(image);
         boolean dead = handle == 0L
-                || (handle != -1L && ACTINIUM$FREED.contains(handle)
-                    && !ACTINIUM$LIVE.contains(handle));
+                || (handle != -1L && net.actinium.gl.VkImages.isFreed(handle));
         if (dead) {
             actinium$skipped++;
             if (!actinium$warned || actinium$skipped % 100 == 0) {
@@ -77,20 +76,13 @@ public abstract class VulkanImageMixin {
 
     private static int actinium$undefinedTargets;
 
-    private static final java.util.Set<Long> ACTINIUM$LIVE =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    private static final java.util.Set<Long> ACTINIUM$FREED =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
-
     private static int actinium$doubleFrees;
 
     @Inject(method = "createImage()V", at = @At("TAIL"), remap = false, require = 0)
     private void actinium$recordCreatedHandle(CallbackInfo ci) {
         long id = handleOf(this);
         if (id != 0L && id != -1L) {
-            ACTINIUM$LIVE.add(id);
-            ACTINIUM$FREED.remove(id);
+            net.actinium.gl.VkImages.markAlive(id);
         }
     }
 
@@ -137,8 +129,7 @@ public abstract class VulkanImageMixin {
             return;
         }
         if (allocationOf(this) != 0L) {
-            ACTINIUM$LIVE.remove(id);
-            ACTINIUM$FREED.add(id);
+            net.actinium.gl.VkImages.markFreed(id);
             net.actinium.gl.VkImages.forget(id);
             return;
         }

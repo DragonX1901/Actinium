@@ -1655,7 +1655,7 @@ public final class GLRouter {
             case GL_VIEWPORT -> {
                 int height = GlStateManager.Viewport.height();
                 MemoryUtil.memPutInt(out, GlStateManager.Viewport.x());
-                MemoryUtil.memPutInt(out + 4, GlStateManager.Viewport.y() + Math.min(0, height));
+                MemoryUtil.memPutInt(out + 4, VkGlFramebuffer.viewportY());
                 MemoryUtil.memPutInt(out + 8, GlStateManager.Viewport.width());
                 MemoryUtil.memPutInt(out + 12, Math.abs(height));
             }

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.5-alpha
+
+**Fixed**
+- Resource packs that change the sky, the sun and moon or the clouds through a mod now show up. The Visual Effects+ pack with Polytone draws its haze, clouds and sun glare like on OpenGL (#3)
+- Values that a mod sets on a shader right before drawing now also reach the sky, the stars and everything else drawn from a vertex buffer
+- Mods can copy color and depth from and to the main screen, and set a viewport on it that doesn't cover the whole screen
+- More hooks from other mods keep working. A hook is only removed when the call it waits for is really gone
+- After the window was rebuilt, for example by a resize, the game could take its own screen image for a deleted one on some graphics cards. That filled the log with "Skipped an image barrier" warnings
+
+**Known limits**
+- The game's own block shaders are still used for terrain, so a pack that recolors blocks through a terrain shader has no effect there
+
 ## 0.5.4-alpha
 
 **Fixed**

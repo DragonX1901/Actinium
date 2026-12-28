@@ -58,7 +58,7 @@ public class VkGlFramebuffer {
                Renderer.setInvertedViewport(0, 0, viewWidth, viewHeight);
             }
 
-            Renderer.setScissor(0, 0, viewWidth, viewHeight);
+            Renderer.resetScissor();
             VRenderSystem.disableCull();
          }
 
@@ -69,10 +69,24 @@ public class VkGlFramebuffer {
 
    public static void viewport(int x, int y, int width, int height) {
       if (isMain(boundFramebuffer) || boundFramebuffer.holdsTopDownImage()) {
-         GlStateManager._viewport(x, y, width, height);
+         GlStateManager._viewport(x, targetHeight() - y - height, width, height);
       } else {
          Renderer.setInvertedViewport(x, y, width, height);
       }
+   }
+
+   public static int viewportY() {
+      int y = GlStateManager.Viewport.y();
+      int height = GlStateManager.Viewport.height();
+      return height < 0 ? y + height : targetHeight() - y - height;
+   }
+
+   private static int targetHeight() {
+      if (isMain(boundFramebuffer)) {
+         return Renderer.getInstance().getMainPass().getMainFramebuffer().getHeight();
+      }
+
+      return boundFramebuffer.framebuffer != null ? boundFramebuffer.framebuffer.getHeight() : Math.abs(GlStateManager.Viewport.height());
    }
 
    public static void viewportChanged(int height) {
@@ -129,14 +143,17 @@ public class VkGlFramebuffer {
       return this.depthAttachment != null && this.depthAttachment.topDown || this.colorAttachment != null && this.colorAttachment.topDown;
    }
 
-   private static VkGlFramebuffer readSource() {
-      VkGlFramebuffer source = readFramebuffer != null ? readFramebuffer : boundFramebuffer;
-      return source != null ? source : map.get(Minecraft.getInstance().getMainRenderTarget().frameBufferId);
+   private static VulkanImage colorOf(VkGlFramebuffer framebuffer) {
+      return isMain(framebuffer) ? Renderer.getInstance().getMainPass().getMainFramebuffer().getColorAttachment() : framebuffer.colorAttachment;
+   }
+
+   private static VulkanImage depthOf(VkGlFramebuffer framebuffer) {
+      return isMain(framebuffer) ? Renderer.getInstance().getMainPass().getMainFramebuffer().getDepthAttachment() : framebuffer.depthAttachment;
    }
 
    public static void readPixels(int x, int y, int width, int height, int format, int type, long pixels) {
-      VkGlFramebuffer source = readSource();
-      VulkanImage image = source == null ? null : format == 6402 ? source.depthAttachment : source.colorAttachment;
+      VkGlFramebuffer source = readFramebuffer;
+      VulkanImage image = format == 6402 ? depthOf(source) : colorOf(source);
       if (image == null || width <= 0 || height <= 0) {
          return;
       }
@@ -165,12 +182,12 @@ public class VkGlFramebuffer {
    }
 
    public static void copyToTexture(VulkanImage target, int targetX, int targetY, int x, int y, int width, int height) {
-      VkGlFramebuffer source = readSource();
-      if (source == null || target == null || !Renderer.isRecording()) {
+      VkGlFramebuffer source = readFramebuffer;
+      if (target == null || !Renderer.isRecording()) {
          return;
       }
 
-      VulkanImage image = VulkanImage.isDepthFormat(target.format) ? source.depthAttachment : source.colorAttachment;
+      VulkanImage image = VulkanImage.isDepthFormat(target.format) ? depthOf(source) : colorOf(source);
       if (image == null || image == target || VulkanImage.isDepthFormat(target.format) && image.format != target.format) {
          return;
       }
@@ -253,6 +270,10 @@ public class VkGlFramebuffer {
             throw new NullPointerException("bound framebuffer is null");
          }
 
+         if (readFramebuffer == boundFramebuffer) {
+            readFramebuffer = null;
+         }
+
          boundFramebuffer.cleanUp(true);
          boundFramebuffer = null;
       }
@@ -297,27 +318,45 @@ public class VkGlFramebuffer {
    }
 
    public static void glBlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
-      VkGlFramebuffer source = readFramebuffer != null ? readFramebuffer : boundFramebuffer;
+      VkGlFramebuffer source = readFramebuffer;
       VkGlFramebuffer target = boundFramebuffer;
-      if (source == null || target == null || source == target) {
+      if (source == target || isMain(source) && isMain(target) || !Renderer.isRecording()) {
          return;
       }
 
-      if ((mask & 0x4000) != 0 && source.colorAttachment != null && target.colorAttachment != null) {
-         target.colorAttachment.topDown = source.colorAttachment.topDown;
-         ImageUtil.blitRegion(source.colorAttachment, target.colorAttachment, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1,
-               filter == 9729 ? 1 : 0);
+      if ((mask & 0x4000) != 0) {
+         blitImage(colorOf(source), colorOf(target), srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, filter == 9729 ? 1 : 0);
       }
 
-      if ((mask & 0x100) != 0 && source.depthAttachment != null && target.depthAttachment != null
-            && source.depthAttachment.format == target.depthAttachment.format) {
-         target.depthAttachment.topDown = source.depthAttachment.topDown;
-         ImageUtil.blitRegion(source.depthAttachment, target.depthAttachment, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, 0);
+      VulkanImage sourceDepth = depthOf(source);
+      VulkanImage targetDepth = depthOf(target);
+      if ((mask & 0x100) != 0 && sourceDepth != null && targetDepth != null && sourceDepth.format == targetDepth.format) {
+         blitImage(sourceDepth, targetDepth, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, 0);
       }
 
-      if (target.framebuffer != null) {
+      if (isMain(target)) {
+         Renderer.getInstance().getMainPass().rebindMainTarget();
+      } else if (target.framebuffer != null) {
          beginRendering(target);
       }
+   }
+
+   private static void blitImage(VulkanImage source, VulkanImage target, int srcX0, int srcY0, int srcX1, int srcY1,
+                                 int dstX0, int dstY0, int dstX1, int dstY1, int filter) {
+      if (source == null || target == null) {
+         return;
+      }
+
+      if (source.samples > 1) {
+         target.topDown = source.topDown;
+      }
+
+      ImageUtil.blitRegion(source, target, srcX0, fromTop(source, srcY0), srcX1, fromTop(source, srcY1),
+         dstX0, fromTop(target, dstY0), dstX1, fromTop(target, dstY1), filter);
+   }
+
+   private static int fromTop(VulkanImage image, int y) {
+      return image.topDown ? y : image.height - y;
    }
 
    public static int glCheckFramebufferStatus(int target) {

@@ -1,11 +1,16 @@
 package net.actinium.dev;
 
 import net.actinium.ActiniumMixinPlugin;
+import net.actinium.gl.VkImages;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.vertex.BufferUploader;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
+import net.minecraft.client.Minecraft;
+import net.vulkanmod.vulkan.texture.VulkanImage;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
@@ -22,6 +27,7 @@ import org.lwjgl.opengl.GL42;
 import org.lwjgl.opengl.GL43;
 import org.lwjgl.opengl.GL45;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.VK10;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -161,6 +167,8 @@ final class RawGlTest {
       instancing();
       baseVertex();
       copies(framebuffer);
+      mainTargetCopies(framebuffer);
+      recycledHandle();
       bufferUpdates();
       textureBuffer();
       if (!ActiniumMixinPlugin.rendererMode()) {
@@ -335,6 +343,70 @@ final class RawGlTest {
       checkPixel("copied texture bottom", 8, 2, RED);
       checkPixel("copied texture top", 8, 13, 0);
       GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+   }
+
+   private static void mainTargetCopies(int framebuffer) {
+      RenderTarget main = Minecraft.getInstance().getMainRenderTarget();
+      TextureTarget copy = new TextureTarget(main.width, main.height, true, false);
+      GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, main.frameBufferId);
+      GL11.glViewport(0, 0, main.width, main.height);
+      GL11.glClearDepth(1.0);
+      GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
+      GL11.glEnable(GL11.GL_DEPTH_TEST);
+      GL11.glDepthMask(true);
+      GL11.glDepthFunc(GL11.GL_ALWAYS);
+      GL11.glViewport(0, 0, main.width, main.height / 2);
+      draw(1.0F, 0.0F, 0.0F, 1.0F, 0.0F);
+      GL11.glViewport(0, 0, main.width, main.height);
+      GL11.glViewport(3, 5, 20, 30);
+      try (MemoryStack stack = MemoryStack.stackPush()) {
+         IntBuffer viewport = stack.callocInt(4);
+         GL11.glGetIntegerv(GL11.GL_VIEWPORT, viewport);
+         check("main target viewport read back", 5, viewport.get(1));
+      }
+
+      GL11.glViewport(0, 0, main.width, main.height);
+      int top = main.height - 4;
+      checkPixel("main target read bottom", 4, 4, RED);
+      checkDepth("main target depth bottom", 4, 0.5F);
+      checkDepth("main target depth top", top, 1.0F);
+
+      copy.copyDepthFrom(main);
+      GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, main.frameBufferId);
+      GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, copy.frameBufferId);
+      GL30.glBlitFramebuffer(0, 0, main.width, main.height, 0, 0, main.width, main.height, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
+      GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, copy.frameBufferId);
+      checkPixel("main target copied, bottom", 4, 4, RED);
+      checkDepth("main target depth copied, bottom", 4, 0.5F);
+      checkDepth("main target depth copied, top", top, 1.0F);
+
+      GL11.glClearColor(0.0F, 0.0F, 1.0F, 1.0F);
+      GL11.glClear(GL11.GL_COLOR_BUFFER_BIT);
+      GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, main.frameBufferId);
+      GL30.glBlitFramebuffer(0, 0, 8, 8, 0, top - 4, 8, top + 4, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
+      GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, main.frameBufferId);
+      checkPixel("copied into the main target", 4, top, BLUE);
+      checkPixel("rest of the main target kept", 4, 4, RED);
+      copy.destroyBuffers();
+      GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
+      GL11.glDisable(GL11.GL_DEPTH_TEST);
+      GL11.glDepthFunc(GL11.GL_LEQUAL);
+      GL11.glViewport(0, 0, SIZE, SIZE);
+   }
+
+   private static void recycledHandle() {
+      long handle = 0x7EADBEEF1234L;
+      VkImages.markFreed(handle);
+      new VulkanImage("Recycled", handle, VK10.VK_FORMAT_R8G8B8A8_UNORM, 1, 4, 4, 4, 0, 0L);
+      check("wrapped image with a recycled handle", 0, VkImages.isFreed(handle) ? 1 : 0);
+   }
+
+   private static void checkDepth(String name, int y, float expected) {
+      try (MemoryStack stack = MemoryStack.stackPush()) {
+         FloatBuffer depth = stack.callocFloat(1);
+         GL11.glReadPixels(4, y, 1, 1, GL11.GL_DEPTH_COMPONENT, GL11.GL_FLOAT, depth);
+         check(name, Math.round(expected * 100), Math.round(depth.get(0) * 100));
+      }
    }
 
    private static void bufferUpdates() {

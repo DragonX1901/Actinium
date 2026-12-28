@@ -125,6 +125,7 @@ public class DefaultMainPass implements MainPass {
       if (boundRenderPass != this.mainRenderPass && boundRenderPass != this.auxRenderPass) {
          Renderer.getInstance().endRenderPass(commandBuffer);
          Renderer.getInstance().beginRenderPass(this.auxRenderPass, this.mainFramebuffer);
+         Renderer.applyDefaultScissor();
       }
    }
 
