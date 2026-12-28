@@ -351,7 +351,8 @@ tasks.jar {
     dependsOn(packVulkanLibs, jarJarMetadata)
     from(layout.buildDirectory.dir("vulkan-libs")) { into("META-INF/jarjar") }
     from(jarJarMetadataFile) { into("META-INF/jarjar") }
-    from("LICENSE", "NOTICE", "LICENSE-VulkanMod-LGPL-3.0.txt", "LICENSE-GPL-3.0.txt")
+    from("LICENSE", "NOTICE")
+    from("LICENSE-VulkanMod-LGPL-3.0.txt", "LICENSE-GPL-3.0.txt", "LICENSE-Apache-2.0.txt", "LICENSE-LWJGL.txt")
 }
 
 // ---------------------------------------------------------------------------

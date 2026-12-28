@@ -33,7 +33,7 @@ Minecraft 1.21.1, with the remaining map methods added. It stays under LGPL-3.0.
 ## Fabric Rendering API interfaces
 
 - **Source in this repository:** `src/main/java/net/vulkanmod/render/chunk/build/frapi/api`
-- **Licence:** Apache-2.0
+- **Licence:** Apache-2.0, full text in [`LICENSE-Apache-2.0.txt`](LICENSE-Apache-2.0.txt)
 - **Author:** FabricMC, https://github.com/FabricMC/fabric
 
 The interfaces VulkanMod's chunk builder is written against, relocated into the renderer's own
@@ -43,4 +43,7 @@ package so they cannot clash with a Fabric API port installed alongside.
 
 - **Shipped at:** `META-INF/jarjar/lwjgl-{vulkan,vma,shaderc}-3.3.3*.jar`, unmodified apart from
   a manifest entry that tells NeoForge to load them as libraries
-- **Licence:** BSD-3-Clause, https://www.lwjgl.org/license
+- **Licence:** BSD-3-Clause, full text in [`LICENSE-LWJGL.txt`](LICENSE-LWJGL.txt)
+- **Included in these files:** Vulkan Memory Allocator by AMD (MIT) and the Vulkan headers by Khronos,
+  both in [`LICENSE-LWJGL.txt`](LICENSE-LWJGL.txt), and shaderc by Google and MoltenVK by Khronos,
+  both under Apache-2.0

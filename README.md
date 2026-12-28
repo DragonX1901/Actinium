@@ -103,4 +103,5 @@ LGPL-3.0, and so are the changes made to it here. The light map under
 `src/main/java/net/actinium/perf/uranium` is adapted from Uranium and LGPL-3.0 too. A few Fabric
 Rendering API interfaces are Apache-2.0. See [`NOTICE`](NOTICE) and
 [`LICENSE-VulkanMod-LGPL-3.0.txt`](LICENSE-VulkanMod-LGPL-3.0.txt). LGPL-3.0 refers to GPL-3.0, so
-[that text](LICENSE-GPL-3.0.txt) is included as well.
+[that text](LICENSE-GPL-3.0.txt) is included as well. The texts for the Fabric interfaces and for LWJGL
+are in [`LICENSE-Apache-2.0.txt`](LICENSE-Apache-2.0.txt) and [`LICENSE-LWJGL.txt`](LICENSE-LWJGL.txt).
