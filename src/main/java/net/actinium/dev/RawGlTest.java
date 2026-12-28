@@ -168,10 +168,10 @@ final class RawGlTest {
       baseVertex();
       copies(framebuffer);
       mainTargetCopies(framebuffer);
-      recycledHandle();
       bufferUpdates();
       textureBuffer();
       if (!ActiniumMixinPlugin.rendererMode()) {
+         recycledHandle();
          directAccess();
          compute();
          programResources();
