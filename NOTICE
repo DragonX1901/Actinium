@@ -1,6 +1,6 @@
 # Third-party software in Actinium
 
-Actinium's own code is MIT licensed. The jar also contains the following.
+Actinium's own code is all rights reserved, see [`LICENSE`](LICENSE). The jar also contains the following.
 
 ## VulkanMod
 
@@ -16,6 +16,16 @@ wired in, and several defects are fixed. The modified files stay under LGPL-3.0.
 
 LGPL-3.0 requires that you can rebuild Actinium against your own changes to the renderer. The
 complete source is in this repository and `./gradlew build` produces the jar.
+
+## Uranium
+
+- **Version:** 0.1.2+test5 for Minecraft 26.4.1
+- **Source in this repository:** `src/main/java/net/actinium/perf/uranium`
+- **Licence:** LGPL-3.0, the same text as [`LICENSE-VulkanMod-LGPL-3.0.txt`](LICENSE-VulkanMod-LGPL-3.0.txt)
+- **Author:** the developers of the Uranium mod. The mod's files name no author
+
+`SharedLightMap` is adapted from Uranium's class of the same name (December 2026): rewritten for
+Minecraft 1.21.1, with the remaining map methods added. It stays under LGPL-3.0.
 
 ## Fabric Rendering API interfaces
 

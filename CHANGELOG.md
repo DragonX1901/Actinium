@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.6-alpha
+
+**Faster**
+- Moving particles takes less than half the processor time. Particles with nothing but air around them skip the search for blocks in their way, and particles that end together are removed in one pass. With 16,000 smoke particles in the air, a tick went from about 6 to 1.5 ms, or from about 4 to 1.7 ms with Lithium installed
+- After a light change the game copies only the light that changed, instead of a list of all light in the loaded world. The longer your render distance, the more this saves. The light map comes from Uranium, see NOTICE
+
+**Changed**
+- Actinium's own code is no longer MIT but all rights reserved. Playing with it and adding the jar to modpacks stays allowed. The parts from VulkanMod and Uranium stay LGPL-3.0, and versions up to 0.5.5-alpha stay MIT
+
 ## 0.5.5-alpha
 
 **Fixed**

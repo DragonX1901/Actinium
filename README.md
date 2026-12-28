@@ -94,8 +94,11 @@ needs Java 21 to run; point `JAVA_HOME` at a JDK 21 if your default is newer.
 
 ## License
 
-Actinium's own code is MIT. See [`LICENSE`](LICENSE).
+Actinium's own code is all rights reserved: you can play with it, read it and put the unmodified jar
+in modpacks, but not copy or reuse the code. See [`LICENSE`](LICENSE). Versions up to 0.5.5-alpha were
+MIT and stay MIT.
 
 The renderer under `src/main/java/net/vulkanmod`, ported from VulkanMod by xCollateral, is
-LGPL-3.0, and so are the changes made to it here. A few Fabric Rendering API interfaces are
+LGPL-3.0, and so are the changes made to it here. The light map under
+`src/main/java/net/actinium/perf/uranium` is adapted from Uranium and LGPL-3.0 too. A few Fabric Rendering API interfaces are
 Apache-2.0. See [`NOTICE`](NOTICE) and [`LICENSE-VulkanMod-LGPL-3.0.txt`](LICENSE-VulkanMod-LGPL-3.0.txt).
