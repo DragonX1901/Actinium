@@ -1,5 +1,6 @@
 package net.vulkanmod.vulkan.shader;
 
+import com.mojang.blaze3d.vertex.VertexFormat;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -15,6 +16,7 @@ public class PipelineState {
    private static final int MAX_TARGETS = 8;
    private static PipelineState.BlendInfo[] targetBlend;
    public static PipelineState currentState = DEFAULT;
+   public static VertexFormat drawnFormat;
    final RenderPass renderPass;
    int assemblyRasterState;
    int blendState_i;
@@ -22,6 +24,7 @@ public class PipelineState {
    int colorMask_i;
    int logicOp_i;
    private int[] targetBlendStates;
+   VertexFormat vertexFormat;
 
    public static PipelineState getCurrentPipelineState(RenderPass renderPass) {
       int assemblyRasterState = getAssemblyRasterState();
@@ -29,12 +32,13 @@ public class PipelineState {
       int currentColorMask = VRenderSystem.getColorMask();
       int depthState = getDepthState();
       int logicOp = getLogicOpState();
-      if (targetBlend == null && currentState.targetBlendStates == null
+      if (targetBlend == null && currentState.targetBlendStates == null && currentState.vertexFormat == drawnFormat
          && currentState.checkEquals(assemblyRasterState, blendState, depthState, logicOp, currentColorMask, renderPass)) {
          return currentState;
       }
 
       currentState = new PipelineState(assemblyRasterState, blendState, depthState, logicOp, currentColorMask, renderPass);
+      currentState.vertexFormat = drawnFormat;
       if (targetBlend != null) {
          currentState.targetBlendStates = Arrays.stream(targetBlend).mapToInt(PipelineState.BlendInfo::createBlendState).toArray();
       }
@@ -129,6 +133,7 @@ public class PipelineState {
             && this.logicOp_i == that.logicOp_i
             && this.assemblyRasterState == that.assemblyRasterState
             && this.colorMask_i == that.colorMask_i
+            && Objects.equals(this.vertexFormat, that.vertexFormat)
             && Arrays.equals(this.targetBlendStates, that.targetBlendStates);
       } else {
          return false;
@@ -137,7 +142,7 @@ public class PipelineState {
 
    @Override
    public int hashCode() {
-      return Objects.hash(this.blendState_i, this.depthState_i, this.logicOp_i, this.assemblyRasterState, this.colorMask_i, this.renderPass, Arrays.hashCode(this.targetBlendStates));
+      return Objects.hash(this.blendState_i, this.depthState_i, this.logicOp_i, this.assemblyRasterState, this.colorMask_i, this.renderPass, this.vertexFormat, Arrays.hashCode(this.targetBlendStates));
    }
 
    public static PipelineState.BlendInfo defaultBlendInfo() {

@@ -324,6 +324,7 @@ public abstract class Pipeline {
       int[] rawVertexLocations;
       int[] rawVertexFormats;
       int[] rawVertexOffsets;
+      Map<Integer, VertexInputKind> vertexInputs;
 
       public Builder(VertexFormat vertexFormat, String name) {
          this.vertexFormat = vertexFormat;
@@ -358,6 +359,10 @@ public abstract class Pipeline {
          this.rawVertexLocations = locations;
          this.rawVertexFormats = formats;
          this.rawVertexOffsets = offsets;
+      }
+
+      public void setVertexInputs(Map<Integer, VertexInputKind> vertexInputs) {
+         this.vertexInputs = vertexInputs;
       }
 
       public void addUBO(UBO ubo) {

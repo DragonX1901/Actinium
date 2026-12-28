@@ -78,6 +78,7 @@ public abstract class VRenderSystem {
    private static final Matrix4f DEPTH_RANGE_REMAP = new Matrix4f().m22(0.5F).m32(0.5F);
    private static final Matrix4f remappedProjection = new Matrix4f();
    private static final Matrix4f glProjection = new Matrix4f();
+   private static final Matrix4f currentModelView = new Matrix4f();
 
    public static Matrix4f toVulkanDepthRange(Matrix4f projection, Matrix4f dest) {
       return DEPTH_RANGE_REMAP.mul(projection, dest);
@@ -89,7 +90,14 @@ public abstract class VRenderSystem {
       calculateMVP();
    }
 
+   public static void syncMatrices(Matrix4f modelView, Matrix4f projection) {
+      if (!currentModelView.equals(modelView) || !glProjection.equals(projection)) {
+         applyMVP(modelView, projection);
+      }
+   }
+
    public static void applyModelViewMatrix(Matrix4f mat) {
+      currentModelView.set(mat);
       mat.get(modelViewMatrix.buffer.asFloatBuffer());
    }
 

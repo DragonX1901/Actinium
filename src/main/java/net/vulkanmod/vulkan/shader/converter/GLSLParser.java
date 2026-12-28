@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import net.vulkanmod.vulkan.shader.descriptor.ImageDescriptor;
+import net.vulkanmod.vulkan.shader.VertexInputKind;
 import net.vulkanmod.vulkan.shader.descriptor.UBO;
 import net.vulkanmod.vulkan.shader.layout.AlignedStruct;
 import net.vulkanmod.vulkan.shader.layout.Uniform;
@@ -895,6 +896,17 @@ public class GLSLParser {
       }
 
       return ubos;
+   }
+
+   public Map<Integer, VertexInputKind> getVertexInputs() {
+      Map<Integer, VertexInputKind> inputs = new HashMap<>();
+      for (Attribute attribute : this.vertInAttributes) {
+         for (int slot = 0; slot < attribute.slotCount(); slot++) {
+            inputs.put(attribute.location + slot, attribute.inputKind());
+         }
+      }
+
+      return inputs;
    }
 
    public List<ImageDescriptor> getSamplerList() {

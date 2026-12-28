@@ -1,6 +1,7 @@
 package net.vulkanmod.vulkan.shader.converter;
 
 import java.util.List;
+import net.vulkanmod.vulkan.shader.VertexInputKind;
 
 public class Attribute implements GLSLParser.Node {
    String ioType;
@@ -50,6 +51,10 @@ public class Attribute implements GLSLParser.Node {
          default -> 1;
       };
       return columns * Math.max(arraySize, 1);
+   }
+
+   VertexInputKind inputKind() {
+      return VertexInputKind.ofGlsl(this.suppliedType != null ? this.suppliedType : this.type);
    }
 
    public void convertFrom(String suppliedType) {

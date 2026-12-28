@@ -12,7 +12,9 @@ import net.vulkanmod.gl.VkGlProgram;
 import net.vulkanmod.interfaces.ShaderMixed;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.VRenderSystem;
+import net.vulkanmod.vulkan.shader.GraphicsPipeline;
 import net.vulkanmod.vulkan.shader.Pipeline;
+import net.vulkanmod.vulkan.shader.PipelineState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 
@@ -34,11 +36,13 @@ public abstract class BufferUploaderM {
       if (parameters.vertexCount() > 0) {
          ShaderInstance shaderInstance = RenderSystem.getShader();
          boolean glProgram = ShaderMixed.of(shaderInstance).usesGlProgram();
-         if (!glProgram && shaderInstance.getVertexFormat() != parameters.format()) {
+         GraphicsPipeline shaderPipeline = ShaderMixed.of(shaderInstance).getPipeline();
+         if (!glProgram && shaderPipeline != null && !shaderPipeline.selectFormat(parameters.format())) {
             meshData.close();
             return;
          }
 
+         VRenderSystem.syncMatrices(RenderSystem.getModelViewMatrix(), RenderSystem.getProjectionMatrix());
          VRenderSystem.setPrimitiveTopologyGL(parameters.mode().asGLMode);
          shaderInstance.setDefaultUniforms(
             parameters.mode(), RenderSystem.getModelViewMatrix(), RenderSystem.getProjectionMatrix(), Minecraft.getInstance().getWindow()
@@ -50,8 +54,9 @@ public abstract class BufferUploaderM {
             return;
          }
 
-         if (ShaderMixed.of(shaderInstance).getPipeline() != null) {
+         if (shaderPipeline != null) {
             Renderer.getDrawer().draw(meshData.vertexBuffer(), meshData.indexBuffer(), parameters.mode(), parameters.format(), parameters.vertexCount());
+            PipelineState.drawnFormat = null;
          }
       }
 

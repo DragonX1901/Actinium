@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.7-alpha
+
+**Fixed**
+- Things drawn with a shader that was made for a different vertex layout now show up. Actinium skipped them without a word, OpenGL draws them. This brings back the light rays of the Visual Effects+ pack (#3)
+- A mod that changes the current view matrix directly now also moves translucent entities drawn right after it
+
 ## 0.5.6-alpha
 
 **Faster**

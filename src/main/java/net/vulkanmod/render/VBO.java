@@ -20,6 +20,7 @@ import net.vulkanmod.vulkan.memory.buffer.VertexBuffer;
 import net.vulkanmod.vulkan.memory.buffer.index.AutoIndexBuffer;
 import net.vulkanmod.vulkan.shader.GraphicsPipeline;
 import net.vulkanmod.vulkan.shader.Pipeline;
+import net.vulkanmod.vulkan.shader.PipelineState;
 import net.vulkanmod.vulkan.texture.VTextureSelector;
 import org.joml.Matrix4f;
 
@@ -133,10 +134,16 @@ public class VBO {
          return;
       }
 
+      GraphicsPipeline pipeline = ShaderMixed.of(shaderInstance).getPipeline();
+      if (pipeline != null) {
+         pipeline.selectFormat(this.format);
+      }
+
       this.applyDrawState(modelView, projection);
       shaderInstance.apply();
-      if (ShaderMixed.of(shaderInstance).getPipeline() != null) {
+      if (pipeline != null) {
          this.drawBuffers();
+         PipelineState.drawnFormat = null;
       }
 
       shaderInstance.clear();

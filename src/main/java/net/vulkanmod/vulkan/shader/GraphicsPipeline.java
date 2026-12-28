@@ -8,7 +8,10 @@ import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import net.vulkanmod.Initializer;
 import net.vulkanmod.interfaces.VertexFormatMixed;
 import net.vulkanmod.render.vertex.CustomVertexFormat;
 import net.vulkanmod.vulkan.Renderer;
@@ -36,6 +39,8 @@ public class GraphicsPipeline extends Pipeline {
    private final Object2LongMap<PipelineState> graphicsPipelines = new Object2LongOpenHashMap();
    private final VertexFormat vertexFormat;
    private final GraphicsPipeline.VertexInputDescription vertexInputDescription;
+   private final Map<Integer, VertexInputKind> vertexInputs;
+   private final Map<VertexFormat, Boolean> otherFormats = new HashMap<>();
    private long vertShaderModule = 0L;
    private long fragShaderModule = 0L;
    private long geomShaderModule = 0L;
@@ -46,6 +51,7 @@ public class GraphicsPipeline extends Pipeline {
       this.imageDescriptors = builder.imageDescriptors;
       this.pushConstants = builder.pushConstants;
       this.vertexFormat = builder.vertexFormat;
+      this.vertexInputs = builder.vertexInputs;
       this.vertexInputDescription = builder.rawVertexLocations != null
          ? new GraphicsPipeline.VertexInputDescription(builder)
          : new GraphicsPipeline.VertexInputDescription(this.vertexFormat);
@@ -60,11 +66,47 @@ public class GraphicsPipeline extends Pipeline {
       PIPELINES.add(this);
    }
 
+   public boolean selectFormat(VertexFormat drawn) {
+      if (drawn.equals(this.vertexFormat)) {
+         PipelineState.drawnFormat = null;
+         return true;
+      }
+
+      if (!this.otherFormats.computeIfAbsent(drawn, this::canRead)) {
+         return false;
+      }
+
+      PipelineState.drawnFormat = drawn;
+      return true;
+   }
+
+   private boolean canRead(VertexFormat drawn) {
+      boolean readable = this.vertexInputs != null && VertexInputKind.supplies(drawn, this.vertexInputs);
+      if (!readable) {
+         Initializer.LOGGER.warn("Shader {} cannot read vertices made of {}, so a draw with it may not show", this.name, drawn.getElementAttributeNames());
+      }
+
+      return readable;
+   }
+
    public long getHandle(PipelineState state) {
       return this.graphicsPipelines.computeIfAbsent(state, this::createGraphicsPipeline);
    }
 
    private long createGraphicsPipeline(PipelineState state) {
+      if (state.vertexFormat == null) {
+         return this.buildPipeline(state, this.vertexInputDescription);
+      }
+
+      GraphicsPipeline.VertexInputDescription description = new GraphicsPipeline.VertexInputDescription(state.vertexFormat);
+      try {
+         return this.buildPipeline(state, description);
+      } finally {
+         description.cleanUp();
+      }
+   }
+
+   private long buildPipeline(PipelineState state, GraphicsPipeline.VertexInputDescription vertexInput) {
       MemoryStack stack = MemoryStack.stackPush();
 
       long var21;
@@ -90,9 +132,9 @@ public class GraphicsPipeline extends Pipeline {
          }
          VkPipelineVertexInputStateCreateInfo vertexInputInfo = VkPipelineVertexInputStateCreateInfo.calloc(stack);
          vertexInputInfo.sType(19);
-         if (this.vertexInputDescription != null) {
-            vertexInputInfo.pVertexBindingDescriptions(this.vertexInputDescription.bindingDescriptions);
-            vertexInputInfo.pVertexAttributeDescriptions(this.vertexInputDescription.attributeDescriptions);
+         if (vertexInput != null) {
+            vertexInputInfo.pVertexBindingDescriptions(vertexInput.bindingDescriptions);
+            vertexInputInfo.pVertexAttributeDescriptions(vertexInput.attributeDescriptions);
          }
 
          int topology = PipelineState.AssemblyRasterState.decodeTopology(state.assemblyRasterState);

@@ -460,6 +460,7 @@ public abstract class ShaderInstanceM implements ShaderMixed {
       String vshProcessed = GlslPatcher.remapDepthRange(parser.getOutput(GLSLParser.Stage.VERTEX));
       String fshProcessed = parser.getOutput(GLSLParser.Stage.FRAGMENT);
       builder.setUniforms(List.of(ubos), samplers);
+      builder.setVertexInputs(parser.getVertexInputs());
       builder.setShaderSrc(SPIRVUtils.ShaderKind.VERTEX_SHADER, vshProcessed);
       builder.setShaderSrc(SPIRVUtils.ShaderKind.FRAGMENT_SHADER, fshProcessed);
 

@@ -5,12 +5,23 @@ import net.actinium.gl.VkImages;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.GlStateManager;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.BufferUploader;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.Tesselator;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
+import com.mojang.blaze3d.vertex.VertexSorting;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.vulkanmod.vulkan.texture.VulkanImage;
+import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
@@ -179,6 +190,9 @@ final class RawGlTest {
          orientation();
       }
       floatTargets(framebuffer);
+      GL30.glBindFramebuffer(0x8D40, framebuffer);
+      GL11.glViewport(0, 0, SIZE, SIZE);
+      shaderDraws();
 
       GL30.glBindVertexArray(0);
       GL20.glUseProgram(0);
@@ -649,6 +663,81 @@ final class RawGlTest {
       }
    }
 
+   private static void shaderDraws() {
+      Matrix4f projection = RenderSystem.getProjectionMatrix();
+      VertexSorting sorting = RenderSystem.getVertexSorting();
+      Matrix4f modelView = RenderSystem.getModelViewMatrix();
+      Matrix4f previous = new Matrix4f(modelView);
+      float fogStart = RenderSystem.getShaderFogStart();
+      RenderSystem.setProjectionMatrix(new Matrix4f(), VertexSorting.ORTHOGRAPHIC_Z);
+      RenderSystem.setShader(GameRenderer::getPositionShader);
+      RenderSystem.setShaderColor(0.0F, 1.0F, 0.0F, 1.0F);
+      RenderSystem.setShaderFogStart(Float.MAX_VALUE);
+      RenderSystem.disableBlend();
+      RenderSystem.disableDepthTest();
+      RenderSystem.disableCull();
+
+      modelView.identity();
+      reset();
+      shaderQuad(DefaultVertexFormat.POSITION);
+      checkPixel("shader draw, left", 4, 8, GREEN);
+      checkPixel("shader draw, right", 12, 8, GREEN);
+
+      modelView.translation(1.0F, 0.0F, 0.0F);
+      reset();
+      shaderQuad(DefaultVertexFormat.POSITION);
+      checkPixel("matrix changed in place, left", 4, 8, 0);
+      checkPixel("matrix changed in place, right", 12, 8, GREEN);
+
+      modelView.identity();
+      reset();
+      shaderQuad(DefaultVertexFormat.POSITION_COLOR);
+      checkPixel("vertices with more than the shader reads, left", 4, 8, GREEN);
+      checkPixel("vertices with more than the shader reads, right", 12, 8, GREEN);
+
+      reset();
+      shaderQuad(DefaultVertexFormat.POSITION);
+      checkPixel("shader draw after another layout", 12, 8, GREEN);
+
+      RenderSystem.setShader(GameRenderer::getRendertypeEntityTranslucentCullShader);
+      for (int unit = 0; unit < 3; unit++) {
+         RenderSystem.setShaderTexture(unit, MissingTextureAtlasSprite.getTexture().getId());
+      }
+
+      reset();
+      shaderQuad(DefaultVertexFormat.NEW_ENTITY);
+      checkAlpha("entity draw, left", 4, 255);
+      checkAlpha("entity draw, right", 12, 255);
+
+      modelView.translation(1.0F, 0.0F, 0.0F);
+      reset();
+      shaderQuad(DefaultVertexFormat.NEW_ENTITY);
+      checkAlpha("entity draw with a matrix changed in place, left", 4, 0);
+      checkAlpha("entity draw with a matrix changed in place, right", 12, 255);
+
+      modelView.set(previous);
+      RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+      RenderSystem.setShaderFogStart(fogStart);
+      RenderSystem.setProjectionMatrix(projection, sorting);
+      RenderSystem.enableCull();
+   }
+
+   private static void shaderQuad(VertexFormat format) {
+      BufferBuilder builder = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, format);
+      for (float[] corner : new float[][]{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}) {
+         VertexConsumer vertex = builder.addVertex(corner[0], corner[1], 0.0F);
+         if (format.contains(VertexFormatElement.COLOR)) {
+            vertex.setColor(255, 0, 0, 255);
+         }
+
+         if (format.contains(VertexFormatElement.NORMAL)) {
+            vertex.setUv(0.0F, 0.0F).setOverlay(0).setLight(0).setNormal(0.0F, 0.0F, 1.0F);
+         }
+      }
+
+      BufferUploader.drawWithShader(builder.buildOrThrow());
+   }
+
    private static void orientation() {
       reset();
       int previous = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
@@ -863,6 +952,14 @@ final class RawGlTest {
          ByteBuffer pixel = stack.calloc(4);
          GL11.glReadPixels(x, y, 1, 1, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixel);
          check(name, expected, pixel.getInt(0));
+      }
+   }
+
+   private static void checkAlpha(String name, int x, int expected) {
+      try (MemoryStack stack = MemoryStack.stackPush()) {
+         ByteBuffer pixel = stack.calloc(4);
+         GL11.glReadPixels(x, 8, 1, 1, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixel);
+         check(name, expected, pixel.get(3) & 0xFF);
       }
    }
 
