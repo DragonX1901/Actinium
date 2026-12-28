@@ -2,6 +2,9 @@
 
 Actinium's own code is all rights reserved, see [`LICENSE`](LICENSE). The jar also contains the following.
 
+LGPL-3.0 builds on GPL-3.0, so the text of that license is included too, in
+[`LICENSE-GPL-3.0.txt`](LICENSE-GPL-3.0.txt). No part of Actinium is under GPL-3.0 itself.
+
 ## VulkanMod
 
 - **Version:** 0.6.8 for Minecraft 1.21.1, ported from Fabric to NeoForge
