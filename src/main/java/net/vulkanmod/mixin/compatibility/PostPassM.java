@@ -1,5 +1,6 @@
 package net.vulkanmod.mixin.compatibility;
 
+import net.vulkanmod.interfaces.PostEffect;
 import com.mojang.blaze3d.pipeline.MainTarget;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -84,7 +85,10 @@ public class PostPassM {
          Renderer.setViewportState(0, 0, this.outTarget.width, this.outTarget.height);
       } else {
          VkGlTexture input = VkGlTexture.getTexture(this.inTarget.getColorTextureId());
-         boolean topDown = input != null && input.getVulkanImage() != null && input.getVulkanImage().topDown;
+         // An effect that draws from vertex positions alone, such as FancyMenu's smooth images,
+         // leaves its rows in OpenGL order whatever its input's order is.
+         boolean topDown = ((PostEffect)this.effect).actinium$readsInput()
+            && input != null && input.getVulkanImage() != null && input.getVulkanImage().topDown;
          if (!topDown && this.outTarget instanceof MainTarget) {
             Renderer.setViewportState(0, 0, this.outTarget.width, this.outTarget.height);
          }
