@@ -51,7 +51,7 @@ public abstract class RenderSystemMixin {
 
     @Inject(method = "initRenderer", at = @At("HEAD"), cancellable = true, remap = false)
     private static void actinium$skipGlRendererInit(int debugVerbosity, boolean synchronous, CallbackInfo ci) {
-        if (!ActiniumClient.isActive() || net.actinium.ActiniumMixinPlugin.shadersMode()) {
+        if (!ActiniumClient.isActive()) {
             return;
         }
         ACTINIUM$LOGGER.info("Skipping OpenGL renderer init; running on Vulkan ({})",

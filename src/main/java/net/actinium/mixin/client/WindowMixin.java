@@ -56,14 +56,6 @@ public abstract class WindowMixin {
         VkContext ctx = VkContext.bootstrap(window, validation);
         ActiniumClient.onVulkanReady(ctx, window);
 
-        if (net.actinium.ActiniumMixinPlugin.shadersMode()) {
-            net.actinium.interop.bridge.GLContextBridge.install();
-            GLCapabilities routed = GL.getCapabilities();
-            if (routed != null) {
-                return routed;
-            }
-        }
-
         return ActiniumClient.stubCapabilities();
     }
 

@@ -660,11 +660,7 @@ public final class GLRouter {
         getIntegerv = prepare(c, "glGetIntegerv", (ret, a) -> writeIntegers(i(a, 0), ActiniumGL.stateIntegers(i(a, 0)), p(a, 1)), v, u, p);
         getBooleanv = prepare(c, "glGetBooleanv", (ret, a) -> writeBooleans(i(a, 0), ActiniumGL.stateIntegers(i(a, 0)), p(a, 1)), v, u, p);
         getFloatv = prepare(c, "glGetFloatv", (ret, a) -> writeFloats(i(a, 0), ActiniumGL.stateFloats(i(a, 0)), p(a, 1)), v, u, p);
-        if (net.actinium.ActiniumMixinPlugin.shadersMode()) {
-            hideCapabilities(c, "OpenGL44", "OpenGL45", "OpenGL46", "GL_ARB_buffer_storage", "GL_ARB_direct_state_access");
-        } else {
-            hideCapabilities(c, "OpenGL45", "OpenGL46", "GL_ARB_direct_state_access");
-        }
+        hideCapabilities(c, "OpenGL45", "OpenGL46", "GL_ARB_direct_state_access");
     }
 
     private static void installRendererStateRoutes(GLCapabilities c) throws ReflectiveOperationException {

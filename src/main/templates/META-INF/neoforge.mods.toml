@@ -46,16 +46,16 @@ side = "CLIENT"
 
 [[dependencies."${mod_id}"]]
 modId = "iris"
-type = "optional"
-reason = "Iris needs the Actinium Shaders add-on to run on Actinium."
+type = "incompatible"
+reason = "Iris needs Sodium, which can't run together with Actinium. Remove Iris."
 versionRange = "*"
 ordering = "NONE"
 side = "CLIENT"
 
 [[dependencies."${mod_id}"]]
 modId = "sodium"
-type = "optional"
-reason = "Sodium replaces the chunk renderer Actinium also replaces; install the Actinium Shaders add-on to run them together."
+type = "incompatible"
+reason = "Actinium replaces the same chunk renderer as Sodium. Remove Sodium and the mods that need it."
 versionRange = "*"
 ordering = "NONE"
 side = "CLIENT"
