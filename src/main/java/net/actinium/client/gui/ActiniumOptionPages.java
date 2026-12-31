@@ -31,7 +31,7 @@ public final class ActiniumOptionPages {
     }
 
     public static List<OptionPage> build() {
-        return List.of(general(), quality(), performance(), advanced(), actinium());
+        return List.of(general(), quality(), performance(), advanced(), actinium(), ModSettings.page());
     }
 
 

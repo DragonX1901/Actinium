@@ -57,10 +57,12 @@ public class ActiniumOptionsScreen extends Screen {
         tabs.clear();
         buttons.clear();
 
+        int titleWidths = pages.stream().mapToInt(page -> font.width(page.title()) + 2).sum();
+        int tabPadding = Math.clamp((width - 2 * MARGIN - titleWidths) / pages.size(), 2, 18);
         int tabX = MARGIN;
         for (int i = 0; i < pages.size(); i++) {
             OptionPage page = pages.get(i);
-            int tabWidth = font.width(page.title()) + 18;
+            int tabWidth = font.width(page.title()) + tabPadding;
             tabs.add(addWidget(new TabButton(tabX, TAB_Y, tabWidth, TAB_HEIGHT, page.title(), i)));
             tabX += tabWidth + 2;
         }
@@ -226,13 +228,15 @@ public class ActiniumOptionsScreen extends Screen {
                 y += LINE_HEIGHT;
             }
 
-            y += 6;
-            for (FormattedCharSequence line : font.split(Component.translatable("actinium.options.impact",
-                    hovered.impact().label()), w)) {
-                guiGraphics.drawString(font, line, x, y, Theme.TEXT_DIM, false);
-                y += LINE_HEIGHT;
+            if (hovered.impact() != null) {
+                y += 6;
+                for (FormattedCharSequence line : font.split(Component.translatable("actinium.options.impact",
+                        hovered.impact().label()), w)) {
+                    guiGraphics.drawString(font, line, x, y, Theme.TEXT_DIM, false);
+                    y += LINE_HEIGHT;
+                }
+                y += 4;
             }
-            y += 4;
 
             if (!hovered.isAvailable()) {
                 for (FormattedCharSequence line : font.split(hovered.unavailableReason(), w)) {
