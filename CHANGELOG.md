@@ -20,6 +20,7 @@
 - With Sodium or Iris installed the game crashed with an error that didn't say why. It now shows a screen that tells you to remove them
 
 **Changed**
+- The license now allows changing Actinium for yourself and sharing that jar privately with friends, as long as it's marked as unofficial. Publishing or selling modified versions is still not allowed
 - The hooks for the separate Actinium Shaders add-on are gone for now, so Sodium and Iris can't be installed next to Actinium
 
 ## 0.5.7-alpha
