@@ -2,6 +2,7 @@ package net.vulkanmod.interfaces;
 
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 
 public interface ExtendedVertexBuilder {
    static ExtendedVertexBuilder of(VertexConsumer vertexConsumer) {
@@ -22,6 +23,14 @@ public interface ExtendedVertexBuilder {
 
    default long beginParticleQuad() {
       return 0L;
+   }
+
+   default long beginTextQuad() {
+      return 0L;
+   }
+
+   default TextureAtlasSprite targetSprite() {
+      return null;
    }
 
    void vertex(float var1, float var2, float var3, int var4, float var5, float var6, int var7, int var8, int var9);

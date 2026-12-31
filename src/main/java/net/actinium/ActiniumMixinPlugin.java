@@ -67,9 +67,17 @@ public class ActiniumMixinPlugin implements IMixinConfigPlugin {
             "net.actinium.mixin.renderer.VertexFormatRendererMixin");
 
     private static final java.util.Set<String> COMPATIBILITY_ONLY = java.util.Set.of(
+            "net.actinium.mixin.perf.BakedGlyphMixin",
             "net.actinium.mixin.GlStateManagerSafetyNet",
             "net.actinium.mixin.GlBridgeMixin",
             "net.actinium.mixin.GlBridgeFrameMixin");
+
+    private static final java.util.Set<String> LITHIUM_COVERS = java.util.Set.of(
+            "net.actinium.mixin.perf.EntityMixin",
+            "net.actinium.mixin.perf.EntityGetterMixin",
+            "net.actinium.mixin.perf.LevelEntityQueryMixin",
+            "net.actinium.mixin.perf.LevelEntityGetterAdapterMixin",
+            "net.actinium.mixin.perf.EntitySectionMixin");
 
     public static boolean rendererMode() {
         return Boolean.getBoolean("actinium.renderer");
@@ -77,6 +85,9 @@ public class ActiniumMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (LITHIUM_COVERS.contains(mixinClassName)) {
+            return !modLoaded("lithium");
+        }
         if (mixinClassName.startsWith("net.actinium.mixin.compat.ImmediatelyFast")) {
             return modLoaded("immediatelyfast");
         }
@@ -204,6 +215,30 @@ public class ActiniumMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo info) {
+        if (mixinClassName.equals("net.actinium.mixin.perf.EntityMixin")) {
+            entityCollisionsChanged = longerThan(targetClass, "canBeCollidedWith", 2) || longerThan(targetClass, "canCollideWith", 11);
+        }
+    }
+
+    private static boolean entityCollisionsChanged = true;
+
+    public static boolean entityCollisionsChanged() {
+        return entityCollisionsChanged;
+    }
+
+    private static boolean longerThan(ClassNode type, String method, int vanillaLength) {
+        for (var node : type.methods) {
+            if (node.name.equals(method)) {
+                int length = 0;
+                for (var instruction : node.instructions) {
+                    if (instruction.getOpcode() >= 0) {
+                        length++;
+                    }
+                }
+                return length > vanillaLength;
+            }
+        }
+        return true;
     }
 
     private static boolean modLoaded(String modId) {

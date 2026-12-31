@@ -154,15 +154,15 @@ public class ColorUtil {
       }
 
       public static float unpackR(int color) {
-         return ColorUtil.unpackColor(color, 24);
+         return ColorUtil.unpackColor(color, 0);
       }
 
       public static float unpackG(int color) {
-         return ColorUtil.unpackColor(color, 16);
+         return ColorUtil.unpackColor(color, 8);
       }
 
       public static float unpackB(int color) {
-         return ColorUtil.unpackColor(color, 8);
+         return ColorUtil.unpackColor(color, 16);
       }
 
       public static int fromArgb32(int i) {

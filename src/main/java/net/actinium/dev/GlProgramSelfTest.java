@@ -980,6 +980,7 @@ public final class GlProgramSelfTest {
          if (targetsProgram < 0) {
             targetsProgram = 0;
             RawGlTest.run();
+            FastPathTest.run();
             renderTargets();
             int program = link(TYPED_VERTEX, TARGETS_FRAGMENT);
             if (program == 0) {

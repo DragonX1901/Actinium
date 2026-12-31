@@ -12,7 +12,11 @@ import org.lwjgl.vulkan.VkQueryPoolCreateInfo;
 import org.lwjgl.vulkan.VkQueueFamilyProperties;
 
 public class GpuTimer {
+   private static final int KEEP_RUNNING = 120;
+
    private static GpuTimer INSTANCE;
+   private static int framesWanted;
+   private static boolean running;
    private final long queryPool;
    private final boolean[] pending;
    private final double nanosPerTick;
@@ -21,6 +25,7 @@ public class GpuTimer {
    private float smoothedMs;
 
    public static void create(int frames) {
+      running = false;
       if (INSTANCE != null) {
          INSTANCE.cleanUp();
          INSTANCE = null;
@@ -59,19 +64,21 @@ public class GpuTimer {
    }
 
    public static void beginFrame(VkCommandBuffer commandBuffer, int frame) {
-      if (INSTANCE != null && frame < INSTANCE.pending.length) {
+      running = INSTANCE != null && framesWanted > 0 && frame < INSTANCE.pending.length;
+      if (running) {
+         framesWanted--;
          INSTANCE.begin(commandBuffer, frame);
       }
    }
 
    public static void markStart(VkCommandBuffer commandBuffer, int frame) {
-      if (INSTANCE != null && frame < INSTANCE.pending.length) {
+      if (running) {
          VK10.vkCmdWriteTimestamp(commandBuffer, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, INSTANCE.queryPool, frame * 2);
       }
    }
 
    public static void endFrame(VkCommandBuffer commandBuffer, int frame) {
-      if (INSTANCE != null && frame < INSTANCE.pending.length) {
+      if (running) {
          VK10.vkCmdWriteTimestamp(commandBuffer, VK10.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, INSTANCE.queryPool, frame * 2 + 1);
          INSTANCE.pending[frame] = true;
       }
@@ -98,6 +105,7 @@ public class GpuTimer {
    }
 
    public static String getStats() {
+      framesWanted = KEEP_RUNNING;
       return INSTANCE == null ? null : "GPU frame: %.2f ms (avg %.2f ms)".formatted(INSTANCE.frameMs, INSTANCE.smoothedMs);
    }
 

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.8-alpha
+
+**Added**
+- The video settings have a "Mods" page that opens the settings of your other mods. Mods without a settings screen of their own are listed too, as long as they use NeoForge's config files (#2)
+
+**Faster**
+- Many dropped items in one place cost far less. Items, mobs and everything else that moves now only check collisions with things that can block them, like boats and shulkers, instead of with every entity nearby. With 1,500 items on the ground, a server tick went from about 19 to 5 ms, and the game's work per frame from about 34 to 15 ms. With Lithium installed its own version of this is used
+- Signs, name tags and other text are written and sorted faster. With 700 signs in view, the work per frame went from about 8.5 to 5.8 ms
+- Chests, signs, banners, beds and shulker boxes use the same fast model code as mobs. About a fifth less work per frame in a room full of them
+- The graphics card's frame time is only measured while F3 is open
+
+**Fixed**
+- Item models with their own colors, light or shading baked in, which some mods use, had wrong colors and no glow
+- With Sodium or Iris installed the game crashed with an error that didn't say why. It now shows a screen that tells you to remove them
+
+**Changed**
+- The hooks for the separate Actinium Shaders add-on are gone for now, so Sodium and Iris can't be installed next to Actinium
+
 ## 0.5.7-alpha
 
 **Fixed**

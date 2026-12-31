@@ -1,0 +1,288 @@
+package net.actinium.dev;
+
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexSorting;
+import com.mojang.math.Axis;
+import it.unimi.dsi.fastutil.ints.IntArrays;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import net.actinium.perf.DistanceSorter;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.font.glyphs.BakedGlyph;
+import net.minecraft.client.model.geom.ModelLayers;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.Sheets;
+import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySelector;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import org.joml.Vector3f;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+final class FastPathTest {
+   private static final Logger LOGGER = LoggerFactory.getLogger("Actinium/FastPathTest");
+   private static final int LIGHT = 0x00B00050;
+   private static final int OVERLAY = 0x000A0003;
+   private static int checks;
+   private static int passed;
+
+   private FastPathTest() {
+   }
+
+   static void run() {
+      checks = 0;
+      passed = 0;
+      sorting();
+      sortedIndices();
+      glyphs();
+      bakedQuads();
+      modelParts();
+      entityCollisions();
+      LOGGER.info("{} of {} fast path checks passed", passed, checks);
+   }
+
+   private static void sorting() {
+      float[] odd = {0.0F, -0.0F, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.MIN_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -1.0F};
+      Random random = new Random(7);
+      for (int count : new int[]{0, 1, 255, 256, 257, 5000, 40000}) {
+         for (int kind = 0; kind < 3; kind++) {
+            Vector3f[] points = new Vector3f[count];
+            for (int i = 0; i < count; i++) {
+               float x = switch (kind) {
+                  case 0 -> random.nextFloat() * 200.0F - 100.0F;
+                  case 1 -> random.nextInt(9) == 0 ? odd[random.nextInt(odd.length)] : random.nextInt(20);
+                  default -> count - i;
+               };
+               points[i] = new Vector3f(x, 0.0F, 0.0F);
+            }
+
+            int[] expected = new int[count];
+            Arrays.setAll(expected, i -> i);
+            IntArrays.mergeSort(expected, (a, b) -> Float.compare(points[b].x, points[a].x));
+            check("sort " + count + " kind " + kind, Arrays.equals(expected, DistanceSorter.sort(points, p -> p.x)));
+         }
+      }
+   }
+
+   private static void sortedIndices() {
+      try (ByteBufferBuilder vertices = new ByteBufferBuilder(4096); ByteBufferBuilder indices = new ByteBufferBuilder(4096)) {
+         BufferBuilder builder = new BufferBuilder(vertices, VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION);
+         float[] depths = {3.0F, 9.0F, 1.0F};
+         for (float depth : depths) {
+            builder.addVertex(-1.0F, -1.0F, depth).addVertex(-1.0F, 1.0F, depth).addVertex(1.0F, 1.0F, depth).addVertex(1.0F, -1.0F, depth);
+         }
+
+         try (MeshData mesh = builder.buildOrThrow()) {
+            mesh.sortQuads(indices, VertexSorting.DISTANCE_TO_ORIGIN);
+            ByteBuffer buffer = mesh.indexBuffer();
+            int[] actual = new int[18];
+            Arrays.setAll(actual, i -> buffer.getShort(i * 2));
+            check("sorted indices", Arrays.equals(actual, new int[]{4, 5, 6, 6, 7, 4, 0, 1, 2, 2, 3, 0, 8, 9, 10, 10, 11, 8}));
+         }
+      }
+   }
+
+   private static void glyphs() {
+      BakedGlyph glyph = new BakedGlyph(null, 0.1F, 0.2F, 0.3F, 0.45F, 0.5F, 5.5F, 1.0F, 8.0F);
+      for (boolean italic : new boolean[]{false, true}) {
+         compare("glyph italic " + italic, DefaultVertexFormat.POSITION_COLOR_TEX_LIGHTMAP,
+            consumer -> glyph.render(italic, 12.0F, 7.0F, pose().last().pose(), consumer, 0.9F, 0.25F, 0.5F, 0.75F, LIGHT));
+      }
+      compare("glyph in another layout", DefaultVertexFormat.POSITION_TEX_LIGHTMAP_COLOR,
+         consumer -> glyph.render(false, 12.0F, 7.0F, pose().last().pose(), consumer, 0.9F, 0.25F, 0.5F, 0.75F, LIGHT));
+   }
+
+   private static void bakedQuads() {
+      Random random = new Random(11);
+      for (int kind = 0; kind < 4; kind++) {
+         int[] data = new int[32];
+         for (int vertex = 0; vertex < 4; vertex++) {
+            for (int i = 0; i < 6; i++) {
+               data[vertex * 8 + i] = Float.floatToRawIntBits(random.nextFloat());
+            }
+            data[vertex * 8 + 3] = kind == 0 ? -1 : 0x80FF4020 + vertex * (kind == 3 ? 0x01010101 : 0);
+            data[vertex * 8 + 6] = kind < 2 ? 0 : 0x00F00000;
+            data[vertex * 8 + 7] = kind < 2 ? 0 : 0x005A5A00;
+         }
+
+         BakedQuad quad = new BakedQuad(data, -1, Direction.NORTH, null, true);
+         float[] brightness = kind == 3 ? new float[]{1.0F, 0.8F, 0.6F, 0.9F} : new float[]{1.0F, 1.0F, 1.0F, 1.0F};
+         int[] lights = {LIGHT, LIGHT, LIGHT + 16, LIGHT};
+         for (boolean ownColor : new boolean[]{true, false}) {
+            compare("quad " + kind + " own color " + ownColor, DefaultVertexFormat.NEW_ENTITY,
+               consumer -> consumer.putBulkData(pose().last(), quad, brightness, 0.9F, 0.7F, 0.5F, 1.0F, lights, OVERLAY, ownColor));
+         }
+      }
+   }
+
+   private static void modelParts() {
+      ModelPart chest = Minecraft.getInstance().getEntityModels().bakeLayer(ModelLayers.CHEST);
+      compare("model part", DefaultVertexFormat.NEW_ENTITY, consumer -> chest.render(pose(), consumer, LIGHT, OVERLAY, 0xC0A08060));
+      compare("model part on an atlas", DefaultVertexFormat.NEW_ENTITY,
+         consumer -> chest.render(pose(), Sheets.CHEST_LOCATION.sprite().wrap(consumer), LIGHT, OVERLAY, 0xC0A08060));
+      compare("model part on an atlas twice", DefaultVertexFormat.NEW_ENTITY,
+         consumer -> chest.render(pose(), Sheets.CHEST_LOCATION.sprite().wrap(Sheets.CHEST_TRAP_LOCATION.sprite().wrap(consumer)), LIGHT, OVERLAY, -1));
+   }
+
+   private static void entityCollisions() {
+      var server = Minecraft.getInstance().getSingleplayerServer();
+      var player = Minecraft.getInstance().player;
+      if (server == null || player == null) {
+         return;
+      }
+
+      Vec3 at = player.position().add(0.0, 40.0, 0.0);
+      try {
+         server.submit(() -> collide(server.getLevel(player.level().dimension()), at)).get(20, TimeUnit.SECONDS);
+      } catch (Exception e) {
+         LOGGER.error("Could not check entity collisions", e);
+         checks++;
+      }
+   }
+
+   private static void collide(ServerLevel level, Vec3 at) {
+      List<Entity> spawned = new ArrayList<>();
+      for (EntityType<?> type : List.of(EntityType.ITEM, EntityType.BOAT, EntityType.SHULKER, EntityType.COW, EntityType.MINECART)) {
+         Entity entity = type.create(level);
+         entity.setNoGravity(true);
+         entity.setPos(at);
+         level.addFreshEntity(entity);
+         spawned.add(entity);
+      }
+
+      AABB box = new AABB(at, at).inflate(1.0);
+      for (Entity mover : spawned) {
+         check("collisions of " + mover.getType(), sameBoxes(level, mover, box));
+      }
+      check("collisions of nobody", level.getEntityCollisions(null, box).size() == 2);
+      check("an item meets a boat and a shulker", level.getEntityCollisions(spawned.get(0), box).size() == 2);
+
+      spawned.get(1).setPos(at.add(48.0, 0.0, 0.0));
+      check("a boat that moved away", level.getEntityCollisions(spawned.get(0), box).size() == 1);
+      check("a boat in its new place", level.getEntityCollisions(spawned.get(0), box.move(48.0, 0.0, 0.0)).size() == 1);
+      spawned.get(2).discard();
+      check("a shulker that is gone", level.getEntityCollisions(spawned.get(0), box).isEmpty());
+      spawned.forEach(Entity::discard);
+   }
+
+   private static boolean sameBoxes(ServerLevel level, Entity mover, AABB box) {
+      List<AABB> expected = new ArrayList<>();
+      for (Entity entity : level.getEntities(mover, box.inflate(1.0E-7), EntitySelector.NO_SPECTATORS.and(mover::canCollideWith))) {
+         expected.add(entity.getBoundingBox());
+      }
+      return expected.equals(level.getEntityCollisions(mover, box).stream().map(VoxelShape::bounds).toList());
+   }
+
+   private static PoseStack pose() {
+      PoseStack pose = new PoseStack();
+      pose.translate(3.0F, -2.0F, 5.0F);
+      pose.mulPose(Axis.YP.rotationDegrees(37.0F));
+      pose.mulPose(Axis.XP.rotationDegrees(21.0F));
+      pose.scale(0.5F, 0.5F, 0.5F);
+      return pose;
+   }
+
+   private static void compare(String name, VertexFormat format, Consumer<VertexConsumer> draw) {
+      try (ByteBufferBuilder fastBytes = new ByteBufferBuilder(4096); ByteBufferBuilder plainBytes = new ByteBufferBuilder(4096)) {
+         BufferBuilder fast = new BufferBuilder(fastBytes, VertexFormat.Mode.QUADS, format);
+         BufferBuilder plain = new BufferBuilder(plainBytes, VertexFormat.Mode.QUADS, format);
+         draw.accept(fast);
+         draw.accept(new PlainConsumer(plain));
+         try (MeshData a = fast.buildOrThrow(); MeshData b = plain.buildOrThrow()) {
+            check(name, sameVertices(name, a.vertexBuffer(), b.vertexBuffer(), format));
+         }
+      }
+   }
+
+   private static boolean sameVertices(String name, ByteBuffer fast, ByteBuffer plain, VertexFormat format) {
+      if (fast.remaining() != plain.remaining()) {
+         LOGGER.error("{}: wrote {} bytes instead of {}", name, fast.remaining(), plain.remaining());
+         return false;
+      }
+
+      int stride = format.getVertexSize();
+      for (int vertex = 0; vertex * stride < fast.remaining(); vertex++) {
+         for (var element : format.getElements()) {
+            int offset = vertex * stride + format.getOffset(element);
+            for (int i = 0; i < element.count(); i++) {
+               int at = offset + i * element.type().size();
+               double difference = switch (element.type()) {
+                  case FLOAT -> Math.abs(fast.getFloat(at) - plain.getFloat(at)) * 10000.0;
+                  case BYTE -> Math.abs(fast.get(at) - plain.get(at));
+                  case UBYTE -> Math.abs(fast.get(at) - plain.get(at)) * 2.0;
+                  default -> Math.abs(fast.getShort(at) - plain.getShort(at)) * 2.0;
+               };
+               if (difference > 1.0) {
+                  LOGGER.error("{}: vertex {} {} [{}] is off by {}", name, vertex, element, i, difference);
+                  return false;
+               }
+            }
+         }
+      }
+      return true;
+   }
+
+   private static void check(String name, boolean ok) {
+      checks++;
+      if (ok) {
+         passed++;
+      } else {
+         LOGGER.error("{} failed", name);
+      }
+   }
+
+   private record PlainConsumer(BufferBuilder builder) implements VertexConsumer {
+      @Override
+      public VertexConsumer addVertex(float x, float y, float z) {
+         this.builder.addVertex(x, y, z);
+         return this;
+      }
+
+      @Override
+      public VertexConsumer setColor(int red, int green, int blue, int alpha) {
+         this.builder.setColor(red, green, blue, alpha);
+         return this;
+      }
+
+      @Override
+      public VertexConsumer setUv(float u, float v) {
+         this.builder.setUv(u, v);
+         return this;
+      }
+
+      @Override
+      public VertexConsumer setUv1(int u, int v) {
+         this.builder.setUv1(u, v);
+         return this;
+      }
+
+      @Override
+      public VertexConsumer setUv2(int u, int v) {
+         this.builder.setUv2(u, v);
+         return this;
+      }
+
+      @Override
+      public VertexConsumer setNormal(float x, float y, float z) {
+         this.builder.setNormal(x, y, z);
+         return this;
+      }
+   }
+}

@@ -29,13 +29,23 @@ public class SpriteCoordinateExpanderM implements ExtendedVertexBuilder {
       SpriteActivity.markVisible(textureAtlasSprite.contents());
       if (vertexConsumer instanceof ExtendedVertexBuilder) {
          this.extDelegate = (ExtendedVertexBuilder)vertexConsumer;
-         this.canUseFastVertex = true;
+         this.canUseFastVertex = this.extDelegate.canUseFastVertex();
       }
    }
 
    @Override
    public boolean canUseFastVertex() {
       return this.canUseFastVertex;
+   }
+
+   @Override
+   public long beginEntityVertices(int count) {
+      return this.targetSprite() != null && this.extDelegate.targetSprite() == null ? this.extDelegate.beginEntityVertices(count) : 0L;
+   }
+
+   @Override
+   public TextureAtlasSprite targetSprite() {
+      return this.sprite.getClass() == TextureAtlasSprite.class ? this.sprite : null;
    }
 
    @Override

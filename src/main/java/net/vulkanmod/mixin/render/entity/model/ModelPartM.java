@@ -5,6 +5,7 @@ import com.mojang.blaze3d.vertex.PoseStack.Pose;
 import java.util.List;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.model.geom.ModelPart.Cube;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.vulkanmod.interfaces.ExtendedVertexBuilder;
 import net.vulkanmod.interfaces.ModelPartCubeMixed;
 import net.vulkanmod.render.model.CubeModel;
@@ -87,6 +88,18 @@ public abstract class ModelPartM {
          axes[5] = this.packAxis(matrix3f.m20, matrix3f.m21, matrix3f.m22, -1.0F);
       }
 
+      TextureAtlasSprite sprite = vertexBuilder.targetSprite();
+      float startU = 0.0F;
+      float startV = 0.0F;
+      float sizeU = 1.0F;
+      float sizeV = 1.0F;
+      if (sprite != null) {
+         startU = sprite.getU0();
+         startV = sprite.getV0();
+         sizeU = sprite.getU1() - startU;
+         sizeV = sprite.getV1() - startV;
+      }
+
       float[] corners = CORNERS.get();
       for (Cube cube : this.cubes) {
          CubeModel model = ((ModelPartCubeMixed)cube).getCubeModel();
@@ -114,8 +127,8 @@ public abstract class ModelPartM {
                   MemoryUtil.memPutFloat(ptr + 4L, corners[c + 1]);
                   MemoryUtil.memPutFloat(ptr + 8L, corners[c + 2]);
                   MemoryUtil.memPutInt(ptr + 12L, color);
-                  MemoryUtil.memPutFloat(ptr + 16L, u);
-                  MemoryUtil.memPutFloat(ptr + 20L, v);
+                  MemoryUtil.memPutFloat(ptr + 16L, startU + sizeU * u);
+                  MemoryUtil.memPutFloat(ptr + 20L, startV + sizeV * v);
                   MemoryUtil.memPutInt(ptr + 24L, overlay);
                   MemoryUtil.memPutInt(ptr + 28L, light);
                   MemoryUtil.memPutInt(ptr + 32L, packedNormal);

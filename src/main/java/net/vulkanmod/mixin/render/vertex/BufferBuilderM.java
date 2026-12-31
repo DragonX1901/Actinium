@@ -63,6 +63,11 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
       return this.format == DefaultVertexFormat.PARTICLE ? this.reserveVertices(4) : 0L;
    }
 
+   @Override
+   public long beginTextQuad() {
+      return this.format == DefaultVertexFormat.POSITION_COLOR_TEX_LIGHTMAP ? this.reserveVertices(4) : 0L;
+   }
+
    @Unique
    private long reserveVertices(int count) {
       this.ensureBuilding();
@@ -212,41 +217,87 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
       boolean useQuadColorData
    ) {
       int[] quadData = quad.getVertices();
-      Vec3i vec3i = quad.getDirection().getNormal();
       Matrix4f matrix4f = matrixEntry.pose();
       boolean trustedNormals = ((PoseAccessor)(Object)matrixEntry).trustedNormals();
-      int normal = MathUtil.packTransformedNorm(matrixEntry.normal(), trustedNormals, vec3i.getX(), vec3i.getY(), vec3i.getZ());
+      long ptr = this.beginEntityVertices(4);
+      int bakedNormal = 0;
+      int normal = 0;
+      int bakedColor = 0;
+      float shade = 0.0F;
+      int color = 0;
 
       for (int k = 0; k < 4; k++) {
          int i = k * 8;
+         int vertexColor = useQuadColorData ? quadData[i + 3] : -1;
+         if (k == 0 || vertexColor != bakedColor || brightness[k] != shade) {
+            bakedColor = vertexColor;
+            shade = brightness[k];
+            color = tint(vertexColor, red * shade, green * shade, blue * shade, alpha);
+         }
+
+         int vertexNormal = quadData[i + 7] & 0xFFFFFF;
+         if (k == 0 || vertexNormal != bakedNormal) {
+            bakedNormal = vertexNormal;
+            normal = packQuadNormal(matrixEntry, trustedNormals, quad, vertexNormal);
+         }
+
          float x = Float.intBitsToFloat(quadData[i]);
          float y = Float.intBitsToFloat(quadData[i + 1]);
          float z = Float.intBitsToFloat(quadData[i + 2]);
          float tx = MathUtil.transformX(matrix4f, x, y, z);
          float ty = MathUtil.transformY(matrix4f, x, y, z);
          float tz = MathUtil.transformZ(matrix4f, x, y, z);
-         float r;
-         float g;
-         float b;
-         if (useQuadColorData) {
-            int color = quadData[i + 3];
-            float quadR = ColorUtil.RGBA.unpackR(color);
-            float quadG = ColorUtil.RGBA.unpackG(color);
-            float quadB = ColorUtil.RGBA.unpackB(color);
-            r = quadR * brightness[k] * red;
-            g = quadG * brightness[k] * green;
-            b = quadB * brightness[k] * blue;
+         int light = brightestLight(lights[k], quadData[i + 6]);
+         if (ptr != 0L) {
+            MemoryUtil.memPutFloat(ptr, tx);
+            MemoryUtil.memPutFloat(ptr + 4L, ty);
+            MemoryUtil.memPutFloat(ptr + 8L, tz);
+            MemoryUtil.memPutInt(ptr + 12L, color);
+            MemoryUtil.memPutInt(ptr + 16L, quadData[i + 4]);
+            MemoryUtil.memPutInt(ptr + 20L, quadData[i + 5]);
+            MemoryUtil.memPutInt(ptr + 24L, overlay);
+            MemoryUtil.memPutInt(ptr + 28L, light);
+            MemoryUtil.memPutInt(ptr + 32L, normal);
+            ptr += this.vertexSize;
          } else {
-            r = brightness[k] * red;
-            g = brightness[k] * green;
-            b = brightness[k] * blue;
+            float u = Float.intBitsToFloat(quadData[i + 4]);
+            float v = Float.intBitsToFloat(quadData[i + 5]);
+            this.vertex(tx, ty, tz, color, u, v, overlay, light, normal);
          }
-
-         int color = ColorUtil.RGBA.pack(r, g, b, alpha);
-         int light = lights[k];
-         float u = Float.intBitsToFloat(quadData[i + 4]);
-         float v = Float.intBitsToFloat(quadData[i + 5]);
-         this.vertex(tx, ty, tz, color, u, v, overlay, light, normal);
       }
+   }
+
+   @Unique
+   private static int tint(int vertexColor, float red, float green, float blue, float alpha) {
+      if (vertexColor == -1) {
+         return ColorUtil.RGBA.pack(red, green, blue, alpha);
+      }
+
+      int r = (int)((vertexColor & 0xFF) * red) & 0xFF;
+      int g = (int)((vertexColor >> 8 & 0xFF) * green) & 0xFF;
+      int b = (int)((vertexColor >> 16 & 0xFF) * blue) & 0xFF;
+      int a = (int)((vertexColor >>> 24) * alpha) & 0xFF;
+      return a << 24 | b << 16 | g << 8 | r;
+   }
+
+   @Unique
+   private static int packQuadNormal(Pose pose, boolean trustedNormals, BakedQuad quad, int bakedNormal) {
+      if (bakedNormal == 0) {
+         Vec3i facing = quad.getDirection().getNormal();
+         return MathUtil.packTransformedNorm(pose.normal(), trustedNormals, facing.getX(), facing.getY(), facing.getZ());
+      }
+
+      return MathUtil.packTransformedNorm(
+         pose.normal(), trustedNormals, I32_SNorm.unpackX(bakedNormal), I32_SNorm.unpackY(bakedNormal), I32_SNorm.unpackZ(bakedNormal)
+      );
+   }
+
+   @Unique
+   private static int brightestLight(int light, int bakedLight) {
+      if (bakedLight == 0) {
+         return light;
+      }
+
+      return Math.max(light & 0xFFFF, bakedLight & 0xFFFF) | Math.max(light >>> 16, bakedLight >>> 16) << 16;
    }
 }
