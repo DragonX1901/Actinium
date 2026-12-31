@@ -1,16 +1,11 @@
 package net.vulkanmod.interfaces;
 
-import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 
 public interface ExtendedVertexBuilder {
    static ExtendedVertexBuilder of(VertexConsumer vertexConsumer) {
-      if (vertexConsumer != null && vertexConsumer.getClass() == BufferBuilder.class) {
-         return (ExtendedVertexBuilder)vertexConsumer;
-      }
-
-      return vertexConsumer instanceof ExtendedVertexBuilder ? (ExtendedVertexBuilder)vertexConsumer : null;
+      return vertexConsumer instanceof ExtendedVertexBuilder builder ? builder : null;
    }
 
    default boolean canUseFastVertex() {

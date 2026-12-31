@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.9-alpha
+
+**Fixed**
+- In the optional renderer mode (`-Dactinium.renderer=true`) the game crashed as soon as an item was drawn. This came in with 0.5.8-alpha, normal mode was never affected
+
 ## 0.5.8-alpha
 
 **Added**
