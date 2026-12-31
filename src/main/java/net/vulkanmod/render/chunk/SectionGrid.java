@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
 import net.vulkanmod.render.chunk.frustum.VFrustum;
+import net.vulkanmod.render.chunk.graph.SectionNodes;
 import net.vulkanmod.render.chunk.util.CircularIntList;
 import org.jetbrains.annotations.Nullable;
 
@@ -15,6 +16,7 @@ public class SectionGrid {
    protected int gridHeight;
    protected int gridWidth;
    public RenderSection[] sections;
+   private SectionNodes nodes;
    final ChunkAreaManager chunkAreaManager;
    private int prevSecX;
    private int prevSecZ;
@@ -41,12 +43,13 @@ public class SectionGrid {
 
       int size = this.gridWidth * this.gridHeight * this.gridWidth;
       this.sections = new RenderSection[size];
+      this.nodes = new SectionNodes(this.gridWidth, this.gridHeight);
 
       for (int j = 0; j < this.gridWidth; j++) {
          for (int k = 0; k < this.gridHeight; k++) {
             for (int l = 0; l < this.gridWidth; l++) {
                int i1 = this.getChunkIndex(j, k, l);
-               RenderSection renderSection = new RenderSection(i1, j * 16, k * 16, l * 16);
+               RenderSection renderSection = new RenderSection(this.nodes, i1, j * 16, k * 16, l * 16);
                this.sections[i1] = renderSection;
             }
          }
@@ -199,7 +202,9 @@ public class SectionGrid {
    }
 
    private void unsetNeighbours(RenderSection section) {
-      section.adjDirs = (byte)(section.adjDirs & 3);
+      for (int i = 2; i < 6; i++) {
+         this.nodes.setConnected(section.index, i, false);
+      }
 
       for (int i = 2; i < 6; i++) {
          section.resetAdjacent(i);
@@ -284,6 +289,10 @@ public class SectionGrid {
 
    public void updateFrustumVisibility(VFrustum frustum) {
       this.chunkAreaManager.updateFrustumVisibility(frustum);
+   }
+
+   public SectionNodes getNodes() {
+      return this.nodes;
    }
 
    public ChunkAreaManager getChunkAreaManager() {

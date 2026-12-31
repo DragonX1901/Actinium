@@ -20,17 +20,15 @@ import net.vulkanmod.render.chunk.build.task.CompiledSection;
 import net.vulkanmod.render.chunk.build.task.SortTransparencyTask;
 import net.vulkanmod.render.chunk.build.task.TaskDispatcher;
 import net.vulkanmod.render.chunk.cull.QuadFacing;
+import net.vulkanmod.render.chunk.graph.SectionNodes;
 import net.vulkanmod.render.chunk.util.Util;
 import net.vulkanmod.render.vertex.TerrainRenderType;
 import org.joml.Vector3d;
 
 public class RenderSection {
+   private final SectionNodes nodes;
    private ChunkArea chunkArea;
-   public byte frustumIndex;
-   public short lastFrame = -1;
-   private short lastFrame2 = -1;
    public short inAreaIndex;
-   public byte adjDirs;
    public RenderSection adjDown;
    public RenderSection adjUp;
    public RenderSection adjNorth;
@@ -38,27 +36,20 @@ public class RenderSection {
    public RenderSection adjWest;
    public RenderSection adjEast;
    private final RenderSection.CompileStatus compileStatus = new RenderSection.CompileStatus();
-   private boolean dirty = true;
    private boolean playerChanged;
-   private boolean completelyEmpty = true;
-   private boolean containsBlockEntities = false;
-   public long visibility;
    public int xOffset;
    public int yOffset;
    public int zOffset;
-   public byte mainDir;
-   public byte directions;
-   public byte sourceDirs;
-   public byte steps;
-   public byte directionChanges;
    public final int index;
    public byte layerMask;
    public boolean occluded;
    public int occlusionStamp;
    private SpriteContents[] animatedSprites = SpriteActivity.NONE;
 
-   public RenderSection(int index, int x, int y, int z) {
+   public RenderSection(SectionNodes nodes, int index, int x, int y, int z) {
+      this.nodes = nodes;
       this.index = index;
+      nodes.setDirty(index, true);
       this.xOffset = x;
       this.yOffset = y;
       this.zOffset = z;
@@ -69,26 +60,6 @@ public class RenderSection {
       this.xOffset = x;
       this.yOffset = y;
       this.zOffset = z;
-   }
-
-   public void addDir(int direction) {
-      this.sourceDirs |= (byte)(1 << direction);
-   }
-
-   public void setDirections(byte dirs, int direction) {
-      this.directions = (byte)(this.directions | dirs | 1 << direction);
-   }
-
-   void setDirectionChanges(byte i) {
-      this.directionChanges = i;
-   }
-
-   public boolean hasDirection(byte dir) {
-      return (this.directions & 1 << dir) > 0;
-   }
-
-   public boolean hasMainDirection() {
-      return this.sourceDirs != 0;
    }
 
    public void setAdjacent(RenderSection adjacent, int direction) {
@@ -172,13 +143,13 @@ public class RenderSection {
    }
 
    private void addAdjDir(RenderSection adjacent, int direction) {
-      this.adjDirs |= (byte)(1 << direction);
-      adjacent.adjDirs = (byte)(adjacent.adjDirs | (byte)(1 << Util.getOppositeDirIdx((byte)direction)));
+      this.nodes.setConnected(this.index, direction, true);
+      this.nodes.setConnected(adjacent.index, Util.getOppositeDirIdx((byte)direction), true);
    }
 
    private void removeAdjDir(RenderSection adjacent, int direction) {
-      this.adjDirs &= (byte)(~(1 << direction));
-      adjacent.adjDirs = (byte)(adjacent.adjDirs & (byte)(~(1 << Util.getOppositeDirIdx((byte)direction))));
+      this.nodes.setConnected(this.index, direction, false);
+      this.nodes.setConnected(adjacent.index, Util.getOppositeDirIdx((byte)direction), false);
    }
 
    public boolean resortTransparency(TaskDispatcher taskDispatcher, Vector3d cameraPos) {
@@ -242,16 +213,16 @@ public class RenderSection {
    }
 
    public void setNotDirty() {
-      this.dirty = false;
+      this.nodes.setDirty(this.index, false);
       this.playerChanged = false;
    }
 
    public boolean isDirty() {
-      return this.dirty;
+      return this.nodes.isDirty(this.index);
    }
 
    public boolean isDirtyFromPlayer() {
-      return this.dirty && this.playerChanged;
+      return this.isDirty() && this.playerChanged;
    }
 
    public int xOffset() {
@@ -284,7 +255,8 @@ public class RenderSection {
 
    public void setChunkArea(ChunkArea chunkArea) {
       this.chunkArea = chunkArea;
-      this.frustumIndex = chunkArea.getFrustumIndex(this.xOffset, this.yOffset, this.zOffset);
+      int cell = chunkArea.getFrustumCell(this.xOffset, this.yOffset, this.zOffset);
+      this.nodes.setPosition(this.index, cell, this.xOffset, this.yOffset, this.zOffset);
    }
 
    public ChunkArea getChunkArea() {
@@ -300,35 +272,27 @@ public class RenderSection {
    }
 
    public void setVisibility(long visibility) {
-      this.visibility = visibility;
+      this.nodes.setVisibility(this.index, visibility);
    }
 
    public void setCompletelyEmpty(boolean b) {
-      this.completelyEmpty = b;
+      this.nodes.setCompletelyEmpty(this.index, b);
    }
 
    public void setContainsBlockEntities(boolean b) {
-      this.containsBlockEntities = b;
-   }
-
-   public byte getDirections() {
-      return this.directions;
-   }
-
-   public byte getVisibilityDirs() {
-      return (byte)(this.visibility >> (Util.getOppositeDirIdx(this.mainDir) << 3));
+      this.nodes.setContainsBlockEntities(this.index, b);
    }
 
    public long getVisibility() {
-      return this.visibility;
+      return this.nodes.getVisibility(this.index);
    }
 
    public boolean isCompletelyEmpty() {
-      return this.completelyEmpty;
+      return this.nodes.isCompletelyEmpty(this.index);
    }
 
    public boolean containsBlockEntities() {
-      return this.containsBlockEntities;
+      return this.nodes.containsBlockEntities(this.index);
    }
 
    public void updateGlobalBlockEntities(Collection<BlockEntity> fullSet) {
@@ -346,12 +310,12 @@ public class RenderSection {
    private void reset() {
       this.cancelTasks();
       this.compileStatus.compiledSection = CompiledSection.UNCOMPILED;
-      this.dirty = true;
-      this.visibility = 0L;
-      this.completelyEmpty = true;
+      this.nodes.setDirty(this.index, true);
+      this.setVisibility(0L);
+      this.setCompletelyEmpty(true);
       this.occluded = false;
       this.layerMask = 0;
-      this.animatedSprites = SpriteActivity.NONE;
+      this.setAnimatedSprites(SpriteActivity.NONE);
       this.resetDrawParameters();
    }
 
@@ -369,8 +333,8 @@ public class RenderSection {
    }
 
    public void setDirty(boolean playerChanged) {
-      this.playerChanged = playerChanged || this.dirty && this.playerChanged;
-      this.dirty = true;
+      this.playerChanged = playerChanged || this.isDirty() && this.playerChanged;
+      this.nodes.setDirty(this.index, true);
       if (playerChanged) {
          WorldRenderer.getInstance().scheduleGraphUpdate();
       } else {
@@ -380,37 +344,20 @@ public class RenderSection {
 
    public void setCompiledSection(CompiledSection compiledSection) {
       this.compileStatus.compiledSection = compiledSection;
-      this.animatedSprites = compiledSection.getAnimatedSprites();
+      this.setAnimatedSprites(compiledSection.getAnimatedSprites());
+   }
+
+   private void setAnimatedSprites(SpriteContents[] sprites) {
+      this.animatedSprites = sprites;
+      this.nodes.setAnimated(this.index, sprites.length > 0);
    }
 
    public SpriteContents[] getAnimatedSprites() {
       return this.animatedSprites;
    }
 
-   public boolean setLastFrame(short i) {
-      boolean alreadySet = i == this.lastFrame;
-      if (!alreadySet) {
-         this.lastFrame = i;
-      }
-
-      return alreadySet;
-   }
-
-   public boolean setLastFrame2(short i) {
-      boolean alreadySet = i == this.lastFrame2;
-      if (!alreadySet) {
-         this.lastFrame2 = i;
-      }
-
-      return alreadySet;
-   }
-
-   public short getLastFrame() {
-      return this.lastFrame;
-   }
-
-   public short getLastFrame2() {
-      return this.lastFrame2;
+   public int getLastFrame() {
+      return this.nodes.getLastFrame(this.index);
    }
 
    static class CompileStatus {

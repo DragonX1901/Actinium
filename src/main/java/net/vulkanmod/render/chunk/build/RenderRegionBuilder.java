@@ -1,12 +1,11 @@
 package net.vulkanmod.render.chunk.build;
 
-import it.unimi.dsi.fastutil.longs.Long2ReferenceLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ReferenceOpenHashMap;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.biome.Biome;
@@ -17,14 +16,13 @@ import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.PalettedContainerRO;
 import net.vulkanmod.interfaces.biome.BiomeManagerExtended;
 import net.vulkanmod.render.chunk.build.biome.BiomeData;
 
 public class RenderRegionBuilder {
    private static final DataLayer DEFAULT_SKY_LIGHT_DATA_LAYER = new DataLayer(15);
    private static final DataLayer DEFAULT_BLOCK_LIGHT_DATA_LAYER = new DataLayer(0);
-   private static final int MAX_CACHE_ENTRIES = 256;
-   private final Long2ReferenceLinkedOpenHashMap<LevelChunk> levelChunkCache = new Long2ReferenceLinkedOpenHashMap(256);
    private final Long2ReferenceOpenHashMap<SectionSnapshot> snapshots = new Long2ReferenceOpenHashMap<>();
    private boolean batching;
    private Level biomeLevel;
@@ -40,7 +38,7 @@ public class RenderRegionBuilder {
    }
 
    public RenderRegion createRegion(Level level, int secX, int secY, int secZ) {
-      LevelChunk levelChunk = this.getLevelChunk(level, secX, secZ);
+      LevelChunk levelChunk = level.getChunk(secX, secZ);
       LevelChunkSection[] sections = levelChunk.getSections();
       LevelChunkSection section = sections[level.getSectionIndexFromSectionY(secY)];
       if (section != null && !section.hasOnlyAir()) {
@@ -54,9 +52,8 @@ public class RenderRegionBuilder {
          PalettedContainer<BlockState>[] blockData = new PalettedContainer[27];
          DataLayer[][] lightData = new DataLayer[27][2];
          long biomeZoomSeed = BiomeManagerExtended.of(level.getBiomeManager()).getBiomeZoomSeed();
-         BiomeData biomeData = new BiomeData(biomeZoomSeed, minSecX, minSecY, minSecZ);
+         PalettedContainerRO<Holder<Biome>>[] biomes = new PalettedContainerRO[27];
          int minHeightSec = level.getMinBuildHeight() >> 4;
-         Biome defaultBiome = this.getDefaultBiome(level);
 
          for (int x = minSecX; x <= maxSecX; x++) {
             for (int z = minSecZ; z <= maxSecZ; z++) {
@@ -67,10 +64,10 @@ public class RenderRegionBuilder {
                   SectionSnapshot snapshot = this.batching ? this.snapshots.get(key) : null;
                   if (snapshot == null) {
                      if (levelChunk1 == null) {
-                        levelChunk1 = this.getLevelChunk(level, x, z);
+                        levelChunk1 = level.getChunk(x, z);
                      }
 
-                     snapshot = this.takeSnapshot(level, levelChunk1.getSections(), x, y, z, minHeightSec, defaultBiome);
+                     snapshot = this.takeSnapshot(level, levelChunk1.getSections(), x, y, z, minHeightSec);
                      if (this.batching) {
                         this.snapshots.put(key, snapshot);
                      }
@@ -82,11 +79,12 @@ public class RenderRegionBuilder {
                   int idx = (relY * 3 + relZ) * 3 + relX;
                   blockData[idx] = snapshot.states();
                   lightData[idx] = snapshot.light();
-                  biomeData.setSectionBiomes(snapshot.biomes(), relX, relY, relZ);
+                  biomes[BiomeData.getSectionOrdinal(relX, relY, relZ)] = snapshot.biomes();
                }
             }
          }
 
+         BiomeData biomeData = new BiomeData(biomes, this.getDefaultBiome(level), biomeZoomSeed, minSecX, minSecY, minSecZ);
          var modelData = level.getModelDataManager().snapshotSectionRegion(minSecX, minSecY, minSecZ, maxSecX, maxSecY, maxSecZ);
          return new RenderRegion(level, secX, secY, secZ, blockData, lightData, biomeData, blockEntityMap, modelData);
       } else {
@@ -94,12 +92,12 @@ public class RenderRegionBuilder {
       }
    }
 
-   private SectionSnapshot takeSnapshot(Level level, LevelChunkSection[] sections, int x, int y, int z, int minHeightSec, Biome defaultBiome) {
+   private SectionSnapshot takeSnapshot(Level level, LevelChunkSection[] sections, int x, int y, int z, int minHeightSec) {
       int sectionIdx = y - minHeightSec;
       LevelChunkSection section = sectionIdx >= 0 && sectionIdx < sections.length ? sections[sectionIdx] : null;
       PalettedContainer<BlockState> states = section != null && !section.hasOnlyAir() ? section.getStates().copy() : null;
       DataLayer[] light = this.getSectionDataLayers(level, SectionPos.of(x, y, z));
-      return new SectionSnapshot(states, light, BiomeData.readSectionBiomes(section, defaultBiome));
+      return new SectionSnapshot(states, light, section != null ? section.getBiomes() : null);
    }
 
    private Biome getDefaultBiome(Level level) {
@@ -133,33 +131,12 @@ public class RenderRegionBuilder {
       return dataLayers;
    }
 
-   private LevelChunk getLevelChunk(Level level, int x, int z) {
-      long l = ChunkPos.asLong(x, z);
-      LevelChunk chunk = (LevelChunk)this.levelChunkCache.getAndMoveToFirst(l);
-      if (chunk == null) {
-         chunk = level.getChunk(x, z);
-
-         while (this.levelChunkCache.size() >= 256) {
-            this.levelChunkCache.removeLast();
-         }
-
-         this.levelChunkCache.putAndMoveToFirst(l, chunk);
-      }
-
-      return chunk;
-   }
-
-   public void remove(int x, int z) {
-      this.levelChunkCache.remove(ChunkPos.asLong(x, z));
-   }
-
    public void clear() {
-      this.levelChunkCache.clear();
       this.snapshots.clear();
       this.biomeLevel = null;
       this.defaultBiome = null;
    }
 
-   private record SectionSnapshot(PalettedContainer<BlockState> states, DataLayer[] light, Biome[] biomes) {
+   private record SectionSnapshot(PalettedContainer<BlockState> states, DataLayer[] light, PalettedContainerRO<Holder<Biome>> biomes) {
    }
 }

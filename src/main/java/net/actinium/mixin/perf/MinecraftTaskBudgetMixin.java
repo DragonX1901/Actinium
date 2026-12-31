@@ -22,11 +22,12 @@ public abstract class MinecraftTaskBudgetMixin {
             return;
         }
 
-        long deadline = FrameBudget.deadline(1_000_000L, 40);
+        long deadline = FrameBudget.open(50);
         while (minecraft.pollTask()) {
             if (System.nanoTime() >= deadline) {
                 break;
             }
         }
+        FrameBudget.close(minecraft.getPendingTasksCount() > 0);
     }
 }

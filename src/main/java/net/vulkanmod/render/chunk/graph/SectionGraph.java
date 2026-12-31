@@ -1,7 +1,5 @@
 package net.vulkanmod.render.chunk.graph;
 
-import com.google.common.collect.Lists;
-import java.util.List;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.culling.Frustum;
@@ -14,12 +12,14 @@ import net.minecraft.world.phys.Vec3;
 import net.actinium.perf.FrameBudget;
 import net.vulkanmod.Initializer;
 import net.vulkanmod.interfaces.FrustumMixed;
+import net.vulkanmod.render.chunk.ChunkArea;
 import net.vulkanmod.render.chunk.ChunkAreaManager;
 import net.vulkanmod.render.chunk.RenderSection;
 import net.vulkanmod.render.chunk.SectionGrid;
 import net.vulkanmod.render.chunk.WorldRenderer;
 import net.vulkanmod.render.chunk.build.RenderRegionBuilder;
 import net.vulkanmod.render.chunk.build.task.TaskDispatcher;
+import net.vulkanmod.render.chunk.frustum.AreaCulling;
 import net.vulkanmod.render.chunk.frustum.VFrustum;
 import net.vulkanmod.render.chunk.util.AreaSetQueue;
 import net.vulkanmod.render.chunk.util.ResettableQueue;
@@ -28,14 +28,22 @@ import org.joml.Vector3d;
 
 public class SectionGraph {
    public static final float APEX_OFFSET = 8.0F;
+   private static final int SOURCE_SHIFT = 6;
+   private static final int FROM_SHIFT = 12;
+   private static final int STEPS_SHIFT = 16;
+   private static final int CHANGES_SHIFT = 24;
+   private static final int FROM_CAMERA = 7;
+   private static final int UNREACHED = 127;
    Minecraft minecraft;
    private final Level level;
    private final SectionGrid sectionGrid;
    private final ChunkAreaManager chunkAreaManager;
    private final TaskDispatcher taskDispatcher;
-   private final ResettableQueue<RenderSection> sectionQueue = new ResettableQueue<>();
+   private final SectionNodes nodes;
+   private final int[] visible;
+   private int visibleCount;
    private AreaSetQueue chunkAreaQueue;
-   private short lastFrame = 0;
+   private int lastFrame;
    private final ResettableQueue<RenderSection> blockEntitiesSections = new ResettableQueue<>();
    private final ResettableQueue<RenderSection> rebuildQueue = new ResettableQueue<>();
    private int rebuildCursor;
@@ -47,6 +55,8 @@ public class SectionGraph {
    public SectionGraph(Level level, SectionGrid sectionGrid, TaskDispatcher taskDispatcher) {
       this.level = level;
       this.sectionGrid = sectionGrid;
+      this.nodes = sectionGrid.getNodes();
+      this.visible = new int[sectionGrid.getSectionCount()];
       this.chunkAreaManager = sectionGrid.getChunkAreaManager();
       this.taskDispatcher = taskDispatcher;
       this.chunkAreaQueue = new AreaSetQueue(sectionGrid.getChunkAreaManager().size);
@@ -71,11 +81,7 @@ public class SectionGraph {
       mcProfiler.push("partial_update");
       this.initUpdate();
       this.initializeQueueForFullUpdate(camera);
-      if (flag) {
-         this.updateRenderChunks();
-      } else {
-         this.updateRenderChunksSpectator();
-      }
+      this.findVisibleSections(flag);
 
       this.scheduleRebuilds();
       mcProfiler.pop();
@@ -90,55 +96,29 @@ public class SectionGraph {
          int y = flag ? this.level.getMaxBuildHeight() - 8 : this.level.getMinBuildHeight() + 8;
          int x = Mth.floor(vec3.x / 16.0) * 16;
          int z = Mth.floor(vec3.z / 16.0) * 16;
-         List<RenderSection> list = Lists.newArrayList();
          int renderDistance = WorldRenderer.getInstance().getRenderDistance();
 
          for (int x1 = -renderDistance; x1 <= renderDistance; x1++) {
             for (int z1 = -renderDistance; z1 <= renderDistance; z1++) {
-               RenderSection renderSection1 = this.sectionGrid
+               RenderSection section = this.sectionGrid
                   .getSectionAtBlockPos(new BlockPos(x + SectionPos.sectionToBlockCoord(x1, 8), y, z + SectionPos.sectionToBlockCoord(z1, 8)));
-               if (renderSection1 != null) {
-                  initFirstNode(renderSection1, this.lastFrame);
-                  list.add(renderSection1);
+               if (section != null) {
+                  this.addFirstNode(section);
                }
             }
          }
-
-         this.sectionQueue.ensureCapacity(list.size());
-
-         for (RenderSection chunkInfo : list) {
-            this.sectionQueue.add(chunkInfo);
-         }
       } else {
-         initFirstNode(renderSection, this.lastFrame);
-         this.sectionQueue.add(renderSection);
+         this.addFirstNode(renderSection);
       }
    }
 
-   private static void initFirstNode(RenderSection renderSection, short frame) {
-      renderSection.mainDir = 7;
-      renderSection.sourceDirs = -128;
-      renderSection.directions = -1;
-      renderSection.setLastFrame(frame);
-      renderSection.visibility = renderSection.visibility | initVisibility();
-      renderSection.directionChanges = 0;
-      renderSection.steps = 0;
-   }
-
-   private static long initVisibility() {
-      long vis = 0L;
-
-      for (int dir = 0; dir < 6; dir++) {
-         vis |= 1L << 48 + dir;
-         vis |= 1L << 56 + dir;
-      }
-
-      return vis;
+   private void addFirstNode(RenderSection section) {
+      this.nodes.nodes[section.index] = (long)this.lastFrame << 32 | FROM_CAMERA << FROM_SHIFT | SectionNodes.ALL_DIRECTIONS;
+      this.visible[this.visibleCount++] = section.index;
    }
 
    private void initUpdate() {
       this.resetUpdateQueues();
-      this.sectionQueue.ensureCapacity(this.sectionGrid.getSectionCount());
       this.lastFrame++;
       this.nonEmptyChunks = 0;
    }
@@ -146,43 +126,110 @@ public class SectionGraph {
    private void resetUpdateQueues() {
       this.chunkAreaQueue.clear();
       this.sectionGrid.getChunkAreaManager().resetQueues();
-      this.sectionQueue.clear();
+      this.visibleCount = 0;
       this.blockEntitiesSections.clear();
       this.rebuildQueue.clear();
       this.rebuildCursor = 0;
       this.animatedSections.clear();
    }
 
-   private void updateRenderChunks() {
-      int maxDirectionsChanges = Initializer.CONFIG.advCulling - 1;
+   private void findVisibleSections(boolean cullHidden) {
+      int maxDirectionChanges = cullHidden ? Initializer.CONFIG.advCulling - 1 : UNREACHED;
+      SectionNodes data = this.nodes;
+      RenderSection[] sections = this.sectionGrid.sections;
+      ChunkArea[] areas = this.chunkAreaManager.getChunkAreas();
+      byte[] frustumCells = this.chunkAreaManager.getFrustumCells();
+      long[] nodes = data.nodes;
+      int[] queue = this.visible;
+      int frame = this.lastFrame;
+      int tail = this.visibleCount;
 
-      while (this.sectionQueue.hasNext()) {
-         RenderSection renderSection = this.sectionQueue.poll();
-         if (!this.notInFrustum(renderSection) && renderSection.directionChanges <= maxDirectionsChanges) {
-            if (!renderSection.isCompletelyEmpty()) {
-               renderSection.getChunkArea().sectionQueue.add(renderSection);
-               this.chunkAreaQueue.add(renderSection.getChunkArea());
-               this.nonEmptyChunks++;
-               if (renderSection.getAnimatedSprites().length > 0) {
-                  this.animatedSections.ensureCapacity(1);
-                  this.animatedSections.add(renderSection);
-               }
+      for (int head = 0; head < tail; head++) {
+         int index = queue[head];
+         int node = (int)nodes[index];
+         int changes = node >>> CHANGES_SHIFT;
+         int cell = data.cells[index];
+         if (changes > maxDirectionChanges || !this.inFrustum(frustumCells[cell], data.origins, index * 3)) {
+            continue;
+         }
+
+         int flags = data.flags[index];
+         boolean notEmpty = (flags & SectionNodes.NOT_EMPTY) != 0;
+         if (notEmpty) {
+            ChunkArea area = areas[cell / ChunkArea.FRUSTUM_CELLS];
+            if (area.sectionQueue.size() == 0) {
+               this.chunkAreaQueue.add(area);
             }
 
-            if (renderSection.containsBlockEntities()) {
-               this.blockEntitiesSections.ensureCapacity(1);
-               this.blockEntitiesSections.add(renderSection);
+            area.sectionQueue.add(sections[index]);
+            this.nonEmptyChunks++;
+         }
+
+         if ((flags & (SectionNodes.ANIMATED | SectionNodes.BLOCK_ENTITIES)) != 0 || data.dirty[index]) {
+            this.collect(sections[index], flags, data.dirty[index]);
+         }
+
+         int from = node >>> FROM_SHIFT & 7;
+         int open = node & flags & SectionNodes.ALL_DIRECTIONS;
+         if (cullHidden && from != FROM_CAMERA) {
+            open &= (int)(data.visibility[index] >>> ((from ^ 1) << 3));
+         }
+
+         int steps = Math.min((node >>> STEPS_SHIFT & 127) + 1, 127);
+
+         for (; open != 0; open &= open - 1) {
+            int direction = Integer.numberOfTrailingZeros(open);
+            int source = 1 << direction + SOURCE_SHIFT;
+            int next = data.neighbour(index, direction);
+            long nextNode = nodes[next];
+            int state = (int)nextNode;
+            if ((int)(nextNode >>> 32) != frame) {
+               state = (steps < 10 ? 0 : UNREACHED) << CHANGES_SHIFT
+                  | steps << STEPS_SHIFT
+                  | direction << FROM_SHIFT
+                  | node & SectionNodes.ALL_DIRECTIONS & ~(1 << (direction ^ 1));
+               queue[tail++] = next;
             }
 
-            if (renderSection.isDirty()) {
-               this.rebuildQueue.ensureCapacity(1);
-               this.rebuildQueue.add(renderSection);
+            int nextChanges = changes + ((node & source) == 0 && notEmpty ? 1 : 0);
+            state |= source;
+            if (nextChanges < state >>> CHANGES_SHIFT) {
+               state = state & (1 << CHANGES_SHIFT) - 1 | nextChanges << CHANGES_SHIFT;
             }
 
-            byte dirs = (byte)(renderSection.getVisibilityDirs() & renderSection.getDirections());
-            this.visitAdjacentNodes(renderSection, dirs);
+            nodes[next] = (long)frame << 32 | state;
          }
       }
+
+      this.visibleCount = tail;
+   }
+
+   private void collect(RenderSection section, int flags, boolean dirty) {
+      if ((flags & SectionNodes.ANIMATED) != 0 && (flags & SectionNodes.NOT_EMPTY) != 0) {
+         this.animatedSections.ensureCapacity(1);
+         this.animatedSections.add(section);
+      }
+
+      if ((flags & SectionNodes.BLOCK_ENTITIES) != 0) {
+         this.blockEntitiesSections.ensureCapacity(1);
+         this.blockEntitiesSections.add(section);
+      }
+
+      if (dirty) {
+         this.rebuildQueue.ensureCapacity(1);
+         this.rebuildQueue.add(section);
+      }
+   }
+
+   private boolean inFrustum(byte cell, int[] origins, int at) {
+      if (cell != AreaCulling.INTERSECTS) {
+         return cell == AreaCulling.INSIDE;
+      }
+
+      int x = origins[at];
+      int y = origins[at + 1];
+      int z = origins[at + 2];
+      return this.frustum.testFrustum(x, y, z, x + 16, y + 16, z + 16);
    }
 
    public void scheduleRebuilds() {
@@ -192,7 +239,7 @@ public class SectionGraph {
          return;
       }
 
-      long deadline = FrameBudget.deadline(1_000_000L, 25);
+      long deadline = FrameBudget.open(40);
       this.renderRegionCache.beginBatch();
 
       try {
@@ -213,90 +260,7 @@ public class SectionGraph {
       }
 
       this.rebuildCursor = i;
-   }
-
-   private boolean notInFrustum(RenderSection renderSection) {
-      byte frustumRes = renderSection.getChunkArea().inFrustum(renderSection.frustumIndex);
-      if (frustumRes > -1) {
-         return true;
-      } else {
-         return frustumRes == -1
-            ? !this.frustum
-               .testFrustum(
-                  renderSection.xOffset,
-                  renderSection.yOffset,
-                  renderSection.zOffset,
-                  renderSection.xOffset + 16,
-                  renderSection.yOffset + 16,
-                  renderSection.zOffset + 16
-               )
-            : false;
-      }
-   }
-
-   private void visitAdjacentNodes(RenderSection renderSection, byte dirs) {
-      dirs = (byte)(dirs & renderSection.adjDirs);
-      RenderSection relativeSection = renderSection.adjDown;
-      this.checkToAdd(renderSection, relativeSection, (byte)0, (byte)1, dirs);
-      relativeSection = renderSection.adjUp;
-      this.checkToAdd(renderSection, relativeSection, (byte)1, (byte)0, dirs);
-      relativeSection = renderSection.adjNorth;
-      this.checkToAdd(renderSection, relativeSection, (byte)2, (byte)3, dirs);
-      relativeSection = renderSection.adjSouth;
-      this.checkToAdd(renderSection, relativeSection, (byte)3, (byte)2, dirs);
-      relativeSection = renderSection.adjWest;
-      this.checkToAdd(renderSection, relativeSection, (byte)4, (byte)5, dirs);
-      relativeSection = renderSection.adjEast;
-      this.checkToAdd(renderSection, relativeSection, (byte)5, (byte)4, dirs);
-   }
-
-   private void checkToAdd(RenderSection renderSection, RenderSection relativeSection, byte dir, byte opposite, byte dirs) {
-      if ((dirs & 1 << dir) != 0) {
-         this.addNode(renderSection, relativeSection, dir, opposite);
-      }
-   }
-
-   private void updateRenderChunksSpectator() {
-      while (this.sectionQueue.hasNext()) {
-         RenderSection renderSection = this.sectionQueue.poll();
-         if (!this.notInFrustum(renderSection)) {
-            if (!renderSection.isCompletelyEmpty()) {
-               renderSection.getChunkArea().sectionQueue.add(renderSection);
-               this.chunkAreaQueue.add(renderSection.getChunkArea());
-               this.nonEmptyChunks++;
-               if (renderSection.getAnimatedSprites().length > 0) {
-                  this.animatedSections.ensureCapacity(1);
-                  this.animatedSections.add(renderSection);
-               }
-            }
-
-            if (renderSection.isDirty()) {
-               this.rebuildQueue.ensureCapacity(1);
-               this.rebuildQueue.add(renderSection);
-            }
-
-            byte dirs = (byte)(renderSection.adjDirs & renderSection.getDirections());
-            this.visitAdjacentNodes(renderSection, dirs);
-         }
-      }
-   }
-
-   private void addNode(RenderSection renderSection, RenderSection relativeSection, byte direction, byte opposite) {
-      if (relativeSection.getLastFrame() != this.lastFrame) {
-         relativeSection.setLastFrame(this.lastFrame);
-         relativeSection.mainDir = direction;
-         relativeSection.sourceDirs = (byte)(1 << direction);
-         byte steps = (byte)(renderSection.steps + 1);
-         relativeSection.directionChanges = (byte)(steps < 10 ? 0 : 127);
-         relativeSection.steps = steps;
-         relativeSection.directions = (byte)(renderSection.directions & ~(1 << opposite));
-         this.sectionQueue.add(relativeSection);
-      }
-
-      relativeSection.addDir(direction);
-      boolean increase = (renderSection.sourceDirs & 1 << direction) == 0 && !renderSection.isCompletelyEmpty();
-      byte dc = increase ? (byte)(renderSection.directionChanges + 1) : renderSection.directionChanges;
-      relativeSection.directionChanges = dc < relativeSection.directionChanges ? dc : relativeSection.directionChanges;
+      FrameBudget.close(i < size);
    }
 
    public AreaSetQueue getChunkAreaQueue() {
@@ -307,21 +271,25 @@ public class SectionGraph {
       return this.animatedSections;
    }
 
-   public ResettableQueue<RenderSection> getSectionQueue() {
-      return this.sectionQueue;
+   public int getVisibleCount() {
+      return this.visibleCount;
+   }
+
+   public RenderSection getVisibleSection(int i) {
+      return this.sectionGrid.sections[this.visible[i]];
    }
 
    public ResettableQueue<RenderSection> getBlockEntitiesSections() {
       return this.blockEntitiesSections;
    }
 
-   public short getLastFrame() {
+   public int getLastFrame() {
       return this.lastFrame;
    }
 
    public String getStatistics() {
       int totalSections = this.sectionGrid.getSectionCount();
-      int sections = this.sectionQueue.size();
+      int sections = this.visibleCount;
       int renderDistance = WorldRenderer.getInstance().getRenderDistance();
       String tasksInfo = this.taskDispatcher == null ? "null" : this.taskDispatcher.getStats();
       return String.format("Chunks: %d(%d)/%d D: %d, %s", this.nonEmptyChunks, sections, totalSections, renderDistance, tasksInfo);

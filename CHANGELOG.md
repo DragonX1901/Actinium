@@ -10,8 +10,12 @@
 - Signs, name tags and other text are written and sorted faster. With 700 signs in view, the work per frame went from about 8.5 to 5.8 ms
 - Chests, signs, banners, beds and shulker boxes use the same fast model code as mobs. About a fifth less work per frame in a room full of them
 - The graphics card's frame time is only measured while F3 is open
+- Smoother flying into new chunks. Unpacking, lighting, building and uploading chunks now share one time limit per frame, where before each had its own and together they could fill a whole extra frame. At render distance 16 the slowest 1% of frames went from about 10 to 7 ms of work
+- Finding the visible chunks takes about 20 to 30% less time, which matters most at high render distances
+- Biomes for chunk building are read on the builder threads instead of the main thread
 
 **Fixed**
+- An error while building one chunk, for example from a block of another mod, stopped a builder thread for good, until no chunks appeared anymore. Now only that chunk section is skipped and the error is in the log
 - Item models with their own colors, light or shading baked in, which some mods use, had wrong colors and no glow
 - With Sodium or Iris installed the game crashed with an error that didn't say why. It now shows a screen that tells you to remove them
 

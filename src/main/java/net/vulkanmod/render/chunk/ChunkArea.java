@@ -1,9 +1,6 @@
 package net.vulkanmod.render.chunk;
 
-import java.util.Arrays;
-import net.minecraft.core.BlockPos;
 import net.vulkanmod.render.chunk.buffer.DrawBuffers;
-import net.vulkanmod.render.chunk.frustum.VFrustum;
 import net.vulkanmod.render.chunk.util.StaticQueue;
 import org.joml.Vector3i;
 
@@ -11,7 +8,7 @@ public class ChunkArea {
    public final int index;
    final DrawBuffers drawBuffers;
    final Vector3i position;
-   final byte[] frustumBuffer = new byte[64];
+   public static final int FRUSTUM_CELLS = 64;
    int sectionsContained = 0;
    public final StaticQueue<RenderSection> sectionQueue = new StaticQueue<>(512);
 
@@ -21,67 +18,7 @@ public class ChunkArea {
       this.drawBuffers = new DrawBuffers(i, origin, minHeight);
    }
 
-   public void updateFrustum(VFrustum frustum) {
-      int frustumResult = frustum.cubeInFrustum(
-         this.position.x(), this.position.y(), this.position.z(), this.position.x() + 128, this.position.y() + 128, this.position.z() + 128
-      );
-      if (frustumResult == -1) {
-         int width = 128;
-         int l = width >> 1;
-
-         for (int x1 = 0; x1 < 2; x1++) {
-            float xMin = this.position.x() + x1 * l;
-            float xMax = xMin + l;
-
-            for (int y1 = 0; y1 < 2; y1++) {
-               float yMin = this.position.y() + y1 * l;
-               float yMax = yMin + l;
-
-               for (int z1 = 0; z1 < 2; z1++) {
-                  float zMin = this.position.z() + z1 * l;
-                  float zMax = zMin + l;
-                  frustumResult = frustum.cubeInFrustum(xMin, yMin, zMin, xMax, yMax, zMax);
-                  int beginIdx = (x1 << 5) + (y1 << 4) + (z1 << 3);
-                  if (frustumResult != -1) {
-                     int end = beginIdx + 8;
-
-                     for (int i = beginIdx; i < end; i++) {
-                        this.frustumBuffer[i] = (byte)frustumResult;
-                     }
-                  } else {
-                     int l2 = width >> 2;
-
-                     for (int x2 = 0; x2 < 2; x2++) {
-                        float xMin2 = xMin + x2 * l2;
-                        float xMax2 = xMin2 + l2;
-
-                        for (int y2 = 0; y2 < 2; y2++) {
-                           float yMin2 = yMin + y2 * l2;
-                           float yMax2 = yMin2 + l2;
-
-                           for (int z2 = 0; z2 < 2; z2++) {
-                              float zMin2 = zMin + z2 * l2;
-                              float zMax2 = zMin2 + l2;
-                              frustumResult = frustum.cubeInFrustum(xMin2, yMin2, zMin2, xMax2, yMax2, zMax2);
-                              int idx = beginIdx + (x2 << 2) + (y2 << 1) + z2;
-                              this.frustumBuffer[idx] = (byte)frustumResult;
-                           }
-                        }
-                     }
-                  }
-               }
-            }
-         }
-      } else {
-         Arrays.fill(this.frustumBuffer, (byte)frustumResult);
-      }
-   }
-
-   public byte getFrustumIndex(BlockPos pos) {
-      return this.getFrustumIndex(pos.getX(), pos.getY(), pos.getZ());
-   }
-
-   public byte getFrustumIndex(int x, int y, int z) {
+   public int getFrustumCell(int x, int y, int z) {
       int dx = x - this.position.x;
       int dy = y - this.position.y;
       int dz = z - this.position.z;
@@ -89,15 +26,7 @@ public class ChunkArea {
       int xSub = dx >> 3 & 4;
       int ySub = dy >> 4 & 2;
       int zSub = dz >> 5 & 1;
-      return (byte)(i + xSub + ySub + zSub);
-   }
-
-   public byte inFrustum(byte i) {
-      return this.frustumBuffer[i];
-   }
-
-   public byte[] getFrustumBuffer() {
-      return this.frustumBuffer;
+      return this.index * FRUSTUM_CELLS + i + xSub + ySub + zSub;
    }
 
    public DrawBuffers getDrawBuffers() {

@@ -3,6 +3,7 @@ package net.vulkanmod.render.chunk.frustum;
 import net.minecraft.world.phys.AABB;
 import org.joml.FrustumIntersection;
 import org.joml.Matrix4f;
+import org.joml.Vector3i;
 import org.joml.Vector4f;
 
 public class VFrustum {
@@ -12,6 +13,7 @@ public class VFrustum {
    private double camZ;
    private final FrustumIntersection frustum = new FrustumIntersection();
    private final Matrix4f matrix = new Matrix4f();
+   private final AreaCulling areaCulling = new AreaCulling();
 
    public VFrustum offsetToFullyIncludeCameraCube(int offset) {
       double d0 = Math.floor(this.camX / offset) * offset;
@@ -55,6 +57,7 @@ public class VFrustum {
    public void calculateFrustum(Matrix4f modelViewMatrix, Matrix4f projMatrix) {
       projMatrix.mul(modelViewMatrix, this.matrix);
       this.frustum.set(this.matrix, false);
+      this.areaCulling.setPlanes(this.matrix);
       this.viewVector = this.matrix.transformTranspose(new Vector4f(0.0F, 0.0F, 1.0F, 0.0F));
    }
 
@@ -76,6 +79,12 @@ public class VFrustum {
       float f4 = (float)(y2 - this.camY);
       float f5 = (float)(z2 - this.camZ);
       return this.frustum.testAab(f, f1, f2, f3, f4, f5);
+   }
+
+   public void updateArea(Vector3i position, byte[] cells, int offset) {
+      this.areaCulling.update(
+         (float)(position.x - this.camX), (float)(position.y - this.camY), (float)(position.z - this.camZ), cells, offset
+      );
    }
 
    private int intersectAab(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {

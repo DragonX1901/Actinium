@@ -4,7 +4,6 @@ import java.util.EnumMap;
 import net.minecraft.util.Mth;
 import net.vulkanmod.render.chunk.buffer.AreaBuffer;
 import net.vulkanmod.render.chunk.buffer.DrawBuffers;
-import net.vulkanmod.render.chunk.frustum.FrustumOctree;
 import net.vulkanmod.render.chunk.frustum.VFrustum;
 import net.vulkanmod.render.chunk.util.CircularIntList;
 import net.vulkanmod.render.chunk.util.Util;
@@ -26,6 +25,7 @@ public class ChunkAreaManager {
    final int ySize;
    final int minHeight;
    final ChunkArea[] chunkAreasArr;
+   private final byte[] frustumCells;
    int prevX;
    int prevZ;
    private final CircularIntList xList;
@@ -45,6 +45,7 @@ public class ChunkAreaManager {
       this.xzSize = t;
       this.size = this.xzSize * this.ySize * this.xzSize;
       this.chunkAreasArr = new ChunkArea[this.size];
+      this.frustumCells = new byte[this.size * ChunkArea.FRUSTUM_CELLS];
 
       for (int z = 0; z < this.xzSize; z++) {
          for (int y = 0; y < this.ySize; y++) {
@@ -167,7 +168,17 @@ public class ChunkAreaManager {
    }
 
    public void updateFrustumVisibility(VFrustum frustum) {
-      FrustumOctree.updateFrustumVisibility(frustum, this.chunkAreasArr);
+      for (ChunkArea chunkArea : this.chunkAreasArr) {
+         frustum.updateArea(chunkArea.getPosition(), this.frustumCells, chunkArea.index * ChunkArea.FRUSTUM_CELLS);
+      }
+   }
+
+   public ChunkArea[] getChunkAreas() {
+      return this.chunkAreasArr;
+   }
+
+   public byte[] getFrustumCells() {
+      return this.frustumCells;
    }
 
    public void resetQueues() {

@@ -32,7 +32,11 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import net.vulkanmod.render.chunk.frustum.AreaCulling;
+import org.joml.FrustumIntersection;
+import org.joml.Matrix4f;
 import org.joml.Vector3f;
+import org.joml.Vector4f;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -55,6 +59,7 @@ final class FastPathTest {
       bakedQuads();
       modelParts();
       entityCollisions();
+      areaCulling();
       LOGGER.info("{} of {} fast path checks passed", passed, checks);
    }
 
@@ -237,6 +242,57 @@ final class FastPathTest {
          }
       }
       return true;
+   }
+
+   private static void areaCulling() {
+      Random random = new Random(7L);
+      AreaCulling culling = new AreaCulling();
+      FrustumIntersection reference = new FrustumIntersection();
+      byte[] cells = new byte[64];
+
+      for (int view = 0; view < 8; view++) {
+         Matrix4f matrix = new Matrix4f().perspective((float)Math.toRadians(30 + random.nextInt(90)), 1.8F, 0.05F, 1024.0F)
+            .rotateX((random.nextFloat() - 0.5F) * 3.0F)
+            .rotateY(random.nextFloat() * 6.3F);
+         culling.setPlanes(matrix);
+         reference.set(matrix, false);
+         int wrong = 0;
+         int kinds = 0;
+
+         for (int i = 0; i < 2000; i++) {
+            float x = random.nextInt(1200) - 600 + random.nextFloat();
+            float y = random.nextInt(600) - 300 + random.nextFloat();
+            float z = random.nextInt(1200) - 600 + random.nextFloat();
+            culling.update(x, y, z, cells, 0);
+
+            for (int cell = 0; cell < 64; cell++) {
+               float cellX = x + ((cell >> 5 & 1) * 2 + (cell >> 2 & 1)) * 32;
+               float cellY = y + ((cell >> 4 & 1) * 2 + (cell >> 1 & 1)) * 32;
+               float cellZ = z + ((cell >> 3 & 1) * 2 + (cell & 1)) * 32;
+               int expected = Math.min(reference.intersectAab(cellX, cellY, cellZ, cellX + 32, cellY + 32, cellZ + 32), 0);
+               kinds |= 1 << -expected;
+               if (cells[cell] != expected && !nearPlane(matrix, cellX, cellY, cellZ)) {
+                  wrong++;
+               }
+            }
+         }
+
+         check("area culling from view " + view + ", wrong cells: " + wrong, wrong == 0 && kinds == 7);
+      }
+   }
+
+   private static boolean nearPlane(Matrix4f matrix, float x, float y, float z) {
+      Vector4f plane = new Vector4f();
+      for (int p = 0; p < 6; p++) {
+         matrix.frustumPlane(p, plane);
+         for (int corner = 0; corner < 8; corner++) {
+            float distance = plane.x * (x + (corner & 1) * 32) + plane.y * (y + (corner >> 1 & 1) * 32) + plane.z * (z + (corner >> 2) * 32) + plane.w;
+            if (Math.abs(distance) < 0.01F) {
+               return true;
+            }
+         }
+      }
+      return false;
    }
 
    private static void check(String name, boolean ok) {

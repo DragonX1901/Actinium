@@ -4,6 +4,7 @@ import com.google.common.collect.Queues;
 import java.util.EnumMap;
 import java.util.Queue;
 import net.actinium.perf.FrameBudget;
+import net.vulkanmod.Initializer;
 import net.vulkanmod.render.chunk.ChunkArea;
 import net.vulkanmod.render.chunk.ChunkAreaManager;
 import net.vulkanmod.render.chunk.RenderSection;
@@ -85,8 +86,18 @@ public class TaskDispatcher {
          }
 
          if (task != null) {
-            task.runTask(builderResources);
+            this.runGuarded(task, builderResources);
          }
+      }
+   }
+
+   private void runGuarded(ChunkTask task, BuilderResources builderResources) {
+      try {
+         task.runTask(builderResources);
+      } catch (Exception | LinkageError e) {
+         RenderSection section = task.section;
+         Initializer.LOGGER.error("Failed to build the chunk section at {} {} {}", section.xOffset(), section.yOffset(), section.zOffset(), e);
+         builderResources.builderPack.clearAll();
       }
    }
 
@@ -134,7 +145,7 @@ public class TaskDispatcher {
    public boolean updateSections() {
       boolean flag = false;
 
-      long deadline = FrameBudget.deadline(1_000_000L, 25);
+      long deadline = FrameBudget.open(40);
       CompileResult result;
       while ((result = this.compileResults.poll()) != null) {
          flag |= this.doSectionUpdate(result);
@@ -143,6 +154,7 @@ public class TaskDispatcher {
          }
       }
 
+      FrameBudget.close(!this.compileResults.isEmpty());
       return flag;
    }
 

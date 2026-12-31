@@ -45,7 +45,8 @@ public class RenderRegion implements BlockAndTintGetter {
    private final Level level;
    private final int blendRadius;
    private final PalettedContainer<BlockState>[] blockDataContainers;
-   private final BlockState[] blockData;
+   private static final ThreadLocal<BlockState[]> BLOCK_BUFFERS = ThreadLocal.withInitial(() -> new BlockState[8000]);
+   private BlockState[] blockData;
    private final DataLayer[][] lightData;
    private BiomeData biomeData;
    private TintCache tintCache;
@@ -79,12 +80,12 @@ public class RenderRegion implements BlockAndTintGetter {
       this.biomeData = biomeData;
       this.blockEntityMap = blockEntityMap;
       this.modelData = modelData;
-      this.blockData = new BlockState[8000];
       this.blockStateGetter = level.isDebug() ? this::debugBlockState : this::defaultBlockState;
       this.blendRadius = (Integer)Minecraft.getInstance().options.biomeBlendRadius().get();
    }
 
    public void loadBlockStates() {
+      this.blockData = BLOCK_BUFFERS.get();
       Arrays.fill(this.blockData, Blocks.AIR.defaultBlockState());
 
       for (int x = 0; x <= 2; x++) {

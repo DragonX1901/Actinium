@@ -466,10 +466,9 @@ public class WorldRenderer {
          this.yTransparentOld = camY;
          this.zTransparentOld = camZ;
          int j = 0;
-         Iterator<RenderSection> iterator = this.sectionGraph.getSectionQueue().iterator(false);
 
-         while (iterator.hasNext() && j < 200) {
-            RenderSection section = iterator.next();
+         for (int i = 0; i < this.sectionGraph.getVisibleCount() && j < 200; i++) {
+            RenderSection section = this.sectionGraph.getVisibleSection(i);
             section.resortTransparency(this.taskDispatcher, this.cameraPos);
             if (!section.isCompletelyEmpty()) {
                j++;
@@ -536,12 +535,11 @@ public class WorldRenderer {
    }
 
    public int getVisibleSectionsCount() {
-      return this.sectionGraph.getSectionQueue().size();
+      return this.sectionGraph.getVisibleCount();
    }
 
    public void setSectionDirty(int x, int y, int z, boolean flag) {
       this.sectionGrid.setDirty(x, y, z, flag);
-      this.renderRegionCache.remove(x, z);
    }
 
    public SectionGrid getSectionGrid() {
@@ -556,7 +554,7 @@ public class WorldRenderer {
       return this.taskDispatcher;
    }
 
-   public short getLastFrame() {
+   public int getLastFrame() {
       return this.sectionGraph.getLastFrame();
    }
 
