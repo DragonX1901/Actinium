@@ -56,7 +56,6 @@
     "render.target.RenderTargetMixin",
     "render.vertex.BufferBuilderM",
     "render.vertex.FaceBakeryM",
-    "render.vertex.IndexTypeMixin",
     "render.vertex.VertexBufferM",
     "render.vertex.VertexFormatMixin",
     "screen.ScreenM",

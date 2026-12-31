@@ -73,7 +73,8 @@ public class VBO {
             this.indexBuffer.scheduleFree();
          }
 
-         this.indexBuffer = new IndexBuffer(data.remaining(), MemoryTypes.GPU_MEM);
+         this.autoIndexed = false;
+         this.indexBuffer = new IndexBuffer(data.remaining(), MemoryTypes.GPU_MEM, IndexBuffer.IndexType.of(data, this.indexCount));
          this.indexBuffer.copyBuffer(data, data.remaining());
       }
    }

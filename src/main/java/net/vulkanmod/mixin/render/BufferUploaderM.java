@@ -81,7 +81,7 @@ public abstract class BufferUploaderM {
          Pipeline pipeline = renderer.getDrawPipeline();
          if (pipeline != null) {
             renderer.uploadAndBindUBOs(pipeline);
-            Renderer.getDrawer().draw(meshData.vertexBuffer(), null, parameters.mode(), parameters.format(), parameters.vertexCount());
+            Renderer.getDrawer().draw(meshData.vertexBuffer(), meshData.indexBuffer(), parameters.mode(), parameters.format(), parameters.vertexCount());
          }
       }
 

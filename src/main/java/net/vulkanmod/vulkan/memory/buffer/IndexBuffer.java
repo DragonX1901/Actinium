@@ -1,5 +1,6 @@
 package net.vulkanmod.vulkan.memory.buffer;
 
+import java.nio.ByteBuffer;
 import net.vulkanmod.vulkan.memory.MemoryType;
 
 public class IndexBuffer extends Buffer {
@@ -25,6 +26,10 @@ public class IndexBuffer extends Buffer {
       IndexType(int size, int value) {
          this.size = size;
          this.value = value;
+      }
+
+      public static IndexType of(ByteBuffer indices, int indexCount) {
+         return indices.remaining() >= (long)indexCount * UINT32.size ? UINT32 : UINT16;
       }
    }
 }

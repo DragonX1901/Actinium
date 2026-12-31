@@ -101,7 +101,7 @@ public class TerrainBuilder {
 
       int vertexCount = this.quadSorter.getVertexCount();
       int indexCount = vertexCount / 4 * 6;
-      IndexType indexType = IndexType.least(indexCount);
+      IndexType indexType = IndexType.SHORT;
       boolean sequentialIndexing;
       if (this.needsSorting) {
          int indexBufferSize = indexCount * indexType.bytes;

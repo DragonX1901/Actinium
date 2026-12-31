@@ -79,9 +79,9 @@ public class Drawer {
       vertexBuffer.copyBuffer(vertexData, size);
       if (indexData != null) {
          IndexBuffer indexBuffer = this.indexBuffers[this.currentFrame];
-         indexBuffer.copyBuffer(indexData, indexData.remaining());
          int indexCount = vertexCount * 3 / 2;
-         this.drawIndexed(vertexBuffer, indexBuffer, indexCount);
+         indexBuffer.copyBuffer(indexData, indexData.remaining(), (int)((indexBuffer.getUsedBytes() + 3L) & ~3L));
+         this.drawIndexed(vertexBuffer, indexBuffer, indexCount, IndexBuffer.IndexType.of(indexData, indexCount).value);
       } else {
          AutoIndexBuffer autoIndexBuffer = this.getAutoIndexBuffer(mode, vertexCount);
          if (autoIndexBuffer != null) {

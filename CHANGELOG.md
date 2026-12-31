@@ -16,6 +16,7 @@
 
 **Fixed**
 - An error while building one chunk, for example from a block of another mod, stopped a builder thread for good, until no chunks appeared anymore. Now only that chunk section is skipped and the error is in the log
+- With many items or other see-through things in view, part of them went missing. Batches of more than 65,536 vertices were drawn with vertex numbers that were cut off
 - Item models with their own colors, light or shading baked in, which some mods use, had wrong colors and no glow
 - With Sodium or Iris installed the game crashed with an error that didn't say why. It now shows a screen that tells you to remove them
 
