@@ -31,9 +31,11 @@ public final class SpriteActivity {
     }
 
     public static void markVisible(List<BakedQuad> quads) {
+        TextureAtlasSprite previous = null;
         for (int i = 0, size = quads.size(); i < size; i++) {
             TextureAtlasSprite sprite = quads.get(i).getSprite();
-            if (sprite != null) {
+            if (sprite != null && sprite != previous) {
+                previous = sprite;
                 ((AnimatedSprite) sprite.contents()).actinium$markVisible();
             }
         }

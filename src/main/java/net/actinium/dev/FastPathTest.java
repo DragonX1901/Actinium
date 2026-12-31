@@ -20,10 +20,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import net.actinium.perf.BackFaces;
 import net.actinium.perf.DistanceSorter;
+import net.actinium.perf.SortableMesh;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.font.glyphs.BakedGlyph;
 import net.minecraft.client.model.geom.ModelLayers;
 import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.Sheets;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.core.Direction;
@@ -31,9 +33,14 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySelector;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import net.vulkanmod.interfaces.ExtendedVertexBuilder;
 import net.vulkanmod.render.chunk.frustum.AreaCulling;
 import net.vulkanmod.vulkan.memory.buffer.IndexBuffer;
 import org.joml.FrustumIntersection;
@@ -59,12 +66,15 @@ final class FastPathTest {
       sorting();
       sortedIndices();
       wideIndices();
+      quadsInPlace();
       glyphs();
       bakedQuads();
+      modelQuads();
       modelParts();
       entityCollisions();
       areaCulling();
       backFaces();
+      items();
       LOGGER.info("{} of {} fast path checks passed", passed, checks);
    }
 
@@ -86,7 +96,7 @@ final class FastPathTest {
             int[] expected = new int[count];
             Arrays.setAll(expected, i -> i);
             IntArrays.mergeSort(expected, (a, b) -> Float.compare(points[b].x, points[a].x));
-            check("sort " + count + " kind " + kind, Arrays.equals(expected, DistanceSorter.sort(points, p -> p.x)));
+            check("sort " + count + " kind " + kind, Arrays.equals(expected, new DistanceSorter(p -> p.x).sort(points)));
          }
       }
    }
@@ -132,6 +142,25 @@ final class FastPathTest {
       }
    }
 
+   private static void quadsInPlace() {
+      Random random = new Random(31);
+      for (int quads : new int[]{1, 200, 3000, 17000}) {
+         try (ByteBufferBuilder vertices = new ByteBufferBuilder(1 << 20); ByteBufferBuilder indices = new ByteBufferBuilder(1 << 20)) {
+            BufferBuilder builder = new BufferBuilder(vertices, VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+            for (int i = 0; i < quads * 4; i++) {
+               builder.addVertex(random.nextInt(30) - 15, random.nextInt(30) - 15, random.nextInt(30) - 15).setColor(-1);
+            }
+
+            try (MeshData mesh = builder.buildOrThrow()) {
+               mesh.sortQuads(indices, VertexSorting.DISTANCE_TO_ORIGIN);
+               ByteBuffer expected = mesh.indexBuffer();
+               boolean sorted = ((SortableMesh)(Object)mesh).actinium$sortQuads(indices, (DistanceSorter)VertexSorting.DISTANCE_TO_ORIGIN);
+               check("sorting " + quads + " quads in place", sorted && mesh.indexBuffer() != expected && expected.equals(mesh.indexBuffer()));
+            }
+         }
+      }
+   }
+
    private static void glyphs() {
       BakedGlyph glyph = new BakedGlyph(null, 0.1F, 0.2F, 0.3F, 0.45F, 0.5F, 5.5F, 1.0F, 8.0F);
       for (boolean italic : new boolean[]{false, true}) {
@@ -163,6 +192,37 @@ final class FastPathTest {
                consumer -> consumer.putBulkData(pose().last(), quad, brightness, 0.9F, 0.7F, 0.5F, 1.0F, lights, OVERLAY, ownColor));
          }
       }
+   }
+
+   private static void modelQuads() {
+      int[] normals = {0x7F, 0x81, 0x7F00, 0x8100, 0x7F0000, 0x810000, 0, 0x5A5A00, 0xA65A00, 0x494949, 0x7F, 0x5A005A, 0x8100, 0x3C6E14, 0, 0x5A5A00};
+      Random random = new Random(29);
+      List<BakedQuad> quads = new ArrayList<>();
+      for (int i = 0; i < normals.length * 4; i++) {
+         int[] data = new int[32];
+         for (int vertex = 0; vertex < 4; vertex++) {
+            for (int at = 0; at < 6; at++) {
+               data[vertex * 8 + at] = Float.floatToRawIntBits(random.nextFloat());
+            }
+            data[vertex * 8 + 3] = -1;
+            data[vertex * 8 + 7] = normals[i % normals.length];
+         }
+         quads.add(new BakedQuad(data, -1, Direction.values()[i % 6], null, true));
+      }
+
+      compare("quads of one model", DefaultVertexFormat.NEW_ENTITY, consumer -> {
+         PoseStack.Pose pose = pose().last();
+         ExtendedVertexBuilder builder = ExtendedVertexBuilder.of(consumer);
+         if (builder != null) {
+            builder.beginModel(pose, false);
+         }
+         for (BakedQuad quad : quads) {
+            consumer.putBulkData(pose, quad, 0.9F, 0.7F, 0.5F, 1.0F, LIGHT, OVERLAY, true);
+         }
+         if (builder != null) {
+            builder.endModel();
+         }
+      });
    }
 
    private static void modelParts() {
@@ -307,7 +367,7 @@ final class FastPathTest {
             }
 
             boolean hidden = screenArea(points[0], points[1], points[2]) <= 0.0 && screenArea(points[2], points[3], points[0]) <= 0.0;
-            boolean skip = BackFaces.facesAway(pose, data);
+            boolean skip = BackFaces.enterModel(pose) && BackFaces.facesAway(new BakedQuad(data, -1, Direction.NORTH, null, true));
             away += hidden ? 1 : 0;
             skipped += skip ? 1 : 0;
             wrong += skip && !hidden ? 1 : 0;
@@ -318,6 +378,21 @@ final class FastPathTest {
       check("back faces: skipped " + skipped + " of " + away, away > 10000 && skipped > away * 0.95);
       check("back faces: flat views are left alone", !BackFaces.updateEye(new Matrix4f().ortho(0.0F, 100.0F, 100.0F, 0.0F, 1.0F, 1000.0F), new Matrix4f()));
       check("back faces: mirrored views are left alone", !BackFaces.updateEye(new Matrix4f().scale(-1.0F, 1.0F, 1.0F).perspective(1.2F, 1.7F, 0.05F, 1000.0F), new Matrix4f()));
+   }
+
+   private static void items() {
+      try (ByteBufferBuilder memory = new ByteBufferBuilder(1 << 16)) {
+         MultiBufferSource.BufferSource source = MultiBufferSource.immediate(memory);
+         for (Item item : List.of(Items.APPLE, Items.STONE, Items.COMPASS)) {
+            String result = "drawn";
+            try {
+               Minecraft.getInstance().getItemRenderer().renderStatic(new ItemStack(item), ItemDisplayContext.GROUND, LIGHT, OVERLAY, new PoseStack(), source, null, 0);
+            } catch (RuntimeException e) {
+               result = e.toString();
+            }
+            check("item " + item + ": " + result, result.equals("drawn"));
+         }
+      }
    }
 
    private static double screenArea(Vector4f a, Vector4f b, Vector4f c) {

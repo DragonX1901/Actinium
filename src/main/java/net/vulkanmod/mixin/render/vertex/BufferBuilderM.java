@@ -7,6 +7,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormatElement;
 import com.mojang.blaze3d.vertex.PoseStack.Pose;
+import java.util.Arrays;
 import net.actinium.perf.BackFaces;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.core.Vec3i;
@@ -38,7 +39,17 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
    private int initialElementsToFill;
    private long ptr;
    @Unique
+   private static final float[] FULL_BRIGHTNESS = {1.0F, 1.0F, 1.0F, 1.0F};
+   @Unique
+   private Pose modelPose;
+   @Unique
    private boolean skipBackFaces;
+   @Unique
+   private int[] bakedNormals;
+   @Unique
+   private int[] packedNormals;
+   @Unique
+   private int[] quadLights;
    @Shadow
    @Final
    private ByteBufferBuilder buffer;
@@ -57,8 +68,22 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
    protected abstract void endLastVertex();
 
    @Override
-   public void skipBackFaces(boolean skip) {
-      this.skipBackFaces = skip;
+   public void beginModel(Pose pose, boolean skipBackFaces) {
+      if (this.bakedNormals == null) {
+         this.bakedNormals = new int[16];
+         this.packedNormals = new int[16];
+      } else {
+         Arrays.fill(this.bakedNormals, 0);
+      }
+
+      this.modelPose = pose;
+      this.skipBackFaces = skipBackFaces;
+   }
+
+   @Override
+   public void endModel() {
+      this.modelPose = null;
+      this.skipBackFaces = false;
    }
 
    @Override
@@ -211,6 +236,18 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
       this.putQuadData(matrixEntry, quad, brightness, red, green, blue, alpha, lights, overlay, useQuadColorData);
    }
 
+   @Override
+   public void putBulkData(
+      Pose matrixEntry, BakedQuad quad, float red, float green, float blue, float alpha, int light, int overlay, boolean useQuadColorData
+   ) {
+      if (this.quadLights == null) {
+         this.quadLights = new int[4];
+      }
+
+      Arrays.fill(this.quadLights, light);
+      this.putQuadData(matrixEntry, quad, FULL_BRIGHTNESS, red, green, blue, alpha, this.quadLights, overlay, useQuadColorData);
+   }
+
    @Unique
    private void putQuadData(
       Pose matrixEntry,
@@ -224,12 +261,13 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
       int overlay,
       boolean useQuadColorData
    ) {
-      int[] quadData = quad.getVertices();
-      Matrix4f matrix4f = matrixEntry.pose();
-      if (this.skipBackFaces && BackFaces.facesAway(matrix4f, quadData)) {
+      boolean inModel = matrixEntry == this.modelPose;
+      if (inModel && this.skipBackFaces && BackFaces.facesAway(quad)) {
          return;
       }
 
+      int[] quadData = quad.getVertices();
+      Matrix4f matrix4f = matrixEntry.pose();
       boolean trustedNormals = ((PoseAccessor)(Object)matrixEntry).trustedNormals();
       long ptr = this.beginEntityVertices(4);
       int bakedNormal = 0;
@@ -250,7 +288,9 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
          int vertexNormal = quadData[i + 7] & 0xFFFFFF;
          if (k == 0 || vertexNormal != bakedNormal) {
             bakedNormal = vertexNormal;
-            normal = packQuadNormal(matrixEntry, trustedNormals, quad, vertexNormal);
+            normal = inModel && vertexNormal != 0
+               ? this.modelNormal(matrixEntry, trustedNormals, quad, vertexNormal)
+               : packQuadNormal(matrixEntry, trustedNormals, quad, vertexNormal);
          }
 
          float x = Float.intBitsToFloat(quadData[i]);
@@ -282,6 +322,10 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
    @Unique
    private static int tint(int vertexColor, float red, float green, float blue, float alpha) {
       if (vertexColor == -1) {
+         if (red == 1.0F && green == 1.0F && blue == 1.0F && alpha == 1.0F) {
+            return -1;
+         }
+
          return ColorUtil.RGBA.pack(red, green, blue, alpha);
       }
 
@@ -290,6 +334,17 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
       int b = (int)((vertexColor >> 16 & 0xFF) * blue) & 0xFF;
       int a = (int)((vertexColor >>> 24) * alpha) & 0xFF;
       return a << 24 | b << 16 | g << 8 | r;
+   }
+
+   @Unique
+   private int modelNormal(Pose pose, boolean trustedNormals, BakedQuad quad, int bakedNormal) {
+      int slot = bakedNormal * 0xDAA66D13 >>> 28;
+      if (this.bakedNormals[slot] != bakedNormal) {
+         this.bakedNormals[slot] = bakedNormal;
+         this.packedNormals[slot] = packQuadNormal(pose, trustedNormals, quad, bakedNormal);
+      }
+
+      return this.packedNormals[slot];
    }
 
    @Unique

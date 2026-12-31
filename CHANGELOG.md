@@ -2,6 +2,9 @@
 
 ## 0.5.9-alpha
 
+**Faster**
+- Dropped, framed and held items take less work to draw. The check for faces that point away is now a single comparison, and sorting reads the finished vertices directly. With 300 mobs and 800 dropped items in view at render distance 32, fps went from 92 to 102 and the slowest 1% from 52 to 64 on an RTX 3050 Ti laptop
+
 **Fixed**
 - In the optional renderer mode (`-Dactinium.renderer=true`) the game crashed as soon as an item was drawn. This came in with 0.5.8-alpha, normal mode was never affected
 

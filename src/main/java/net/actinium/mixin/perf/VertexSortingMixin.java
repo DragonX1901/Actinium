@@ -15,6 +15,6 @@ public interface VertexSortingMixin {
             cancellable = true
     )
     private static void actinium$primitiveSort(VertexSorting.DistanceFunction function, CallbackInfoReturnable<VertexSorting> cir) {
-        cir.setReturnValue(DistanceSorter.of(function));
+        cir.setReturnValue(new DistanceSorter(function));
     }
 }

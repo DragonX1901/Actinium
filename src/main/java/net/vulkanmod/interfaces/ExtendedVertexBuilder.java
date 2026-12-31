@@ -1,6 +1,7 @@
 package net.vulkanmod.interfaces;
 
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.blaze3d.vertex.PoseStack.Pose;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 
 public interface ExtendedVertexBuilder {
@@ -24,7 +25,10 @@ public interface ExtendedVertexBuilder {
       return 0L;
    }
 
-   default void skipBackFaces(boolean skip) {
+   default void beginModel(Pose pose, boolean skipBackFaces) {
+   }
+
+   default void endModel() {
    }
 
    default TextureAtlasSprite targetSprite() {
