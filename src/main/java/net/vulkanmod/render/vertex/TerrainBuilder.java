@@ -112,7 +112,7 @@ public class TerrainBuilder {
          sequentialIndexing = true;
       }
 
-      return new TerrainBuilder.DrawState(this.format.getVertexSize(), indexCount, indexType, this.indexOnly, sequentialIndexing);
+      return new TerrainBuilder.DrawState(this.format.getVertexSize(), indexCount, indexType, this.indexOnly, sequentialIndexing, this.quadSorter.getFront(), this.quadSorter.getFrontLimit());
    }
 
    public ByteBuffer getIndexBuffer() {
@@ -151,7 +151,7 @@ public class TerrainBuilder {
    public void setBlockAttributes(BlockState blockState) {
    }
 
-   public record DrawState(int vertexSize, int indexCount, IndexType indexType, boolean indexOnly, boolean sequentialIndex) {
+   public record DrawState(int vertexSize, int indexCount, IndexType indexType, boolean indexOnly, boolean sequentialIndex, int front, float frontLimit) {
       private int indexBufferSize() {
          return this.sequentialIndex ? 0 : this.indexCount * this.indexType.bytes;
       }

@@ -105,11 +105,8 @@ public class BlockRenderer extends AbstractBlockRenderContext {
    }
 
    public void bufferQuad(TerrainBuilder terrainBuilder, Vector3f pos, ModelQuadView quad, QuadLightData quadLightData) {
-      QuadFacing quadFacing = quad.getQuadFacing();
-      if (this.renderType == TerrainRenderType.TRANSLUCENT || !this.backFaceCulling) {
-         quadFacing = QuadFacing.UNDEFINED;
-      }
-
+      boolean grouped = this.renderType != TerrainRenderType.TRANSLUCENT && this.backFaceCulling;
+      QuadFacing quadFacing = grouped ? QuadFacing.of(quad) : QuadFacing.UNDEFINED;
       TerrainBufferBuilder bufferBuilder = terrainBuilder.getBufferBuilder(quadFacing.ordinal());
       int packedNormal = quad.getNormal();
       float[] brightnessArr = quadLightData.br;

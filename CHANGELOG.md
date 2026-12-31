@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+**Faster**
+- Terrain is lighter on the graphics card. The far sides of plants and other diagonal faces, and the undersides of water, ice and glass, are no longer sent to it when you can't see them. That is about 10 to 18% fewer triangles at render distance 32 and 3 to 11% less graphics card time per frame on an RTX 3050 Ti laptop, with exactly the same picture
+- The lists of what to draw need 45 MB less memory at render distance 32
+
+**Fixed**
+- Graphics memory of chunk sections was not given back when their last block of a kind was removed, or when chunks at the edge of the view were reused. Building and clearing the same spot 8 times left 36 MB behind. In rare cases the memory of a wrong section could be freed, which would show as broken terrain
+
 ## 0.5.9-alpha
 
 **Faster**

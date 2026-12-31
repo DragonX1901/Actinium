@@ -2,21 +2,33 @@ package net.vulkanmod.render.vertex;
 
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat.IndexType;
+import net.vulkanmod.Initializer;
 import net.vulkanmod.render.util.SortUtil;
 import org.joml.Vector3f;
 import org.lwjgl.system.MemoryUtil;
 
 public class QuadSorter {
+   private static final byte UP = 1;
+   private static final byte DOWN = -1;
+   private static final float SPLIT_MARGIN = 0.25F;
+   private static final float DRAW_MARGIN = 0.0625F;
+   private static final int FROM_BELOW = 1;
    private Vector3f[] sortingPoints;
+   private byte[] facings;
    private float sortX = Float.NaN;
    private float sortY = Float.NaN;
    private float sortZ = Float.NaN;
-   private boolean indexOnly;
-   private VertexFormat format;
    private int vertexCount;
-   private int indexCount;
-   private float[] distances;
-   private int[] sortingPointsIndices;
+   private int front;
+   private float frontLimit;
+
+   public static boolean isFrontEnough(int front, float limit, double cameraY) {
+      return (front & FROM_BELOW) != 0 ? cameraY < limit : cameraY > limit;
+   }
+
+   public static int frontIndices(int front) {
+      return front & ~FROM_BELOW;
+   }
 
    public void setQuadSortOrigin(float x, float y, float z) {
       this.sortX = x;
@@ -25,118 +37,140 @@ public class QuadSorter {
    }
 
    public QuadSorter.SortState getSortState() {
-      return new QuadSorter.SortState(this.vertexCount, this.sortingPoints, this.distances, this.sortingPointsIndices);
+      return new QuadSorter.SortState(this.vertexCount, this.sortingPoints, this.facings);
    }
 
    public void restoreSortState(QuadSorter.SortState sortState) {
       this.vertexCount = sortState.vertexCount;
       this.sortingPoints = sortState.sortingPoints;
-      this.distances = sortState.distances;
-      this.sortingPointsIndices = sortState.sortingPointsIndices;
-      this.indexOnly = true;
+      this.facings = sortState.facings;
    }
 
    public void setupQuadSortingPoints(long bufferPtr, int vertexCount, VertexFormat format) {
       this.vertexCount = vertexCount;
       int pointCount = vertexCount / 4;
       Vector3f[] sortingPoints = new Vector3f[pointCount];
+      byte[] facings = new byte[pointCount];
       int vertexSize = format.getVertexSize();
-      int quadStride = vertexSize * 4;
-      int offset = vertexSize * 2;
-      if (format == CustomVertexFormat.COMPRESSED_TERRAIN) {
-         float invConv = 4.8828125E-4F;
-         float convOffset = 4.0F;
+      boolean compressed = format == CustomVertexFormat.COMPRESSED_TERRAIN;
+      float[] x = new float[4];
+      float[] y = new float[4];
+      float[] z = new float[4];
+      long ptr = bufferPtr;
 
-         for (int m = 0; m < pointCount; m++) {
-            long ptr = bufferPtr + (long)m * quadStride;
-            short x0 = MemoryUtil.memGetShort(ptr + 0L);
-            short y0 = MemoryUtil.memGetShort(ptr + 2L);
-            short z0 = MemoryUtil.memGetShort(ptr + 4L);
-            short x2 = MemoryUtil.memGetShort(ptr + offset + 0L);
-            short y2 = MemoryUtil.memGetShort(ptr + offset + 2L);
-            short z2 = MemoryUtil.memGetShort(ptr + offset + 4L);
-            float xa = (x0 + x2) * 4.8828125E-4F * 0.5F + 4.0F;
-            float ya = (y0 + y2) * 4.8828125E-4F * 0.5F + 4.0F;
-            float za = (z0 + z2) * 4.8828125E-4F * 0.5F + 4.0F;
-            sortingPoints[m] = new Vector3f(xa, ya, za);
+      for (int m = 0; m < pointCount; m++) {
+         for (int i = 0; i < 4; i++) {
+            if (compressed) {
+               x[i] = MemoryUtil.memGetShort(ptr) / VertexBuilder.CompressedVertexBuilder.POS_CONV_MUL - VertexBuilder.CompressedVertexBuilder.POS_OFFSET;
+               y[i] = MemoryUtil.memGetShort(ptr + 2L) / VertexBuilder.CompressedVertexBuilder.POS_CONV_MUL - VertexBuilder.CompressedVertexBuilder.POS_OFFSET;
+               z[i] = MemoryUtil.memGetShort(ptr + 4L) / VertexBuilder.CompressedVertexBuilder.POS_CONV_MUL - VertexBuilder.CompressedVertexBuilder.POS_OFFSET;
+            } else {
+               x[i] = MemoryUtil.memGetFloat(ptr);
+               y[i] = MemoryUtil.memGetFloat(ptr + 4L);
+               z[i] = MemoryUtil.memGetFloat(ptr + 8L);
+            }
+
+            ptr += vertexSize;
          }
-      } else {
-         for (int m = 0; m < pointCount; m++) {
-            long ptr = bufferPtr + (long)m * quadStride;
-            float x0 = MemoryUtil.memGetFloat(ptr + 0L);
-            float y0 = MemoryUtil.memGetFloat(ptr + 4L);
-            float z0 = MemoryUtil.memGetFloat(ptr + 8L);
-            float x2 = MemoryUtil.memGetFloat(ptr + offset + 0L);
-            float y2 = MemoryUtil.memGetFloat(ptr + offset + 4L);
-            float z2 = MemoryUtil.memGetFloat(ptr + offset + 8L);
-            float q = (x0 + x2) * 0.5F;
-            float r = (y0 + y2) * 0.5F;
-            float s = (z0 + z2) * 0.5F;
-            sortingPoints[m] = new Vector3f(q, r, s);
-         }
+
+         sortingPoints[m] = new Vector3f((x[0] + x[2]) * 0.5F, (y[0] + y[2]) * 0.5F, (z[0] + z[2]) * 0.5F);
+         facings[m] = verticalFacing(x, y, z);
       }
 
       this.sortingPoints = sortingPoints;
-      this.distances = new float[pointCount];
-      this.sortingPointsIndices = new int[pointCount];
+      this.facings = facings;
    }
 
-   public void putSortedQuadIndices(TerrainBufferBuilder bufferBuilder, IndexType indexType) {
-      float[] distances = this.distances;
-      int[] sortingPointsIndices = this.sortingPointsIndices;
-
-      for (int i = 0; i < this.sortingPoints.length; sortingPointsIndices[i] = i++) {
-         float dx = this.sortingPoints[i].x() - this.sortX;
-         float dy = this.sortingPoints[i].y() - this.sortY;
-         float dz = this.sortingPoints[i].z() - this.sortZ;
-         distances[i] = dx * dx + dy * dy + dz * dz;
+   private static byte verticalFacing(float[] x, float[] y, float[] z) {
+      if (y[0] != y[1] || y[0] != y[2] || y[0] != y[3]) {
+         return 0;
       }
 
-      SortUtil.mergeSort(sortingPointsIndices, distances);
-      long ptr = bufferBuilder.getPtr();
-      int size = indexType.bytes;
-      int stride = 4;
-
-      for (int i = 0; i < sortingPointsIndices.length; i++) {
-         int quadIndex = sortingPointsIndices[i];
-         int baseVertex = quadIndex * 4;
-         MemoryUtil.memPutInt(ptr + size * 0L, baseVertex + 0);
-         MemoryUtil.memPutInt(ptr + size * 1L, baseVertex + 1);
-         MemoryUtil.memPutInt(ptr + size * 2L, baseVertex + 2);
-         MemoryUtil.memPutInt(ptr + size * 3L, baseVertex + 2);
-         MemoryUtil.memPutInt(ptr + size * 4L, baseVertex + 3);
-         MemoryUtil.memPutInt(ptr + size * 5L, baseVertex + 0);
-         ptr += size * 6L;
+      float first = (z[1] - z[0]) * (x[2] - x[0]) - (x[1] - x[0]) * (z[2] - z[0]);
+      float second = (z[2] - z[0]) * (x[3] - x[0]) - (x[2] - x[0]) * (z[3] - z[0]);
+      if (first > 0.0F && second > 0.0F) {
+         return UP;
+      } else {
+         return first < 0.0F && second < 0.0F ? DOWN : 0;
       }
+   }
+
+   private byte chooseHidden() {
+      float highestDown = Float.NEGATIVE_INFINITY;
+      float lowestUp = Float.POSITIVE_INFINITY;
+
+      for (int i = 0; i < this.facings.length; i++) {
+         float y = this.sortingPoints[i].y();
+         if (this.facings[i] == DOWN) {
+            highestDown = Math.max(highestDown, y);
+         } else if (this.facings[i] == UP) {
+            lowestUp = Math.min(lowestUp, y);
+         }
+      }
+
+      this.frontLimit = Float.POSITIVE_INFINITY;
+      if (Initializer.CONFIG.backFaceCulling) {
+         if (highestDown != Float.NEGATIVE_INFINITY && this.sortY > highestDown + SPLIT_MARGIN) {
+            this.frontLimit = highestDown + DRAW_MARGIN;
+            return DOWN;
+         }
+
+         if (lowestUp != Float.POSITIVE_INFINITY && this.sortY < lowestUp - SPLIT_MARGIN) {
+            this.frontLimit = lowestUp - DRAW_MARGIN;
+            return UP;
+         }
+      }
+
+      return 0;
    }
 
    public void putSortedQuadIndices(TerrainBuilder bufferBuilder, IndexType indexType) {
-      float[] distances = new float[this.sortingPoints.length];
-      int[] sortingPoints = new int[this.sortingPoints.length];
+      int count = this.sortingPoints.length;
+      float[] distances = new float[count];
+      int[] order = new int[count];
 
-      for (int i = 0; i < this.sortingPoints.length; sortingPoints[i] = i++) {
-         float dx = this.sortingPoints[i].x() - this.sortX;
-         float dy = this.sortingPoints[i].y() - this.sortY;
-         float dz = this.sortingPoints[i].z() - this.sortZ;
-         distances[i] = dx * dx + dy * dy + dz * dz;
+      for (int i = 0; i < count; i++) {
+         order[i] = i;
+         distances[i] = this.sortingPoints[i].distanceSquared(this.sortX, this.sortY, this.sortZ);
       }
 
-      SortUtil.mergeSort(sortingPoints, distances);
-      long ptr = bufferBuilder.indexBufferPtr;
-      int size = indexType.bytes;
-      int stride = 4;
+      SortUtil.mergeSort(order, distances);
+      byte hidden = this.chooseHidden();
+      long start = bufferBuilder.indexBufferPtr;
+      long ptr = start;
 
-      for (int i = 0; i < sortingPoints.length; i++) {
-         int quadIndex = sortingPoints[i];
-         int baseVertex = quadIndex * 4;
-         MemoryUtil.memPutInt(ptr + size * 0L, baseVertex + 0);
-         MemoryUtil.memPutInt(ptr + size * 1L, baseVertex + 1);
-         MemoryUtil.memPutInt(ptr + size * 2L, baseVertex + 2);
-         MemoryUtil.memPutInt(ptr + size * 3L, baseVertex + 2);
-         MemoryUtil.memPutInt(ptr + size * 4L, baseVertex + 3);
-         MemoryUtil.memPutInt(ptr + size * 5L, baseVertex + 0);
-         ptr += size * 6L;
+      for (int quad : order) {
+         if (hidden == 0 || this.facings[quad] != hidden) {
+            ptr = putQuad(ptr, quad * 4, indexType.bytes);
+         }
       }
+
+      this.front = (int)((ptr - start) / indexType.bytes) | (hidden == UP ? FROM_BELOW : 0);
+      if (hidden != 0) {
+         for (int quad : order) {
+            if (this.facings[quad] == hidden) {
+               ptr = putQuad(ptr, quad * 4, indexType.bytes);
+            }
+         }
+      }
+   }
+
+   private static long putQuad(long ptr, int vertex, int size) {
+      MemoryUtil.memPutShort(ptr, (short)vertex);
+      MemoryUtil.memPutShort(ptr + size, (short)(vertex + 1));
+      MemoryUtil.memPutShort(ptr + size * 2L, (short)(vertex + 2));
+      MemoryUtil.memPutShort(ptr + size * 3L, (short)(vertex + 2));
+      MemoryUtil.memPutShort(ptr + size * 4L, (short)(vertex + 3));
+      MemoryUtil.memPutShort(ptr + size * 5L, (short)vertex);
+      return ptr + size * 6L;
+   }
+
+   public int getFront() {
+      return this.front;
+   }
+
+   public float getFrontLimit() {
+      return this.frontLimit;
    }
 
    public void reset() {
@@ -147,21 +181,15 @@ public class QuadSorter {
       return this.vertexCount;
    }
 
-   public int getIndexCount() {
-      return this.indexCount;
-   }
-
    public static class SortState {
       final int vertexCount;
       final Vector3f[] sortingPoints;
-      final float[] distances;
-      final int[] sortingPointsIndices;
+      final byte[] facings;
 
-      SortState(int vertexCount, Vector3f[] sortingPoints, float[] distances, int[] sortingPointsIndices) {
+      SortState(int vertexCount, Vector3f[] sortingPoints, byte[] facings) {
          this.vertexCount = vertexCount;
          this.sortingPoints = sortingPoints;
-         this.distances = distances;
-         this.sortingPointsIndices = sortingPointsIndices;
+         this.facings = facings;
       }
    }
 }

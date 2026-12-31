@@ -9,9 +9,7 @@ import java.util.Collection;
 import java.util.Set;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.vulkanmod.render.chunk.buffer.AreaBuffer;
 import net.vulkanmod.render.chunk.buffer.DrawBuffers;
-import net.vulkanmod.render.chunk.buffer.DrawParametersBuffer;
 import net.vulkanmod.render.chunk.build.RenderRegion;
 import net.vulkanmod.render.chunk.build.RenderRegionBuilder;
 import net.vulkanmod.render.chunk.build.task.BuildTask;
@@ -19,7 +17,6 @@ import net.vulkanmod.render.chunk.build.task.ChunkTask;
 import net.vulkanmod.render.chunk.build.task.CompiledSection;
 import net.vulkanmod.render.chunk.build.task.SortTransparencyTask;
 import net.vulkanmod.render.chunk.build.task.TaskDispatcher;
-import net.vulkanmod.render.chunk.cull.QuadFacing;
 import net.vulkanmod.render.chunk.graph.SectionNodes;
 import net.vulkanmod.render.chunk.util.Util;
 import net.vulkanmod.render.vertex.TerrainRenderType;
@@ -239,18 +236,7 @@ public class RenderSection {
 
    public void resetDrawParameters(TerrainRenderType renderType) {
       this.layerMask = (byte)(this.layerMask & ~(1 << renderType.ordinal()));
-      for (int i = 0; i < QuadFacing.COUNT; i++) {
-         DrawBuffers drawBuffers = this.chunkArea.getDrawBuffers();
-         long ptr = DrawParametersBuffer.getParamsPtr(drawBuffers.getDrawParamsPtr(), this.inAreaIndex, renderType.ordinal(), i);
-         AreaBuffer areaBuffer = drawBuffers.getAreaBuffer(renderType);
-         int vertexOffset = DrawParametersBuffer.getVertexOffset(ptr);
-         if (areaBuffer != null && vertexOffset != -1) {
-            int segmentOffset = vertexOffset * drawBuffers.vertexSize;
-            areaBuffer.setSegmentFree(segmentOffset);
-         }
-
-         DrawParametersBuffer.resetParameters(ptr);
-      }
+      this.chunkArea.getDrawBuffers().clear(this, renderType);
    }
 
    public void setChunkArea(ChunkArea chunkArea) {
@@ -321,13 +307,8 @@ public class RenderSection {
 
    private void resetDrawParameters() {
       if (this.chunkArea != null) {
-         long basePtr = this.chunkArea.getDrawBuffers().getDrawParamsPtr();
-
          for (TerrainRenderType renderType : TerrainRenderType.VALUES) {
-            for (QuadFacing facing : QuadFacing.VALUES) {
-               long ptr = DrawParametersBuffer.getParamsPtr(basePtr, this.inAreaIndex, renderType.ordinal(), facing.ordinal());
-               DrawParametersBuffer.resetParameters(ptr);
-            }
+            this.chunkArea.getDrawBuffers().clear(this, renderType);
          }
       }
    }

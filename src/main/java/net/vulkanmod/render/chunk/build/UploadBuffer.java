@@ -11,6 +11,8 @@ public class UploadBuffer {
    public final int indexCount;
    public final boolean autoIndices;
    public final boolean indexOnly;
+   public final int front;
+   public final float frontLimit;
    private final ByteBuffer[] vertexBuffers;
    private final ByteBuffer indexBuffer;
 
@@ -18,6 +20,8 @@ public class UploadBuffer {
       this.indexCount = drawState.indexCount();
       this.autoIndices = drawState.sequentialIndex();
       this.indexOnly = drawState.indexOnly();
+      this.front = drawState.front();
+      this.frontLimit = drawState.frontLimit();
       if (!this.indexOnly) {
          this.vertexBuffers = new ByteBuffer[QuadFacing.COUNT];
 

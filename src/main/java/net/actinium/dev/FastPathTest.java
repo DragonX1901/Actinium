@@ -41,7 +41,14 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import net.vulkanmod.interfaces.ExtendedVertexBuilder;
+import net.vulkanmod.render.chunk.cull.QuadFacing;
 import net.vulkanmod.render.chunk.frustum.AreaCulling;
+import net.vulkanmod.render.model.quad.ModelQuad;
+import net.vulkanmod.render.shader.PipelineManager;
+import net.vulkanmod.render.vertex.QuadSorter;
+import net.vulkanmod.render.vertex.TerrainBufferBuilder;
+import net.vulkanmod.render.vertex.TerrainBuilder;
+import net.vulkanmod.render.vertex.VertexBuilder;
 import net.vulkanmod.vulkan.memory.buffer.IndexBuffer;
 import org.joml.FrustumIntersection;
 import org.joml.Matrix4f;
@@ -73,6 +80,8 @@ final class FastPathTest {
       modelParts();
       entityCollisions();
       areaCulling();
+      terrainDirections();
+      seeThroughOrder();
       backFaces();
       items();
       LOGGER.info("{} of {} fast path checks passed", passed, checks);
@@ -435,6 +444,112 @@ final class FastPathTest {
          }
 
          check("area culling from view " + view + ", wrong cells: " + wrong, wrong == 0 && kinds == 7);
+      }
+   }
+
+   private static void terrainDirections() {
+      Random random = new Random(11L);
+      int wrong = 0;
+      int behind = 0;
+      int wasted = 0;
+      int ungrouped = 0;
+
+      for (int i = 0; i < 40000; i++) {
+         float nx = (i & 1) == 0 ? 1.0F : -1.0F;
+         float nz = (i & 2) == 0 ? 1.0F : -1.0F;
+         float size = 0.05F + random.nextFloat() * 0.5F;
+         float x = random.nextFloat() * 17.0F - 0.5F;
+         float y = random.nextFloat() * 16.0F;
+         float z = random.nextFloat() * 17.0F - 0.5F;
+         ModelQuad quad = new ModelQuad();
+         float[][] corners = {{-1.0F, 1.0F}, {-1.0F, -1.0F}, {1.0F, -1.0F}, {1.0F, 1.0F}};
+         for (int v = 0; v < 4; v++) {
+            quad.setX(v, x + corners[v][0] * size * nz);
+            quad.setY(v, y + corners[v][1]);
+            quad.setZ(v, z - corners[v][0] * size * nx);
+         }
+
+         QuadFacing facing = QuadFacing.of(quad);
+         ungrouped += facing == QuadFacing.UNDEFINED ? 1 : 0;
+         double range = random.nextInt(4) == 0 ? 40.0 : 900.0;
+         double cameraX = (random.nextDouble() - 0.5) * range;
+         double cameraZ = (random.nextDouble() - 0.5) * range;
+         double distance = nx * (cameraX - x) + nz * (cameraZ - z);
+         boolean drawn = (QuadFacing.visibleFrom(cameraX, random.nextDouble() * 200.0, cameraZ) & 1 << facing.ordinal()) != 0;
+         wrong += distance > 0.0 && !drawn ? 1 : 0;
+         behind += distance < -40.0 ? 1 : 0;
+         wasted += distance < -40.0 && drawn ? 1 : 0;
+      }
+
+      check("diagonal faces: grouped, " + ungrouped + " are not", ungrouped == 0);
+      check("diagonal faces: no visible face skipped, wrong " + wrong, wrong == 0);
+      check("diagonal faces: drawn from behind " + wasted + " of " + behind, wasted == 0 && behind > 10000);
+
+      ModelQuad tilted = new ModelQuad();
+      float[][] corners = {{0.0F, 1.0F, 1.0F}, {0.0F, 0.0F, 0.9F}, {1.0F, 0.0F, 0.0F}, {1.0F, 1.0F, 0.1F}};
+      for (int v = 0; v < 4; v++) {
+         tilted.setX(v, corners[v][0]);
+         tilted.setY(v, corners[v][1]);
+         tilted.setZ(v, corners[v][2]);
+      }
+      check("diagonal faces: tilted ones are left alone", QuadFacing.of(tilted) == QuadFacing.UNDEFINED);
+   }
+
+   private static void seeThroughOrder() {
+      if (PipelineManager.getTerrainVertexFormat() == null) {
+         return;
+      }
+
+      int layers = 6;
+      TerrainBuilder builder = new TerrainBuilder(64, new VertexBuilder.CompressedVertexBuilder());
+      TerrainBufferBuilder vertices = builder.getBufferBuilder(QuadFacing.UNDEFINED.ordinal());
+      for (int i = 0; i < layers; i++) {
+         float y = 2.0F + i;
+         float[][] up = {{0.0F, y, 0.0F}, {0.0F, y, 1.0F}, {1.0F, y, 1.0F}, {1.0F, y, 0.0F}};
+         float[][] side = {{0.0F, y, 3.0F}, {0.0F, y - 1.0F, 3.0F}, {1.0F, y - 1.0F, 3.0F}, {1.0F, y, 3.0F}};
+         putQuad(vertices, up, false);
+         putQuad(vertices, up, true);
+         putQuad(vertices, side, false);
+      }
+      builder.setupQuadSortingPoints();
+
+      for (float cameraY : new float[]{40.0F, 7.5F, 4.5F, 1.5F, -40.0F}) {
+         builder.setupQuadSorting(0.5F, cameraY, 0.5F);
+         TerrainBuilder.DrawState state = builder.endDrawing();
+         ByteBuffer indices = builder.getIndexBuffer();
+         int front = QuadSorter.frontIndices(state.front()) / 6;
+         BitSet seen = new BitSet();
+         boolean sorted = true;
+         int misplaced = 0;
+         float previous = Float.MAX_VALUE;
+
+         for (int i = 0; i < layers * 3; i++) {
+            int quad = (indices.getShort(i * 12) & 0xFFFF) / 4;
+            seen.set(quad);
+            float y = 2.0F + quad / 3 - (quad % 3 == 2 ? 0.5F : 0.0F);
+            float distance = (y - cameraY) * (y - cameraY) + (quad % 3 == 2 ? 6.25F : 0.0F);
+            previous = i == front ? Float.MAX_VALUE : previous;
+            sorted &= distance <= previous + 0.001F;
+            previous = distance;
+            boolean visible = quad % 3 == 2 || quad % 3 == 0 == cameraY > y;
+            misplaced += i >= front && visible ? 1 : 0;
+         }
+
+         boolean outside = cameraY > 7.0F || cameraY < 2.0F;
+         check("see-through faces from " + cameraY + ": " + front + " drawn", sorted && misplaced == 0 && seen.cardinality() == layers * 3
+            && front == (outside ? layers * 2 : layers * 3));
+         check("see-through faces from " + cameraY + ": limit", QuadSorter.isFrontEnough(state.front(), state.frontLimit(), cameraY) == outside
+            && !QuadSorter.isFrontEnough(state.front(), state.frontLimit(), 4.5));
+      }
+
+      builder.free();
+   }
+
+   private static void putQuad(TerrainBufferBuilder builder, float[][] corners, boolean flipped) {
+      builder.ensureCapacity();
+      for (int i = 0; i < 4; i++) {
+         float[] corner = corners[flipped ? 3 - i : i];
+         builder.vertex(corner[0], corner[1], corner[2], -1, 0.0F, 0.0F, 0, 0);
       }
    }
 
