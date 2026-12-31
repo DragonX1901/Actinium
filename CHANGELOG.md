@@ -9,6 +9,7 @@
 - Many dropped items in one place cost far less. Items, mobs and everything else that moves now only check collisions with things that can block them, like boats and shulkers, instead of with every entity nearby. With 1,500 items on the ground, a server tick went from about 19 to 5 ms, and the game's work per frame from about 34 to 15 ms. With Lithium installed its own version of this is used
 - Signs, name tags and other text are written and sorted faster. With 700 signs in view, the work per frame went from about 8.5 to 5.8 ms
 - Chests, signs, banners, beds and shulker boxes use the same fast model code as mobs. About a fifth less work per frame in a room full of them
+- Faces of dropped, framed and held items that point away from you are skipped before they are written and sorted, instead of leaving that to the graphics card
 - The graphics card's frame time is only measured while F3 is open
 - Smoother flying into new chunks. Unpacking, lighting, building and uploading chunks now share one time limit per frame, where before each had its own and together they could fill a whole extra frame. At render distance 16 the slowest 1% of frames went from about 10 to 7 ms of work
 - Finding the visible chunks takes about 20 to 30% less time, which matters most at high render distances

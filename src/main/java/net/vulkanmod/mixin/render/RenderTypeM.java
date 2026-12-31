@@ -30,4 +30,9 @@ public class RenderTypeM implements ExtendedRenderType {
    public TerrainRenderType getTerrainRenderType() {
       return this.terrainRenderType;
    }
+
+   @Override
+   public boolean actinium$hidesBackFaces() {
+      return (Object)this instanceof RenderType.CompositeRenderType type && type.mode() == Mode.QUADS && type.state.cullState.enabled;
+   }
 }

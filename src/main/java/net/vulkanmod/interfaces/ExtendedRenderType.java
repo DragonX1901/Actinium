@@ -4,4 +4,6 @@ import net.vulkanmod.render.vertex.TerrainRenderType;
 
 public interface ExtendedRenderType {
    TerrainRenderType getTerrainRenderType();
+
+   boolean actinium$hidesBackFaces();
 }

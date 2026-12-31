@@ -7,6 +7,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormatElement;
 import com.mojang.blaze3d.vertex.PoseStack.Pose;
+import net.actinium.perf.BackFaces;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.core.Vec3i;
 import net.vulkanmod.interfaces.ExtendedVertexBuilder;
@@ -36,6 +37,8 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
    @Final
    private int initialElementsToFill;
    private long ptr;
+   @Unique
+   private boolean skipBackFaces;
    @Shadow
    @Final
    private ByteBufferBuilder buffer;
@@ -52,6 +55,11 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
 
    @Shadow
    protected abstract void endLastVertex();
+
+   @Override
+   public void skipBackFaces(boolean skip) {
+      this.skipBackFaces = skip;
+   }
 
    @Override
    public long beginEntityVertices(int count) {
@@ -218,6 +226,10 @@ public abstract class BufferBuilderM implements VertexConsumer, ExtendedVertexBu
    ) {
       int[] quadData = quad.getVertices();
       Matrix4f matrix4f = matrixEntry.pose();
+      if (this.skipBackFaces && BackFaces.facesAway(matrix4f, quadData)) {
+         return;
+      }
+
       boolean trustedNormals = ((PoseAccessor)(Object)matrixEntry).trustedNormals();
       long ptr = this.beginEntityVertices(4);
       int bakedNormal = 0;

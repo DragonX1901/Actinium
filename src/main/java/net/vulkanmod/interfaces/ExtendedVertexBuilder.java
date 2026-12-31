@@ -29,6 +29,9 @@ public interface ExtendedVertexBuilder {
       return 0L;
    }
 
+   default void skipBackFaces(boolean skip) {
+   }
+
    default TextureAtlasSprite targetSprite() {
       return null;
    }

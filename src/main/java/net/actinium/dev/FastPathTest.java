@@ -13,10 +13,12 @@ import it.unimi.dsi.fastutil.ints.IntArrays;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import net.actinium.perf.BackFaces;
 import net.actinium.perf.DistanceSorter;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.font.glyphs.BakedGlyph;
@@ -33,6 +35,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import net.vulkanmod.render.chunk.frustum.AreaCulling;
+import net.vulkanmod.vulkan.memory.buffer.IndexBuffer;
 import org.joml.FrustumIntersection;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -55,11 +58,13 @@ final class FastPathTest {
       passed = 0;
       sorting();
       sortedIndices();
+      wideIndices();
       glyphs();
       bakedQuads();
       modelParts();
       entityCollisions();
       areaCulling();
+      backFaces();
       LOGGER.info("{} of {} fast path checks passed", passed, checks);
    }
 
@@ -100,6 +105,29 @@ final class FastPathTest {
             int[] actual = new int[18];
             Arrays.setAll(actual, i -> buffer.getShort(i * 2));
             check("sorted indices", Arrays.equals(actual, new int[]{4, 5, 6, 6, 7, 4, 0, 1, 2, 2, 3, 0, 8, 9, 10, 10, 11, 8}));
+         }
+      }
+   }
+
+   private static void wideIndices() {
+      for (int quads : new int[]{16000, 17000}) {
+         try (ByteBufferBuilder vertices = new ByteBufferBuilder(1 << 20); ByteBufferBuilder indices = new ByteBufferBuilder(1 << 20)) {
+            BufferBuilder builder = new BufferBuilder(vertices, VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION);
+            for (int i = 0; i < quads * 4; i++) {
+               builder.addVertex(i & 1, i >> 1 & 1, i / 4);
+            }
+
+            try (MeshData mesh = builder.buildOrThrow()) {
+               mesh.sortQuads(indices, VertexSorting.DISTANCE_TO_ORIGIN);
+               ByteBuffer buffer = mesh.indexBuffer();
+               boolean wide = IndexBuffer.IndexType.of(buffer, quads * 6) == IndexBuffer.IndexType.UINT32;
+               BitSet used = new BitSet();
+               for (int i = 0; i < quads * 6; i++) {
+                  used.set(wide ? buffer.getInt(i * 4) : buffer.getShort(i * 2) & 0xFFFF);
+               }
+
+               check("all vertices of " + quads + " sorted quads are drawn", wide == quads * 4 > 65536 && used.cardinality() == quads * 4);
+            }
          }
       }
    }
@@ -242,6 +270,60 @@ final class FastPathTest {
          }
       }
       return true;
+   }
+
+   private static void backFaces() {
+      Random random = new Random(23);
+      int wrong = 0;
+      int away = 0;
+      int skipped = 0;
+      for (int view = 0; view < 40; view++) {
+         Matrix4f projection = new Matrix4f().perspective(0.6F + random.nextFloat() * 1.4F, 1.7F, 0.05F, 1000.0F)
+            .translate(random.nextFloat() * 0.2F - 0.1F, random.nextFloat() * 0.2F - 0.1F, 0.0F).rotateZ(random.nextFloat() * 0.1F);
+         Matrix4f modelView = new Matrix4f().rotateX(random.nextFloat() * 3.0F - 1.5F).rotateY(random.nextFloat() * 6.3F);
+         if (!BackFaces.updateEye(projection, modelView)) {
+            wrong++;
+            continue;
+         }
+
+         Matrix4f clip = projection.mul(modelView, new Matrix4f());
+         for (int i = 0; i < 2000; i++) {
+            Vector3f place = new Vector3f(random.nextFloat() * 40.0F - 20.0F, random.nextFloat() * 20.0F - 10.0F, random.nextFloat() * 40.0F - 20.0F);
+            Matrix4f pose = new Matrix4f().translate(place).rotateY(random.nextFloat() * 6.3F).rotateX(random.nextFloat() * 6.3F)
+               .scale(i % 5 == 0 ? -0.5F : 0.5F, 0.25F + random.nextFloat(), 0.5F);
+            float size = i % 3 == 0 ? 0.0625F : 1.0F;
+            float[] corners = {0.0F, 0.0F, 0.0F, 0.0F, size, 0.0F, size, size, i % 7 == 0 ? 0.3F : 0.0F, size, 0.0F, 0.0F};
+            int[] data = new int[32];
+            Vector4f[] points = new Vector4f[4];
+            for (int corner = 0; corner < 4; corner++) {
+               for (int axis = 0; axis < 3; axis++) {
+                  data[corner * 8 + axis] = Float.floatToRawIntBits(corners[corner * 3 + axis]);
+               }
+               points[corner] = clip.transform(pose.transform(new Vector4f(corners[corner * 3], corners[corner * 3 + 1], corners[corner * 3 + 2], 1.0F)));
+            }
+
+            if (points[0].w < 0.05F || points[1].w < 0.05F || points[2].w < 0.05F || points[3].w < 0.05F) {
+               continue;
+            }
+
+            boolean hidden = screenArea(points[0], points[1], points[2]) <= 0.0 && screenArea(points[2], points[3], points[0]) <= 0.0;
+            boolean skip = BackFaces.facesAway(pose, data);
+            away += hidden ? 1 : 0;
+            skipped += skip ? 1 : 0;
+            wrong += skip && !hidden ? 1 : 0;
+         }
+      }
+
+      check("back faces: no visible face skipped, wrong " + wrong, wrong == 0);
+      check("back faces: skipped " + skipped + " of " + away, away > 10000 && skipped > away * 0.95);
+      check("back faces: flat views are left alone", !BackFaces.updateEye(new Matrix4f().ortho(0.0F, 100.0F, 100.0F, 0.0F, 1.0F, 1000.0F), new Matrix4f()));
+      check("back faces: mirrored views are left alone", !BackFaces.updateEye(new Matrix4f().scale(-1.0F, 1.0F, 1.0F).perspective(1.2F, 1.7F, 0.05F, 1000.0F), new Matrix4f()));
+   }
+
+   private static double screenArea(Vector4f a, Vector4f b, Vector4f c) {
+      double ax = (double)a.x / a.w;
+      double ay = (double)a.y / a.w;
+      return ((double)b.x / b.w - ax) * ((double)c.y / c.w - ay) - ((double)b.y / b.w - ay) * ((double)c.x / c.w - ax);
    }
 
    private static void areaCulling() {

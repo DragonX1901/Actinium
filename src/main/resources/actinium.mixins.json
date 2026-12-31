@@ -44,6 +44,8 @@
     "perf.AnimatedTextureAccessor",
     "perf.TextureAtlasSpriteMixin",
     "perf.ItemRendererSpriteMixin",
+    "perf.ItemBackFacesMixin",
+    "perf.LevelRendererBackFacesMixin",
     "perf.ModelBlockRendererSpriteMixin",
     "GlBridgeMixin",
     "GlBridgeFrameMixin",
