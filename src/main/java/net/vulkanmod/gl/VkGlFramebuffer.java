@@ -11,7 +11,6 @@ import java.util.Map;
 import net.actinium.interop.PixelTransfer;
 import net.minecraft.client.Minecraft;
 import net.vulkanmod.vulkan.Renderer;
-import net.vulkanmod.vulkan.VRenderSystem;
 import net.vulkanmod.vulkan.framebuffer.Framebuffer;
 import net.vulkanmod.vulkan.framebuffer.RenderPass;
 import net.vulkanmod.vulkan.texture.ImageUtil;
@@ -60,7 +59,6 @@ public class VkGlFramebuffer {
             }
 
             Renderer.resetScissor();
-            VRenderSystem.disableCull();
          }
 
          boundFramebuffer = glFramebuffer;

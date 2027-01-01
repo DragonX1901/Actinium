@@ -195,7 +195,7 @@ final class RawGlTest {
       mainTargetCopies(framebuffer);
       bufferUpdates();
       textureBuffer();
-      culling();
+      culling(framebuffer);
       samplers();
       objects(colour, depth);
       fragmentLocations();
@@ -908,9 +908,16 @@ final class RawGlTest {
       GL30.glDeleteFramebuffers(targets);
    }
 
-   private static void culling() {
+   private static void culling(int framebuffer) {
       GL11.glEnable(GL11.GL_CULL_FACE);
       GL11.glCullFace(GL11.GL_BACK);
+      GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+      GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
+      GL11.glViewport(0, 0, SIZE, SIZE);
+      reset();
+      draw(1, 0, 0, 1, 0);
+      checkPixel("culling stays on when a framebuffer is bound", 8, 8, 0);
+      GL11.glEnable(GL11.GL_CULL_FACE);
       reset();
       draw(1, 0, 0, 1, 0);
       checkPixel("back faces are culled", 8, 8, 0);
