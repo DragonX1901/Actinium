@@ -1,5 +1,6 @@
 package net.vulkanmod.render.chunk.build.task;
 
+import java.util.function.Supplier;
 import com.google.common.collect.Queues;
 import java.util.EnumMap;
 import java.util.Queue;
@@ -8,7 +9,6 @@ import net.vulkanmod.Initializer;
 import net.vulkanmod.render.chunk.ChunkArea;
 import net.vulkanmod.render.chunk.ChunkAreaManager;
 import net.vulkanmod.render.chunk.RenderSection;
-import net.vulkanmod.render.chunk.WorldRenderer;
 import net.vulkanmod.render.chunk.buffer.DrawBuffers;
 import net.vulkanmod.render.chunk.build.UploadBuffer;
 import net.vulkanmod.render.chunk.build.thread.BuilderResources;
@@ -26,7 +26,10 @@ public class TaskDispatcher {
    private final Queue<ChunkTask> highPriorityTasks = Queues.newConcurrentLinkedQueue();
    private final Queue<ChunkTask> lowPriorityTasks = Queues.newConcurrentLinkedQueue();
 
-   public TaskDispatcher() {
+   private final Supplier<ChunkAreaManager> areas;
+
+   public TaskDispatcher(Supplier<ChunkAreaManager> areas) {
+      this.areas = areas;
       this.fixedBuffers = new ThreadBuilderPack();
       this.stopThreads = true;
    }
@@ -103,6 +106,7 @@ public class TaskDispatcher {
 
    public void schedule(ChunkTask chunkTask) {
       if (chunkTask != null) {
+         chunkTask.taskDispatcher = this;
          if (chunkTask.highPriority) {
             this.highPriorityTasks.offer(chunkTask);
          } else {
@@ -142,6 +146,17 @@ public class TaskDispatcher {
       }
    }
 
+   public void free() {
+      this.stopThreads();
+      if (this.resources != null) {
+         for (BuilderResources resources : this.resources) {
+            resources.free();
+         }
+
+         this.resources = null;
+      }
+   }
+
    public boolean updateSections() {
       boolean flag = false;
 
@@ -166,8 +181,8 @@ public class TaskDispatcher {
       RenderSection section = compileResult.renderSection;
       ChunkArea renderArea = section.getChunkArea();
       DrawBuffers drawBuffers = renderArea.getDrawBuffers();
-      ChunkAreaManager chunkAreaManager = WorldRenderer.getInstance().getChunkAreaManager();
-      if (chunkAreaManager.getChunkArea(renderArea.index) != renderArea) {
+      ChunkAreaManager chunkAreaManager = this.areas.get();
+      if (chunkAreaManager == null || chunkAreaManager.getChunkArea(renderArea.index) != renderArea) {
          compileResult.renderedLayers.values().forEach(UploadBuffer::release);
          return false;
       } else {

@@ -183,7 +183,7 @@ public class RenderSection {
       int secX = this.xOffset >> 4;
       int secZ = this.zOffset >> 4;
       int secY = this.yOffset >> 4;
-      if (!ChunkStatusMap.INSTANCE.chunkRenderReady(secX, secZ)) {
+      if (!WorldRenderer.getInstance().getChunkStatusMap().chunkRenderReady(secX, secZ)) {
          return null;
       }
 

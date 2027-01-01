@@ -10,7 +10,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.vulkanmod.interfaces.biome.ClientLevelExtended;
-import net.vulkanmod.render.chunk.ChunkStatusMap;
+import net.vulkanmod.render.chunk.WorldRenderer;
 import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -28,21 +28,6 @@ public abstract class ClientChunkCacheM {
 
    @Shadow
    public abstract LevelChunk getChunk(int x, int z, ChunkStatus status, boolean load);
-
-   @Inject(
-      method = "replaceWithPacketData",
-      at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/ClientLevel;onChunkLoaded(Lnet/minecraft/world/level/ChunkPos;)V")
-   )
-   private void setChunkStatus(
-      int x,
-      int z,
-      FriendlyByteBuf friendlyByteBuf,
-      CompoundTag compoundTag,
-      Consumer<BlockEntityTagOutput> consumer,
-      CallbackInfoReturnable<@Nullable LevelChunk> cir
-   ) {
-      ChunkStatusMap.INSTANCE.setChunkStatus(x, z, (byte)1);
-   }
 
    @Inject(method = "replaceWithPacketData", at = @At("RETURN"))
    private void checkAmbientParticles(
@@ -75,6 +60,9 @@ public abstract class ClientChunkCacheM {
       )
    )
    private void resetChunkStatus(ChunkPos chunkPos, CallbackInfo ci) {
-      ChunkStatusMap.INSTANCE.resetChunkStatus(chunkPos.x, chunkPos.z, (byte)1);
+      WorldRenderer renderer = WorldRenderer.forLevel(this.level);
+      if (renderer != null) {
+         renderer.getChunkStatusMap().resetChunkStatus(chunkPos.x, chunkPos.z, (byte)1);
+      }
    }
 }

@@ -18,7 +18,10 @@ import java.util.List;
 import java.util.Set;
 import java.util.SortedSet;
 import net.minecraft.client.Camera;
+import com.mojang.blaze3d.pipeline.MainTarget;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.vulkanmod.interfaces.WorldRendererHolder;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderBuffers;
@@ -41,7 +44,6 @@ import net.vulkanmod.Initializer;
 import net.vulkanmod.gl.VkGlTexture;
 import net.vulkanmod.render.chunk.buffer.DrawBuffers;
 import net.vulkanmod.render.chunk.build.RenderRegionBuilder;
-import net.vulkanmod.render.chunk.build.task.ChunkTask;
 import net.vulkanmod.render.chunk.build.task.TaskDispatcher;
 import net.vulkanmod.render.chunk.cull.OcclusionCuller;
 import net.vulkanmod.render.chunk.graph.SectionGraph;
@@ -69,7 +71,11 @@ import org.lwjgl.vulkan.VkCommandBuffer;
 
 public class WorldRenderer {
    private static final TerrainRenderType[] OPAQUE_LAYERS = {TerrainRenderType.SOLID, TerrainRenderType.CUTOUT_MIPPED, TerrainRenderType.CUTOUT};
-   private static WorldRenderer INSTANCE;
+   // One per LevelRenderer. A mod that keeps a world per dimension, such as Immersive Portals, has several.
+   private static final List<WorldRenderer> ALL = new ObjectArrayList<>();
+   private static WorldRenderer PRIMARY;
+   private ChunkStatusMap chunkStatusMap = new ChunkStatusMap(0);
+   private boolean released;
    private final Minecraft minecraft;
    private ClientLevel level;
    private int renderDistance;
@@ -104,19 +110,28 @@ public class WorldRenderer {
    private final List<Runnable> onAllChangedCallbacks = new ObjectArrayList();
 
    public static WorldRenderer init(RenderBuffers renderBuffers) {
-      return INSTANCE != null ? INSTANCE : (INSTANCE = new WorldRenderer(renderBuffers));
+      WorldRenderer renderer = new WorldRenderer(renderBuffers);
+      ALL.add(renderer);
+      if (PRIMARY == null) {
+         PRIMARY = renderer;
+      }
+
+      return renderer;
    }
 
    private WorldRenderer(RenderBuffers renderBuffers) {
       this.minecraft = Minecraft.getInstance();
       this.renderBuffers = renderBuffers;
       this.renderRegionCache = new RenderRegionBuilder();
-      this.taskDispatcher = new TaskDispatcher();
-      ChunkTask.setTaskDispatcher(this.taskDispatcher);
+      this.taskDispatcher = new TaskDispatcher(this::getChunkAreaManager);
       this.occlusionCuller = OcclusionCuller.create();
       this.allocateIndirectBuffers();
       TerrainRenderType.updateMapping();
       Renderer.getInstance().addOnResizeCallback(() -> {
+         if (this.released) {
+            return;
+         }
+
          if (this.indirectBuffers.length != Renderer.getFramesNum()) {
             this.allocateIndirectBuffers();
          }
@@ -294,7 +309,7 @@ public class WorldRenderer {
       this.lastCameraSectionY = Integer.MIN_VALUE;
       this.lastCameraSectionZ = Integer.MIN_VALUE;
       this.level = level;
-      ChunkStatusMap.createInstance(this.renderDistance);
+      this.chunkStatusMap = new ChunkStatusMap(this.renderDistance);
       if (level != null) {
          this.allChanged();
       } else {
@@ -317,13 +332,20 @@ public class WorldRenderer {
    }
 
    public void renderSectionLayer(TerrainRenderType renderType, double camX, double camY, double camZ, Matrix4f modelView, Matrix4f projection) {
-      Renderer.getInstance().getMainPass().rebindMainTarget();
+      // The screen, or a mod's canvas standing in for it. Other mods hook the rebind call here.
+      if (this.drawsToScreen()) {
+         Renderer.getInstance().getMainPass().rebindMainTarget();
+      } else {
+         this.minecraft.getMainRenderTarget().bindWrite(false);
+      }
+
       this.sortTranslucentSections(camX, camY, camZ);
       this.minecraft.getProfiler().push("filterempty");
       this.minecraft.getProfiler().popPush(() -> "render_" + renderType);
       boolean isTranslucent = renderType == TerrainRenderType.TRANSLUCENT;
       boolean indirectDraw = Initializer.CONFIG.indirectDraw;
-      OcclusionCuller culler = this.occlusionActive ? this.occlusionCuller : null;
+      // The culler reads the screen's depth, so it has nothing to say about another view.
+      OcclusionCuller culler = this.occlusionActive && this.drawsToScreen() ? this.occlusionCuller : null;
       if (culler != null && isTranslucent && !culler.isResolved()) {
          this.resolveOcclusion(culler, camX, camY, camZ, modelView, projection);
       }
@@ -456,6 +478,10 @@ public class WorldRenderer {
       }
    }
 
+   private boolean drawsToScreen() {
+      return this.minecraft.getMainRenderTarget() instanceof MainTarget;
+   }
+
    private void sortTranslucentSections(double camX, double camY, double camZ) {
       this.minecraft.getProfiler().push("translucent_sort");
       double d0 = camX - this.xTransparentOld;
@@ -539,7 +565,13 @@ public class WorldRenderer {
    }
 
    public void setSectionDirty(int x, int y, int z, boolean flag) {
+      if (this.sectionGrid == null) {
+         return;
+      }
+
       this.sectionGrid.setDirty(x, y, z, flag);
+      // The section asks the renderer being drawn for a graph update; this one needs it when its turn comes.
+      this.sectionsChanged = true;
    }
 
    public SectionGrid getSectionGrid() {
@@ -567,7 +599,7 @@ public class WorldRenderer {
    }
 
    public boolean isOccluded(AABB box) {
-      if (!this.occlusionActive || !(box.maxX - box.minX <= 32.0 && box.maxY - box.minY <= 32.0 && box.maxZ - box.minZ <= 32.0)) {
+      if (!this.occlusionActive || !this.drawsToScreen() || !(box.maxX - box.minX <= 32.0 && box.maxY - box.minY <= 32.0 && box.maxZ - box.minZ <= 32.0)) {
          return false;
       }
 
@@ -610,15 +642,61 @@ public class WorldRenderer {
       }
    }
 
+   public ChunkStatusMap getChunkStatusMap() {
+      return this.chunkStatusMap;
+   }
+
+   /** Frees what this renderer holds, once its LevelRenderer is closed. */
+   public void release() {
+      if (this == PRIMARY || !ALL.remove(this)) {
+         return;
+      }
+
+      this.released = true;
+      this.setLevel(null);
+      this.taskDispatcher.free();
+      this.cleanUp();
+   }
+
+   /** The renderer of the LevelRenderer the game is using right now. */
    public static WorldRenderer getInstance() {
-      return INSTANCE;
+      LevelRenderer levelRenderer = Minecraft.getInstance().levelRenderer;
+      if (levelRenderer != null) {
+         WorldRenderer renderer = ((WorldRendererHolder)levelRenderer).actinium$worldRenderer();
+         if (renderer != null) {
+            return renderer;
+         }
+      }
+
+      return PRIMARY;
+   }
+
+   @Nullable
+   public static WorldRenderer forLevel(ClientLevel level) {
+      for (WorldRenderer renderer : ALL) {
+         if (renderer.level == level) {
+            return renderer;
+         }
+      }
+
+      return null;
+   }
+
+   public static void uploadAllSections() {
+      for (WorldRenderer renderer : ALL) {
+         renderer.uploadSections();
+      }
+   }
+
+   public static void cleanUpAll() {
+      ALL.forEach(WorldRenderer::cleanUp);
    }
 
    public static ClientLevel getLevel() {
-      return INSTANCE.level;
+      return getInstance().level;
    }
 
    public static Vector3d getCameraPos() {
-      return INSTANCE.cameraPos;
+      return getInstance().cameraPos;
    }
 }

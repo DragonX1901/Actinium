@@ -260,7 +260,7 @@ public class Renderer {
       p.round();
       p.push("Frame_ops");
       this.drawer.resetBuffers(currentFrame);
-      WorldRenderer.getInstance().uploadSections();
+      WorldRenderer.uploadAllSections();
       UploadManager.INSTANCE.submitUploads();
    }
 
@@ -845,7 +845,7 @@ public class Renderer {
    }
 
    public void cleanUpResources() {
-      WorldRenderer.getInstance().cleanUp();
+      WorldRenderer.cleanUpAll();
       this.destroySyncObjects();
       this.drawer.cleanUpResources();
       this.mainPass.cleanUp();

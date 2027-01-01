@@ -9,12 +9,7 @@ public class ChunkStatusMap {
    public static final byte NEIGHBOURS_READY = 4;
    public static final byte CHUNK_READY = 3;
    public static final byte ALL_FLAGS = 7;
-   public static ChunkStatusMap INSTANCE;
    private final Long2ByteOpenHashMap map;
-
-   public static void createInstance(int renderDistance) {
-      INSTANCE = new ChunkStatusMap(renderDistance);
-   }
 
    public ChunkStatusMap(int renderDistance) {
       int diameter = renderDistance * 2 + 1;
