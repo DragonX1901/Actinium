@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.14-alpha
+
+Actinium is still young, so its versions are now numbered 0.1.x. Older versions were renumbered too, the files are the same. The game still shows the old number for those.
 
 **Mods**
 - Tested with a pack of 176 mod files at once, and with a pack of 52 mods that runs Fabric mods through Sinytra Connector. Both load, open a world and draw without Vulkan errors
@@ -24,15 +26,15 @@
 - Blocks placed or removed on a physics object of Sable show at once (#7, thanks jamez-an)
 - Graphics memory of chunk sections was not given back when their last block of a kind was removed, or when chunks at the edge of the view were reused. Building and clearing the same spot 8 times left 36 MB behind. In rare cases the memory of a wrong section could be freed, which would show as broken terrain
 
-## 0.5.9-alpha
+## 0.1.13-alpha
 
 **Faster**
 - Dropped, framed and held items take less work to draw. The check for faces that point away is now a single comparison, and sorting reads the finished vertices directly. With 300 mobs and 800 dropped items in view at render distance 32, fps went from 92 to 102 and the slowest 1% from 52 to 64 on an RTX 3050 Ti laptop
 
 **Fixed**
-- In the optional renderer mode (`-Dactinium.renderer=true`) the game crashed as soon as an item was drawn. This came in with 0.5.8-alpha, normal mode was never affected
+- In the optional renderer mode (`-Dactinium.renderer=true`) the game crashed as soon as an item was drawn. This came in with 0.1.12-alpha, normal mode was never affected
 
-## 0.5.8-alpha
+## 0.1.12-alpha
 
 **Added**
 - The video settings have a "Mods" page that opens the settings of your other mods. Mods without a settings screen of their own are listed too, as long as they use NeoForge's config files (#2)
@@ -57,22 +59,22 @@
 - The license now allows changing Actinium for yourself and sharing that jar privately with friends, as long as it's marked as unofficial. Publishing or selling modified versions is still not allowed
 - The hooks for the separate Actinium Shaders add-on are gone for now, so Sodium and Iris can't be installed next to Actinium
 
-## 0.5.7-alpha
+## 0.1.11-alpha
 
 **Fixed**
 - Things drawn with a shader that was made for a different vertex layout now show up. Actinium skipped them without a word, OpenGL draws them. This brings back the light rays of the Visual Effects+ pack (#3)
 - A mod that changes the current view matrix directly now also moves translucent entities drawn right after it
 
-## 0.5.6-alpha
+## 0.1.10-alpha
 
 **Faster**
 - Moving particles takes less than half the processor time. Particles with nothing but air around them skip the search for blocks in their way, and particles that end together are removed in one pass. With 16,000 smoke particles in the air, a tick went from about 6 to 1.5 ms, or from about 4 to 1.7 ms with Lithium installed
 - After a light change the game copies only the light that changed, instead of a list of all light in the loaded world. The longer your render distance, the more this saves. The light map comes from Uranium, see NOTICE
 
 **Changed**
-- Actinium's own code is no longer MIT but all rights reserved. Playing with it and adding the jar to modpacks stays allowed. The parts from VulkanMod and Uranium stay LGPL-3.0, and versions up to 0.5.5-alpha stay MIT
+- Actinium's own code is no longer MIT but all rights reserved. Playing with it and adding the jar to modpacks stays allowed. The parts from VulkanMod and Uranium stay LGPL-3.0, and versions up to 0.1.9-alpha (first published as 0.5.5-alpha) stay MIT
 
-## 0.5.5-alpha
+## 0.1.9-alpha
 
 **Fixed**
 - Resource packs that change the sky, the sun and moon or the clouds through a mod now show up. The Visual Effects+ pack with Polytone draws its haze, clouds and sun glare like on OpenGL (#3)
@@ -84,14 +86,14 @@
 **Known limits**
 - The game's own block shaders are still used for terrain, so a pack that recolors blocks through a terrain shader has no effect there
 
-## 0.5.4-alpha
+## 0.1.8-alpha
 
 **Fixed**
 - The game crashed while loading with Polytone (#3)
 - With Polytone, text and item icons were drawn with the wrong texture. Binding a texture just to change its settings no longer replaces the one Minecraft is about to draw with, which could affect other mods too
 - Mods can use texture units up to 79. Before, anything above 11 was ignored and filled the log with warnings
 
-## 0.5.3-alpha
+## 0.1.7-alpha
 
 **Faster**
 - Mods with post effects no longer make the game wait for the graphics card in the middle of a frame. With Simple Clouds and the same storm on screen, the graphics card's time per frame went from about 13.6 to 8.3 ms on our test laptop, and the frame rate from 39 to 45 fps
@@ -102,7 +104,7 @@
 - Particles near the edge of a chunk section could disappear at negative coordinates
 - Particles from mods that use their own vertex layout or draw their own quad are no longer forced through the vanilla layout
 
-## 0.5.2-alpha
+## 0.1.6-alpha
 
 **Create and Flywheel**
 - Flywheel now runs on Vulkan, so Create draws its gears, shafts, belts and contraptions in batches instead of one by one. With 4,000 spinning shafts on screen this went from about 37 to 52 fps on our test laptop
@@ -136,13 +138,13 @@
 - Smaller versions of mod textures were created in a way some graphics cards don't allow
 - Clearing a mod's framebuffer could leave the wrong one selected for the next draw
 
-## 0.5.1-alpha
+## 0.1.5-alpha
 
 **Fixed**
 - Crash on startup with Create Aeronautics, and any other mod that uses Veil, on AMD graphics cards (#1)
 - A mod calling an OpenGL function the graphics driver doesn't have no longer closes the game; the call is ignored and named in the log
 
-## 0.5.0-alpha
+## 0.1.4-alpha
 
 **Mod support**
 - Ships and other moving structures from Sable and Create Aeronautics are now visible, with everything on them
@@ -164,7 +166,7 @@
 - Create's moving parts render without Flywheel acceleration
 - Veil's lighting and post effects are untested and may not show
 
-## 0.4.0-alpha
+## 0.1.3-alpha
 
 **Fixed**
 - Crash on startup with Create on Windows (#1)
@@ -183,3 +185,23 @@
 **Known issues**
 - Shader packs (Iris) are not supported yet
 - Create's moving parts render without Flywheel acceleration
+
+## Old version numbers
+
+Versions before 0.1.14-alpha came out under other numbers. Their jars still carry the old one.
+
+| Now | Before |
+| --- | --- |
+| 0.1.1-alpha | 0.2.0-alpha |
+| 0.1.2-alpha | 0.3.0-alpha |
+| 0.1.3-alpha | 0.4.0-alpha |
+| 0.1.4-alpha | 0.5.0-alpha |
+| 0.1.5-alpha | 0.5.1-alpha |
+| 0.1.6-alpha | 0.5.2-alpha |
+| 0.1.7-alpha | 0.5.3-alpha |
+| 0.1.8-alpha | 0.5.4-alpha |
+| 0.1.9-alpha | 0.5.5-alpha |
+| 0.1.10-alpha | 0.5.6-alpha |
+| 0.1.11-alpha | 0.5.7-alpha |
+| 0.1.12-alpha | 0.5.8-alpha |
+| 0.1.13-alpha | 0.5.9-alpha |

@@ -96,7 +96,7 @@ needs Java 21 to run; point `JAVA_HOME` at a JDK 21 if your default is newer.
 
 Actinium's own code is all rights reserved: you can play with it, read it and put the unmodified jar
 in modpacks. You can also change it for yourself and share that jar privately with friends, marked as
-unofficial, but not publish it or reuse the code in other projects. See [`LICENSE`](LICENSE). Versions up to 0.5.5-alpha were
+unofficial, but not publish it or reuse the code in other projects. See [`LICENSE`](LICENSE). Versions up to 0.1.9-alpha (first published as 0.5.5-alpha) were
 MIT and stay MIT.
 
 The renderer under `src/main/java/net/vulkanmod`, ported from VulkanMod by xCollateral, is
