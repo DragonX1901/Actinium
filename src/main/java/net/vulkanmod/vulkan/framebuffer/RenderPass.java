@@ -288,6 +288,7 @@ public class RenderPass {
    }
 
    public void cleanUp() {
+      net.vulkanmod.vulkan.shader.Pipeline.dropRenderPass(this);
       MemoryManager.getInstance().addFrameOp(() -> VK10.vkDestroyRenderPass(Vulkan.getVkDevice(), this.id, null));
    }
 

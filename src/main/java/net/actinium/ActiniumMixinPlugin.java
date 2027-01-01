@@ -94,6 +94,9 @@ public class ActiniumMixinPlugin implements IMixinConfigPlugin {
         if (mixinClassName.startsWith("net.actinium.mixin.compat.ImmPtl")) {
             return modLoaded("immersive_portals_core") && !rendererMode();
         }
+        if (mixinClassName.startsWith("net.actinium.mixin.compat.FlywheelLighting")) {
+            return modLoaded("flywheel") && modLoaded("veil") && !rendererMode();
+        }
         if (mixinClassName.startsWith("net.actinium.mixin.compat.Flywheel")) {
             return modLoaded("flywheel") && !rendererMode();
         }

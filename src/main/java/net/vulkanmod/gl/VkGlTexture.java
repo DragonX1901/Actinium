@@ -335,6 +335,27 @@ public class VkGlTexture {
             .setFormat(vkFormat)
             .addUsage(16 | (StorageFormats.supports(vkFormat) ? 8 : 0))
             .createVulkanImage();
+         clearNewImage(this.vulkanImage);
+      }
+   }
+
+   private static void clearNewImage(VulkanImage image) {
+      if (VulkanImage.getAspect(image.format) != 1) {
+         return;
+      }
+
+      try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
+         org.lwjgl.vulkan.VkCommandBuffer uploads = net.vulkanmod.render.texture.ImageUploadHelper.INSTANCE.getOrStartCommandBuffer().getHandle();
+         image.transitionImageLayout(stack, uploads, 7);
+         org.lwjgl.vulkan.VkImageSubresourceRange.Buffer everything = org.lwjgl.vulkan.VkImageSubresourceRange.calloc(1, stack)
+            .aspectMask(1)
+            .levelCount(-1)
+            .layerCount(-1);
+         org.lwjgl.vulkan.VK10.vkCmdClearColorImage(uploads, image.getId(), 7, org.lwjgl.vulkan.VkClearColorValue.calloc(stack), everything);
+
+         for (int level = 0; level < image.mipLevels; level++) {
+            net.vulkanmod.vulkan.texture.ImageUtil.imageTransferMemoryBarrier(stack, uploads, image, level);
+         }
       }
    }
 

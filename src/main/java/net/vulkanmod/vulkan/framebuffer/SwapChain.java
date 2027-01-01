@@ -214,6 +214,10 @@ public class SwapChain extends Framebuffer {
 
    @Override
    public void cleanUp() {
+      if (this.swapChainId == 0L) {
+         return;
+      }
+
       VkDevice device = Vulkan.getVkDevice();
       this.FBO_map.forEach((pass, framebuffers) -> Arrays.stream(framebuffers).forEach(id -> VK10.vkDestroyFramebuffer(Vulkan.getVkDevice(), id, null)));
       this.FBO_map.clear();

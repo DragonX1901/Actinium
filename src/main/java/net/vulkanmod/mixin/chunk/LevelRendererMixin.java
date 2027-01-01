@@ -16,6 +16,7 @@ import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.RenderBuffers;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.SectionOcclusionGraph;
+import net.minecraft.client.renderer.ViewArea;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
@@ -46,6 +47,8 @@ public abstract class LevelRendererMixin implements WorldRendererHolder {
    @Final
    private Long2ObjectMap<SortedSet<BlockDestructionProgress>> destructionProgress;
    private WorldRenderer worldRenderer;
+   @Shadow
+   private ViewArea viewArea;
 
    @Inject(method = "<init>", at = @At("RETURN"))
    private void init(
@@ -165,6 +168,9 @@ public abstract class LevelRendererMixin implements WorldRendererHolder {
    @Overwrite
    private void setSectionDirty(int x, int y, int z, boolean flag) {
       this.worldRenderer.setSectionDirty(x, y, z, flag);
+      if (this.viewArea != null) {
+         this.viewArea.setDirty(x, y, z, flag);
+      }
    }
 
    @Overwrite

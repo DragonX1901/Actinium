@@ -49,6 +49,8 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 repositories {
     mavenLocal()
     mavenCentral()
+    maven("https://maven.blamejared.com") { content { includeGroupByRegex("foundry\\.veil|io\\.github\\.ocelot|gg\\.moonflower") } }
+    maven("https://maven.createmod.net") { content { includeGroup("dev.engine-room.flywheel") } }
 }
 
 // ---------------------------------------------------------------------------
@@ -258,6 +260,11 @@ dependencies {
 
     // ---- Bytecode interception --------------------------------------------
     // ASM comes from the NeoForge dev bundle; compileOnly so no second copy is shaded.
+    compileOnly("foundry.veil:veil-neoforge-1.21.1:4.6.0") { isTransitive = false }
+    compileOnly("io.github.ocelot:glsl-processor:0.3.1") { isTransitive = false }
+    compileOnly("gg.moonflower:molang-compiler:3.1.1.19") { isTransitive = false }
+    compileOnly("dev.engine-room.flywheel:flywheel-neoforge-1.21.1:1.0.6") { isTransitive = false }
+
     compileOnly("org.ow2.asm:asm:9.7")
     compileOnly("org.ow2.asm:asm-tree:9.7")
     compileOnly("org.ow2.asm:asm-commons:9.7")

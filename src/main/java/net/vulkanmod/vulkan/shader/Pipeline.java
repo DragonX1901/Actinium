@@ -38,6 +38,14 @@ public abstract class Pipeline {
    private static final VkDevice DEVICE = Vulkan.getVkDevice();
    protected static final long PIPELINE_CACHE = createPipelineCache();
    protected static final List<Pipeline> PIPELINES = new ArrayList<>();
+
+   public static void dropRenderPass(net.vulkanmod.vulkan.framebuffer.RenderPass renderPass) {
+      for (Pipeline pipeline : PIPELINES) {
+         if (pipeline instanceof GraphicsPipeline graphics) {
+            graphics.dropPipelines(renderPass);
+         }
+      }
+   }
    public final String name;
    protected long descriptorSetLayout;
    protected long pipelineLayout;
