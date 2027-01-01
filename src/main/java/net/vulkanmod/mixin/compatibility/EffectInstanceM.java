@@ -1,5 +1,6 @@
 package net.vulkanmod.mixin.compatibility;
 
+import net.vulkanmod.interfaces.PostEffect;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.shaders.BlendMode;
@@ -53,7 +54,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 
 @Mixin(EffectInstance.class)
-public class EffectInstanceM {
+public class EffectInstanceM implements PostEffect {
    @Shadow
    @Final
    private Map<String, Uniform> uniformMap;
@@ -122,6 +123,11 @@ public class EffectInstanceM {
    )
    private EffectProgram redirectShader(ResourceProvider resourceProvider, Type type, String string) {
       return new EffectProgram(type, -1, string);
+   }
+
+   @Override
+   public boolean actinium$readsInput() {
+      return this.samplerNames.contains("DiffuseSampler");
    }
 
    @Overwrite
