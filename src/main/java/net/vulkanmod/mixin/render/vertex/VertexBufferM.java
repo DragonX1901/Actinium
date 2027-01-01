@@ -7,8 +7,11 @@ import com.mojang.blaze3d.vertex.VertexBuffer.Usage;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.vulkanmod.render.VBO;
 import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL30;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -19,10 +22,38 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public class VertexBufferM {
    @Unique
    private VBO vbo;
+   @Shadow
+   private int vertexBufferId;
+   @Shadow
+   private int indexBufferId;
+   @Shadow
+   private int arrayObjectId;
 
    @Inject(method = "<init>", at = @At("RETURN"))
    private void constructor(Usage usage, CallbackInfo ci) {
       this.vbo = new VBO(usage == Usage.STATIC);
+      this.releaseUnusedNames();
+   }
+
+   // The redirects below create no GL names, but a mod that wraps those calls still does: Immersive
+   // Portals hands real ones to every VertexBuffer. Nothing here uses or deletes them, so they piled
+   // up by the hundred thousand until the memory ran out.
+   @Unique
+   private void releaseUnusedNames() {
+      if (this.vertexBufferId > 0) {
+         GL15.glDeleteBuffers(this.vertexBufferId);
+         this.vertexBufferId = 0;
+      }
+
+      if (this.indexBufferId > 0) {
+         GL15.glDeleteBuffers(this.indexBufferId);
+         this.indexBufferId = 0;
+      }
+
+      if (this.arrayObjectId > 0) {
+         GL30.glDeleteVertexArrays(this.arrayObjectId);
+         this.arrayObjectId = 0;
+      }
    }
 
    @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/platform/GlStateManager;_glGenBuffers()I"))
