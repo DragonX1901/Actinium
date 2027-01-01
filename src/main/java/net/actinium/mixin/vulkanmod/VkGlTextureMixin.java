@@ -156,6 +156,7 @@ public abstract class VkGlTextureMixin {
     private static void actinium$deferAttachedTextureFree(int id, CallbackInfo ci) {
         VulkanModTextures.noteTextureDelete(id);
         if (VulkanModTextures.isAttachedToFramebuffer(id)) {
+            net.vulkanmod.gl.VkGlTexture.getTexture(id).getVulkanImage().free();
             VulkanModTextures.releaseNameOnly(id);
             ci.cancel();
         }
@@ -168,6 +169,7 @@ public abstract class VkGlTextureMixin {
             int id = ids.get(i);
             VulkanModTextures.noteTextureDelete(id);
             if (VulkanModTextures.isAttachedToFramebuffer(id)) {
+                net.vulkanmod.gl.VkGlTexture.getTexture(id).getVulkanImage().free();
                 VulkanModTextures.releaseNameOnly(id);
             } else {
                 VulkanModTextures.deleteSingle(id);

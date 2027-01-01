@@ -233,6 +233,12 @@ public class Framebuffer {
       long[] ids = this.renderpassToFramebufferMap.values().toLongArray();
       MemoryManager.getInstance().addFrameOp(() -> Arrays.stream(ids).forEach(id -> VK10.vkDestroyFramebuffer(device, id, null)));
       this.renderpassToFramebufferMap.clear();
+      if (!cleanImages) {
+         MemoryManager.getInstance().addFrameOp(() -> {
+            this.colorAttachment = null;
+            this.depthAttachment = null;
+         });
+      }
    }
 
    public void setLevel(int level) {

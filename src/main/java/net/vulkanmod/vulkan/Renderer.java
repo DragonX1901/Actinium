@@ -276,6 +276,10 @@ public class Renderer {
 
       if (this.recursion > 1) {
          this.endFrame();
+         if (swapChainUpdate) {
+            this.recreateSwapChain();
+            swapChainUpdate = false;
+         }
       }
 
       Profiler p = Profiler.getMainProfiler();

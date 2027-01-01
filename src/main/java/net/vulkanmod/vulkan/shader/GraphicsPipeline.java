@@ -37,6 +37,7 @@ import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo.Buffer;
 
 public class GraphicsPipeline extends Pipeline {
    private final Object2LongMap<PipelineState> graphicsPipelines = new Object2LongOpenHashMap();
+   private int fragmentOutputs;
    private final VertexFormat vertexFormat;
    private final GraphicsPipeline.VertexInputDescription vertexInputDescription;
    private final Map<Integer, VertexInputKind> vertexInputs;
@@ -189,6 +190,15 @@ public class GraphicsPipeline extends Pipeline {
             }
          }
 
+         // An attachment the fragment shader does not write must not be written.
+         if (this.fragmentOutputs != 0) {
+            for (int i = 1; i < colorBlendAttachment.capacity(); i++) {
+               if ((this.fragmentOutputs & 1 << i) == 0) {
+                  colorBlendAttachment.get(i).colorWriteMask(0);
+               }
+            }
+         }
+
          VkPipelineColorBlendStateCreateInfo colorBlending = VkPipelineColorBlendStateCreateInfo.calloc(stack);
          colorBlending.sType(26);
          colorBlending.logicOpEnable(PipelineState.LogicOpState.enable(state.logicOp_i));
@@ -239,6 +249,19 @@ public class GraphicsPipeline extends Pipeline {
       return var21;
    }
 
+   void dropPipelines(net.vulkanmod.vulkan.framebuffer.RenderPass renderPass) {
+      this.graphicsPipelines.object2LongEntrySet().removeIf(entry -> {
+         if (entry.getKey().renderPass != renderPass) {
+            return false;
+         }
+
+         long handle = entry.getLongValue();
+         net.vulkanmod.vulkan.memory.MemoryManager.getInstance()
+            .addFrameOp(() -> VK10.vkDestroyPipeline(DeviceManager.vkDevice, handle, null));
+         return true;
+      });
+   }
+
    private void createShaderModules(Pipeline.Builder builder) {
       String vsh = builder.shadersSrc.get(SPIRVUtils.ShaderKind.VERTEX_SHADER);
       SPIRVUtils.SPIRV vertShaderSPIRV = SPIRVUtils.compileShader(String.format("%s.vsh", this.name), vsh, SPIRVUtils.ShaderKind.VERTEX_SHADER);
@@ -246,6 +269,10 @@ public class GraphicsPipeline extends Pipeline {
       SPIRVUtils.SPIRV fragShaderSPIRV = SPIRVUtils.compileShader(String.format("%s.fsh", this.name), fsh, SPIRVUtils.ShaderKind.FRAGMENT_SHADER);
       this.vertShaderModule = createShaderModule(vertShaderSPIRV.bytecode());
       this.fragShaderModule = createShaderModule(fragShaderSPIRV.bytecode());
+      int outputs = SpirvOutputs.scan(fragShaderSPIRV.bytecode());
+      if (outputs != SpirvOutputs.UNKNOWN) {
+         this.fragmentOutputs = outputs;
+      }
       vertShaderSPIRV.free();
       fragShaderSPIRV.free();
       String gsh = builder.shadersSrc.get(SPIRVUtils.ShaderKind.GEOMETRY_SHADER);

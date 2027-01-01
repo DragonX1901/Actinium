@@ -60,6 +60,10 @@ public abstract class VkGlRenderbufferMixin {
             require = 0)
     private static void actinium$keepAttachedRenderbuffer(int id,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        net.vulkanmod.gl.VkGlRenderbuffer renderbuffer = net.vulkanmod.gl.VkGlRenderbuffer.getRenderbuffer(id);
+        if (renderbuffer != null && renderbuffer.getVulkanImage() != null) {
+            renderbuffer.getVulkanImage().free();
+        }
         if (net.actinium.compat.VulkanModTextures.deleteRenderbufferKeepingAttached(id)) {
             ci.cancel();
         }
