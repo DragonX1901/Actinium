@@ -49,7 +49,6 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 repositories {
     mavenLocal()
     mavenCentral()
-    // Veil and Flywheel, only to compile their support.
     maven("https://maven.blamejared.com") { content { includeGroupByRegex("foundry\\.veil|io\\.github\\.ocelot|gg\\.moonflower") } }
     maven("https://maven.createmod.net") { content { includeGroup("dev.engine-room.flywheel") } }
 }
@@ -261,7 +260,6 @@ dependencies {
 
     // ---- Bytecode interception --------------------------------------------
     // ASM comes from the NeoForge dev bundle; compileOnly so no second copy is shaded.
-    // Only to compile the Veil and Flywheel support; neither is shipped.
     compileOnly("foundry.veil:veil-neoforge-1.21.1:4.6.0") { isTransitive = false }
     compileOnly("io.github.ocelot:glsl-processor:0.3.1") { isTransitive = false }
     compileOnly("gg.moonflower:molang-compiler:3.1.1.19") { isTransitive = false }

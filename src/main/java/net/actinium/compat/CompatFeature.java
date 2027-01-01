@@ -1,6 +1,5 @@
 package net.actinium.compat;
 
-/** A part of the mod support that switches itself off for the session if it fails. */
 public enum CompatFeature {
     VEIL,
     FLYWHEEL,

@@ -339,7 +339,6 @@ public class VkGlTexture {
       }
    }
 
-   /** A new OpenGL texture reads as empty; a new Vulkan image holds whatever was in that memory. */
    private static void clearNewImage(VulkanImage image) {
       if (VulkanImage.getAspect(image.format) != 1) {
          return;

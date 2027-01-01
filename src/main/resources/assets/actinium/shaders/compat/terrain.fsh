@@ -43,8 +43,6 @@ void main() {
     const vec4 texel = texture(Sampler0, texCoord0);
     const vec4 color = texel * vertexColor;
 
-    // The compressed vertices carry no normal, but every quad is flat, so its slope gives it exactly.
-    // Derivatives have to be taken before the discard.
     vec3 normal = normalize(cross(dFdx(viewPosition), dFdy(viewPosition)));
 
 #ifndef SOLID
@@ -59,7 +57,6 @@ void main() {
     albedoOut = texel * unlitColor;
 #endif
 #ifdef OUT_NORMAL
-    // A visible face points at the camera, which sits at the origin of view space.
     normalOut = vec4(dot(normal, viewPosition) > 0.0 ? -normal : normal, 1.0);
 #endif
 #ifdef OUT_LIGHT_UV

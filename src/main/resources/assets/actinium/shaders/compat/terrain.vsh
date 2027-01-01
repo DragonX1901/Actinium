@@ -1,6 +1,5 @@
 #version 460
 // VulkanMod's basic/terrain/terrain.vsh (LGPL-3.0), extended with the values Veil's buffers need.
-// OUT_ALBEDO, OUT_NORMAL, OUT_LIGHT_UV and OUT_LIGHT_COLOR are defined for the buffers in use.
 
 #include "light.glsl"
 #include "fog.glsl"

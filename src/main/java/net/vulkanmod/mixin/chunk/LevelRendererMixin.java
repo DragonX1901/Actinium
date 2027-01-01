@@ -157,8 +157,6 @@ public abstract class LevelRendererMixin {
    @Overwrite
    private void setSectionDirty(int x, int y, int z, boolean flag) {
       this.worldRenderer.setSectionDirty(x, y, z, flag);
-      // Vanilla's path goes through ViewArea, where mods that keep their own meshes learn of block
-      // changes (Sable rebuilds its physics objects from there). Without this they stay stale until rejoin.
       if (this.viewArea != null) {
          this.viewArea.setDirty(x, y, z, flag);
       }

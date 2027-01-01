@@ -39,7 +39,6 @@ public abstract class Pipeline {
    protected static final long PIPELINE_CACHE = createPipelineCache();
    protected static final List<Pipeline> PIPELINES = new ArrayList<>();
 
-   /** Pipelines built for a render pass would otherwise outlive it. */
    public static void dropRenderPass(net.vulkanmod.vulkan.framebuffer.RenderPass renderPass) {
       for (Pipeline pipeline : PIPELINES) {
          if (pipeline instanceof GraphicsPipeline graphics) {

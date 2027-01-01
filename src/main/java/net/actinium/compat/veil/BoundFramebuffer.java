@@ -5,10 +5,6 @@ import net.actinium.compat.CompatLog;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-/**
- * Some Veil versions keep their own record of the bound framebuffers. It only exists in those
- * versions, so it is reached by reflection.
- */
 public final class BoundFramebuffer {
     private static final String HELPER = "foundry.veil.mixinhelper.fbostate.client.FboStateGlStateManagerMixinHelper";
     private static final Field TRACKER = tracker();

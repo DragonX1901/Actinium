@@ -8,7 +8,6 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Flywheel looks for OpenGL as soon as the renderer starts, so the bridge has to be there first. */
 @Mixin(value = RenderSystem.class, remap = false)
 public abstract class FlywheelBridgeMixin {
     @Inject(method = "initRenderer", at = @At("HEAD"), require = 0)

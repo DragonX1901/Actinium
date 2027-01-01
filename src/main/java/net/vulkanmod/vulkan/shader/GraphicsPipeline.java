@@ -190,7 +190,6 @@ public class GraphicsPipeline extends Pipeline {
             }
          }
 
-         // An attachment the fragment shader does not write must not be written.
          if (this.fragmentOutputs != 0) {
             for (int i = 1; i < colorBlendAttachment.capacity(); i++) {
                if ((this.fragmentOutputs & 1 << i) == 0) {

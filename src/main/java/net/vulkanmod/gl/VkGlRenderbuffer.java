@@ -137,7 +137,7 @@ public class VkGlRenderbuffer {
       }
 
       if (VulkanImage.isDepthFormat(vkFormat)) {
-         this.vulkanImage = VulkanImage.createDepthImage(vkFormat, width, height, 37, false, true);
+         this.vulkanImage = VulkanImage.createDepthImage(vkFormat, width, height, 39, false, true);
       } else {
          this.vulkanImage = new VulkanImage.Builder(width, height).setMipLevels(this.maxLevel + 1).setFormat(vkFormat).addUsage(16).createVulkanImage();
       }

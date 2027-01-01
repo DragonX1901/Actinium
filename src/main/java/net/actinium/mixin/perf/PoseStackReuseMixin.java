@@ -9,11 +9,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 
-/**
- * Reuses popped poses instead of allocating one per push. Only the allocation and the removal are
- * wrapped: cancelling pushPose or popPose would skip what other mods run at the end of them, and
- * FancyMenu keeps its render scale in step there.
- */
 @Mixin(PoseStack.class)
 public abstract class PoseStackReuseMixin {
     @Unique
