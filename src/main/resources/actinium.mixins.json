@@ -16,6 +16,8 @@
     "compat.ImmediatelyFastWindowOpenMixin",
     "compat.ImmediatelyFastWindowCloseMixin",
     "compat.FlywheelBackendMixin",
+    "compat.ImmPtlRenderSectionAccessor",
+    "compat.ImmPtlViewAreaMixin",
     "compat.XaeroRadarIconMixin",
     "compat.ModelBlockRendererProbeMixin",
     "compat.LiquidBlockRendererProbeMixin",

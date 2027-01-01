@@ -91,6 +91,9 @@ public class ActiniumMixinPlugin implements IMixinConfigPlugin {
         if (mixinClassName.startsWith("net.actinium.mixin.compat.ImmediatelyFast")) {
             return modLoaded("immediatelyfast");
         }
+        if (mixinClassName.startsWith("net.actinium.mixin.compat.ImmPtl")) {
+            return modLoaded("immersive_portals_core") && !rendererMode();
+        }
         if (mixinClassName.startsWith("net.actinium.mixin.compat.Flywheel")) {
             return modLoaded("flywheel") && !rendererMode();
         }
