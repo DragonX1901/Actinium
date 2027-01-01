@@ -14,10 +14,12 @@ import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.SingleThreadedRandomSource;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.client.model.data.ModelData;
 import net.vulkanmod.Initializer;
 import net.vulkanmod.render.chunk.build.frapi.mesh.MutableQuadViewImpl;
 import net.vulkanmod.render.chunk.build.frapi.render.AbstractBlockRenderContext;
+import net.vulkanmod.render.chunk.build.frapi.render.FabricBlockModels;
 import net.vulkanmod.render.chunk.build.light.LightPipeline;
 import net.vulkanmod.render.chunk.build.light.data.QuadLightData;
 import net.vulkanmod.render.chunk.build.thread.BuilderResources;
@@ -36,6 +38,7 @@ public class BlockRenderer extends AbstractBlockRenderContext {
    private TerrainBuilder terrainBuilder;
    final boolean backFaceCulling;
    private TerrainRenderType renderType;
+   private final FabricBlockModels fabricModels = ModList.get().isLoaded("fabric_renderer_api_v1") ? new FabricBlockModels(this) : null;
 
    public void setResources(BuilderResources resources) {
       this.resources = resources;
@@ -54,8 +57,11 @@ public class BlockRenderer extends AbstractBlockRenderContext {
       this.seed = blockState.getSeed(blockPos);
       BakedModel model = Minecraft.getInstance().getBlockRenderer().getBlockModel(blockState);
       BlockAndTintGetter renderRegion = this.renderRegion;
-      if (VanillaBlockHooks.isActive() && !VanillaBlockHooks.allowsBlock(renderRegion, model, blockState, blockPos, this.random, this.seed)) {
-         return;
+      if (VanillaBlockHooks.isActive()) {
+         BakedModel probed = this.fabricModels == null ? model : this.fabricModels.withoutFabricHooks(model);
+         if (!VanillaBlockHooks.allowsBlock(renderRegion, probed, blockState, blockPos, this.random, this.seed)) {
+            return;
+         }
       }
 
       ModelData modelData = model.getModelData(renderRegion, blockPos, blockState, renderRegion.getModelData(blockPos));
@@ -73,7 +79,9 @@ public class BlockRenderer extends AbstractBlockRenderContext {
          this.renderType = renderType;
          this.terrainBuilder = this.resources.builderPack.builder(renderType);
          this.terrainBuilder.setBlockAttributes(blockState);
-         this.emitBlockQuads(model, blockState, this.randomSupplier, this, modelData, layer);
+         if (this.fabricModels == null || !this.fabricModels.emit(model, blockState, this.randomSupplier, modelData, layer)) {
+            this.emitBlockQuads(model, blockState, this.randomSupplier, this, modelData, layer);
+         }
       }
    }
 
@@ -85,27 +93,30 @@ public class BlockRenderer extends AbstractBlockRenderContext {
       boolean ao = this.useAO && (aoMode == TriState.TRUE || aoMode == TriState.DEFAULT && this.defaultAO);
       boolean emissive = mat.emissive();
       boolean vanillaShade = mat.shadeMode() == ShadeMode.VANILLA;
-      TerrainBuilder terrainBuilder = this.getBufferBuilder(mat.blendMode());
+      TerrainRenderType renderType = this.renderTypeOf(mat.blendMode());
+      TerrainBuilder terrainBuilder = this.getBufferBuilder(renderType);
       LightPipeline lightPipeline = ao ? this.smoothLightPipeline : this.flatLightPipeline;
       this.colorizeQuad(quad, colorIndex);
       this.shadeQuad(quad, lightPipeline, emissive, vanillaShade);
-      this.bufferQuad(terrainBuilder, this.pos, quad, this.quadLightData);
+      this.bufferQuad(terrainBuilder, renderType, this.pos, quad, this.quadLightData);
    }
 
-   private TerrainBuilder getBufferBuilder(BlendMode blendMode) {
-      if (blendMode == BlendMode.DEFAULT) {
+   private TerrainRenderType renderTypeOf(BlendMode blendMode) {
+      return blendMode == BlendMode.DEFAULT ? this.renderType : TerrainRenderType.getRemapped(TerrainRenderType.get(blendMode.blockRenderLayer));
+   }
+
+   private TerrainBuilder getBufferBuilder(TerrainRenderType renderType) {
+      if (renderType == this.renderType) {
          return this.terrainBuilder;
       }
 
-      TerrainRenderType renderType = TerrainRenderType.get(blendMode.blockRenderLayer);
-      renderType = TerrainRenderType.getRemapped(renderType);
       TerrainBuilder bufferBuilder = this.resources.builderPack.builder(renderType);
       bufferBuilder.setBlockAttributes(this.blockState);
       return bufferBuilder;
    }
 
-   public void bufferQuad(TerrainBuilder terrainBuilder, Vector3f pos, ModelQuadView quad, QuadLightData quadLightData) {
-      boolean grouped = this.renderType != TerrainRenderType.TRANSLUCENT && this.backFaceCulling;
+   public void bufferQuad(TerrainBuilder terrainBuilder, TerrainRenderType renderType, Vector3f pos, ModelQuadView quad, QuadLightData quadLightData) {
+      boolean grouped = renderType != TerrainRenderType.TRANSLUCENT && this.backFaceCulling;
       QuadFacing quadFacing = grouped ? QuadFacing.of(quad) : QuadFacing.UNDEFINED;
       TerrainBufferBuilder bufferBuilder = terrainBuilder.getBufferBuilder(quadFacing.ordinal());
       int packedNormal = quad.getNormal();

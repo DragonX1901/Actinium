@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**Mods**
+- Tested with a pack of 176 mod files at once, and with a pack of 52 mods that runs Fabric mods through Sinytra Connector. Both load, open a world and draw without Vulkan errors
+- Block models of Fabric mods that use the Fabric rendering API show in the world when Forgified Fabric API is installed
+- Mods can hook into the same places of the game as Actinium. More than 40 hooks that only one mod could use at a time now stack
+- More of OpenGL works for mods that call it directly: sampler objects, sizes and mapping of buffers, questions about textures and framebuffers, front face direction, and shader outputs bound to a slot by name
+
 **Faster**
 - Terrain is lighter on the graphics card. The far sides of plants and other diagonal faces, and the undersides of water, ice and glass, are no longer sent to it when you can't see them. That is about 10 to 18% fewer triangles at render distance 32 and 3 to 11% less graphics card time per frame on an RTX 3050 Ti laptop, with exactly the same picture
 - The lists of what to draw need 45 MB less memory at render distance 32
@@ -9,6 +15,8 @@
 - Chunk sections that are only air no longer wait for a builder thread. That is about 80% fewer build jobs when joining a world or flying at render distance 32
 
 **Fixed**
+- Some mods draw items or textures into an image of their own first, like the icon of Advancement Plaques. That landed on the whole screen, and now goes where it belongs
+- Images that a mod drew itself and then showed with one of the game's own shaders were upside down
 - Immersive Portals: terrain is drawn in every dimension, and memory no longer fills up with buffers nobody uses. Seeing through a portal is not supported yet (#10, thanks jamez-an)
 - Lights of Veil, which Create Aeronautics uses, are drawn instead of crashing the game, and Create's shafts and cogwheels stay solid under them (#8, #9, thanks jamez-an)
 - The game could hang while loading when two mods set up their render types at the same moment (#5, thanks jamez-an)

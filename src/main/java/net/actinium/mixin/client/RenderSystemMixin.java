@@ -1,5 +1,7 @@
 package net.actinium.mixin.client;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.actinium.ActiniumClient;
 import net.actinium.core.VkContext;
@@ -10,7 +12,6 @@ import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -20,15 +21,15 @@ public abstract class RenderSystemMixin {
 
     private static int actinium$maxTextureSize = -1;
 
-    @Redirect(
+    @WrapOperation(
             method = "flipFrame",
             at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwSwapBuffers(J)V"),
             remap = false)
-    private static void actinium$presentInsteadOfSwap(long windowId) {
+    private static void actinium$presentInsteadOfSwap(long windowId, Operation<Void> original) {
         if (ActiniumClient.isActive()) {
             ActiniumClient.present();
         } else {
-            org.lwjgl.glfw.GLFW.glfwSwapBuffers(windowId);
+            original.call(windowId);
         }
     }
 

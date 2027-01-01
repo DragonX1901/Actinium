@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import net.vulkanmod.gl.shader.FragmentOutputs;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.shader.Pipeline;
 import org.slf4j.Logger;
@@ -29,6 +30,7 @@ public class VkGlProgram {
    Pipeline pipeline;
    private final List<VkGlShader> shaders = new ArrayList<>();
    private final Map<String, Integer> attributeBindings = new HashMap<>();
+   private final Map<String, Integer> outputBindings = new HashMap<>();
    private GlProgramConverter converter;
    private boolean linked;
    private boolean deleted;
@@ -111,6 +113,24 @@ public class VkGlProgram {
          program.raw = true;
          program.attributeBindings.put(name.toString(), index);
       }
+   }
+
+   public static void glBindFragDataLocation(int programId, int location, String name) {
+      VkGlProgram program = map.get(programId);
+      if (program != null) {
+         program.raw = true;
+         program.outputBindings.put(name, location);
+      }
+   }
+
+   public static int glGetFragDataLocation(int programId, String name) {
+      VkGlProgram program = map.get(programId);
+      return program != null && program.linked ? program.outputBindings.getOrDefault(name, 0) : -1;
+   }
+
+   public static List<Integer> attachedShaders(int programId) {
+      VkGlProgram program = map.get(programId);
+      return program == null ? List.of() : program.shaders.stream().map(shader -> shader.id).toList();
    }
 
    public static GlProgramConverter linkSources(int id, String vertexSource, String fragmentSource) {
@@ -248,7 +268,8 @@ public class VkGlProgram {
       }
 
       try {
-         GlProgramConverter converter = compute != null ? GlProgramConverter.linkCompute(this.id, compute.source) : GlProgramConverter.link(this.id, vertex.source, geometry != null ? geometry.source : null, fragment.source, Map.copyOf(this.attributeBindings));
+         GlProgramConverter converter = compute != null ? GlProgramConverter.linkCompute(this.id, compute.source) : GlProgramConverter.link(this.id, vertex.source, geometry != null ? geometry.source : null,
+            FragmentOutputs.bind(fragment.source, this.outputBindings), Map.copyOf(this.attributeBindings));
          if (this.converter != null) {
             this.converter.close();
          }

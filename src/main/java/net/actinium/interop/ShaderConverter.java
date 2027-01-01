@@ -88,7 +88,8 @@ public final class ShaderConverter {
             if (!shader.compiled) {
                 return fail(program, "shader " + name + " was not compiled: " + shader.infoLog);
             }
-            sources.put(stage, shader.source);
+            sources.put(stage, stage == ShaderCompiler.Stage.FRAGMENT
+                    ? net.vulkanmod.gl.shader.FragmentOutputs.bind(shader.source, program.boundOutputs) : shader.source);
         }
 
         program.feedbackStrides = new int[0];

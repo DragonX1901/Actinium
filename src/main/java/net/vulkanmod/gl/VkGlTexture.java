@@ -173,6 +173,20 @@ public class VkGlTexture {
       }
    }
 
+   public static float parameter(int name) {
+      if (boundTexture == null) {
+         return 0.0F;
+      }
+
+      return switch (name) {
+         case 10240 -> boundTexture.magFilter;
+         case 10241 -> boundTexture.minFilter;
+         case 10242, 10243 -> boundTexture.clamp ? 33071 : 10497;
+         case 33085 -> boundTexture.maxLevel;
+         default -> GlSamplers.defaultParameter(name);
+      };
+   }
+
    public static int getTexParameteri(int target, int pName) {
       if (target != 3553) {
          throw new UnsupportedOperationException("target != GL_TEXTURE_2D not supported");

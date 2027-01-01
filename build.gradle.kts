@@ -27,6 +27,8 @@ val mod_authors: String by project
 val mod_description: String by project
 
 val minecraft_version: String by project
+val fabric_renderer_api_version: String by project
+val fabric_api_base_version: String by project
 val minecraft_version_range: String by project
 val neo_version: String by project
 val neo_version_range: String by project
@@ -51,6 +53,10 @@ repositories {
     mavenCentral()
     maven("https://maven.blamejared.com") { content { includeGroupByRegex("foundry\\.veil|io\\.github\\.ocelot|gg\\.moonflower") } }
     maven("https://maven.createmod.net") { content { includeGroup("dev.engine-room.flywheel") } }
+    exclusiveContent {
+        forRepository { maven("https://maven.sinytra.org/") }
+        filter { includeGroup("org.sinytra.forgified-fabric-api") }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -268,6 +274,10 @@ dependencies {
     compileOnly("org.ow2.asm:asm:9.7")
     compileOnly("org.ow2.asm:asm-tree:9.7")
     compileOnly("org.ow2.asm:asm-commons:9.7")
+
+    // ---- Fabric Rendering API ---------------------------------------------
+    compileOnly("org.sinytra.forgified-fabric-api:fabric-renderer-api-v1:$fabric_renderer_api_version") { isTransitive = false }
+    compileOnly("org.sinytra.forgified-fabric-api:fabric-api-base:$fabric_api_base_version") { isTransitive = false }
 }
 
 val vulkanLibs: Configuration by configurations.creating

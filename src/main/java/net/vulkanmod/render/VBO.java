@@ -19,7 +19,6 @@ import net.vulkanmod.vulkan.memory.buffer.IndexBuffer;
 import net.vulkanmod.vulkan.memory.buffer.VertexBuffer;
 import net.vulkanmod.vulkan.memory.buffer.index.AutoIndexBuffer;
 import net.vulkanmod.vulkan.shader.GraphicsPipeline;
-import net.vulkanmod.vulkan.shader.Pipeline;
 import net.vulkanmod.vulkan.shader.PipelineState;
 import net.vulkanmod.vulkan.texture.VTextureSelector;
 import org.joml.Matrix4f;
@@ -188,19 +187,13 @@ public class VBO {
 
    public void draw() {
       if (this.indexCount != 0) {
-         Renderer renderer = Renderer.getInstance();
          GlProgramConverter converter = VkGlProgram.getBoundConverter();
          if (converter != null) {
             if (this.format == null || !converter.bind(this.format, this.mode)) {
                return;
             }
-         } else {
-            Pipeline pipeline = renderer.getDrawPipeline();
-            if (pipeline == null) {
-               return;
-            }
-
-            renderer.uploadAndBindUBOs(pipeline);
+         } else if (!Renderer.getInstance().bindForDraw(this.mode, this.format)) {
+            return;
          }
 
          this.drawBuffers();

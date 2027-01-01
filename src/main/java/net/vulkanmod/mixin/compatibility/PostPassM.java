@@ -1,7 +1,7 @@
 package net.vulkanmod.mixin.compatibility;
 
+import net.vulkanmod.interfaces.ScreenTarget;
 import net.vulkanmod.interfaces.PostEffect;
-import com.mojang.blaze3d.pipeline.MainTarget;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
@@ -58,7 +58,7 @@ public class PostPassM {
       float h = this.outTarget.height;
       RenderSystem.viewport(0, 0, (int)g, (int)h);
       this.effect.setSampler("DiffuseSampler", this.inTarget::getColorTextureId);
-      if (this.inTarget instanceof MainTarget) {
+      if (ScreenTarget.isScreen(this.inTarget)) {
          this.inTarget.bindRead();
       }
 
@@ -87,7 +87,7 @@ public class PostPassM {
          VkGlTexture input = VkGlTexture.getTexture(this.inTarget.getColorTextureId());
          boolean topDown = ((PostEffect)this.effect).actinium$readsInput()
             && input != null && input.getVulkanImage() != null && input.getVulkanImage().topDown;
-         if (!topDown && this.outTarget instanceof MainTarget) {
+         if (!topDown && ScreenTarget.isScreen(this.outTarget)) {
             Renderer.setViewportState(0, 0, this.outTarget.width, this.outTarget.height);
          }
 

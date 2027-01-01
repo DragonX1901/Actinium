@@ -1,5 +1,6 @@
 package net.vulkanmod.vulkan.shader.descriptor;
 
+import net.vulkanmod.gl.GlSamplers;
 import net.vulkanmod.vulkan.texture.VTextureSelector;
 import net.vulkanmod.vulkan.texture.VulkanImage;
 
@@ -67,6 +68,10 @@ public class ImageDescriptor implements Descriptor {
 
    public int getMipLevel() {
       return this.mipLevel;
+   }
+
+   public long getSampler(VulkanImage image) {
+      return GlSamplers.select(this.imageIdx, image);
    }
 
    public VulkanImage getImage() {

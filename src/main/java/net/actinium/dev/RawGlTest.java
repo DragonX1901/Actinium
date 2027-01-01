@@ -28,6 +28,7 @@ import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL32;
@@ -143,6 +144,19 @@ final class RawGlTest {
       void main() { gl_Position = vec4(aPos, 0.0, 1.0); vColor = gl_VertexID >= 4 ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0); }
       """;
 
+   private static final String CENTRE_FRAGMENT = """
+      #version 330
+      uniform sampler2D image;
+      out vec4 fragColor;
+      void main() { fragColor = texture(image, vec2(0.5, 0.5)); }
+      """;
+   private static final String SWAPPED_FRAGMENT = """
+      #version 330
+      out vec4 first;
+      out vec4 second;
+      void main() { first = vec4(1.0, 0.0, 0.0, 1.0); second = vec4(0.0, 1.0, 0.0, 1.0); }
+      """;
+
    private static int passed;
    private static int checks;
    private static int flat;
@@ -181,6 +195,10 @@ final class RawGlTest {
       mainTargetCopies(framebuffer);
       bufferUpdates();
       textureBuffer();
+      culling();
+      samplers();
+      objects(colour, depth);
+      fragmentLocations();
       if (!ActiniumMixinPlugin.rendererMode()) {
          recycledHandle();
          directAccess();
@@ -888,6 +906,115 @@ final class RawGlTest {
       GL13.glActiveTexture(GL13.GL_TEXTURE0);
       GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
       GL30.glDeleteFramebuffers(targets);
+   }
+
+   private static void culling() {
+      GL11.glEnable(GL11.GL_CULL_FACE);
+      GL11.glCullFace(GL11.GL_BACK);
+      reset();
+      draw(1, 0, 0, 1, 0);
+      checkPixel("back faces are culled", 8, 8, 0);
+      GL11.glCullFace(GL11.GL_FRONT);
+      draw(1, 0, 0, 1, 0);
+      checkPixel("front face culling keeps back faces", 8, 8, RED);
+      GL11.glCullFace(GL11.GL_BACK);
+      GL11.glFrontFace(GL11.GL_CW);
+      reset();
+      draw(0, 1, 0, 1, 0);
+      checkPixel("clockwise front faces", 8, 8, GREEN);
+      GL11.glFrontFace(GL11.GL_CCW);
+      GL11.glDisable(GL11.GL_CULL_FACE);
+   }
+
+   private static void samplers() {
+      int program = program(FULLSCREEN_VERTEX, CENTRE_FRAGMENT);
+      GL13.glActiveTexture(GL13.GL_TEXTURE0);
+      int texture = GL11.glGenTextures();
+      GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
+      GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+      GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+      try (MemoryStack stack = MemoryStack.stackPush()) {
+         ByteBuffer pixels = stack.malloc(8).putInt(0, RED).putInt(4, GREEN);
+         GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, 2, 1, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels);
+      }
+      int sampler = GL33.glGenSamplers();
+      GL33.glSamplerParameteri(sampler, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+      GL33.glSamplerParameteri(sampler, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+      GL33.glSamplerParameteri(sampler, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+      GL33.glBindSampler(0, sampler);
+      GL30.glBindVertexArray(quad);
+      GL20.glUseProgram(program);
+      GL20.glUniform1i(GL20.glGetUniformLocation(program, "image"), 0);
+      GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+      check("sampler object filter", 1, Math.abs(readRed(8, 8) - 128) < 4 ? 1 : 0);
+      GL33.glBindSampler(0, 0);
+      GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+      int red = readRed(8, 8);
+      check("texture filter without a sampler object", 1, red == 0 || red == 255 ? 1 : 0);
+      GL33.glDeleteSamplers(sampler);
+      GL11.glDeleteTextures(texture);
+   }
+
+   private static int readRed(int x, int y) {
+      try (MemoryStack stack = MemoryStack.stackPush()) {
+         ByteBuffer pixel = stack.calloc(4);
+         GL11.glReadPixels(x, y, 1, 1, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixel);
+         return pixel.get(0) & 0xFF;
+      }
+   }
+
+   private static void objects(int colour, int depth) {
+      int buffer = GL15.glGenBuffers();
+      GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, buffer);
+      GL15.glBufferData(GL15.GL_ARRAY_BUFFER, 48L, GL15.GL_STATIC_DRAW);
+      check("buffer size", 48, GL15.glGetBufferParameteri(GL15.GL_ARRAY_BUFFER, GL15.GL_BUFFER_SIZE));
+      ByteBuffer mapped = GL15.glMapBuffer(GL15.GL_ARRAY_BUFFER, GL15.GL_WRITE_ONLY);
+      check("mapped buffer capacity", 48, mapped == null ? 0 : mapped.remaining());
+      check("buffer is mapped", 1, GL15.glGetBufferParameteri(GL15.GL_ARRAY_BUFFER, GL15.GL_BUFFER_MAPPED));
+      GL15.glUnmapBuffer(GL15.GL_ARRAY_BUFFER);
+      check("buffer is unmapped", 0, GL15.glGetBufferParameteri(GL15.GL_ARRAY_BUFFER, GL15.GL_BUFFER_MAPPED));
+      GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, buffer);
+      ByteBuffer pixels = GL15.glMapBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, GL15.GL_WRITE_ONLY);
+      check("mapped pixel buffer capacity", 48, pixels == null ? 0 : pixels.remaining());
+      GL15.glUnmapBuffer(GL21.GL_PIXEL_UNPACK_BUFFER);
+      GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
+      GL15.glDeleteBuffers(buffer);
+
+      check("texture name", 1, GL11.glIsTexture(colour) ? 1 : 0);
+      check("unknown texture name", 0, GL11.glIsTexture(1 << 28) ? 1 : 0);
+      check("colour attachment type", GL11.GL_TEXTURE, GL30.glGetFramebufferAttachmentParameteri(0x8D40, 0x8CE0, 0x8CD0));
+      check("colour attachment name", colour, GL30.glGetFramebufferAttachmentParameteri(0x8D40, 0x8CE0, 0x8CD1));
+      check("depth attachment name", depth, GL30.glGetFramebufferAttachmentParameteri(0x8D40, 0x8D00, 0x8CD1));
+      check("red bits", 8, GL30.glGetFramebufferAttachmentParameteri(0x8D40, 0x8CE0, 0x8212));
+      GL11.glBindTexture(GL11.GL_TEXTURE_2D, colour);
+      check("texture filter query", GL11.GL_NEAREST, GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER));
+      GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
+   }
+
+   private static void fragmentLocations() {
+      int program = GL20.glCreateProgram();
+      attach(program, GL20.GL_VERTEX_SHADER, FULLSCREEN_VERTEX);
+      attach(program, GL20.GL_FRAGMENT_SHADER, SWAPPED_FRAGMENT);
+      GL30.glBindFragDataLocation(program, 1, "first");
+      GL30.glBindFragDataLocation(program, 0, "second");
+      GL20.glLinkProgram(program);
+      int[] shaders = new int[4];
+      int[] count = new int[1];
+      GL20.glGetAttachedShaders(program, count, shaders);
+      check("attached shaders", 2, count[0]);
+      check("shader source", 1, GL20.glGetShaderSource(shaders[1]).contains("second") ? 1 : 0);
+      reset();
+      GL30.glBindVertexArray(quad);
+      GL20.glUseProgram(program);
+      GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+      checkPixel("bound fragment output", 8, 8, GREEN);
+   }
+
+   private static void attach(int program, int type, String source) {
+      int shader = GL20.glCreateShader(type);
+      GL20.glShaderSource(shader, source);
+      GL20.glCompileShader(shader);
+      GL20.glAttachShader(program, shader);
    }
 
    private static float[] strip(float left, float bottom, float right, float top) {

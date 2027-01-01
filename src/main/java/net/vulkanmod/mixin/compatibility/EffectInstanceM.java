@@ -1,6 +1,8 @@
 package net.vulkanmod.mixin.compatibility;
 
 import net.vulkanmod.interfaces.PostEffect;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.shaders.BlendMode;
@@ -48,7 +50,6 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.At.Shift;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
@@ -114,14 +115,14 @@ public class EffectInstanceM implements PostEffect {
       this.createShaders(resourceProvider, string2, string3);
    }
 
-   @Redirect(
+   @WrapOperation(
       method = "<init>",
       at = @At(
          value = "INVOKE",
          target = "Lnet/minecraft/client/renderer/EffectInstance;getOrCreate(Lnet/minecraft/server/packs/resources/ResourceProvider;Lcom/mojang/blaze3d/shaders/Program$Type;Ljava/lang/String;)Lcom/mojang/blaze3d/shaders/EffectProgram;"
       )
    )
-   private EffectProgram redirectShader(ResourceProvider resourceProvider, Type type, String string) {
+   private EffectProgram redirectShader(ResourceProvider resourceProvider, Type type, String string, Operation<EffectProgram> original) {
       return new EffectProgram(type, -1, string);
    }
 

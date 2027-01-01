@@ -17,6 +17,7 @@ public class PipelineState {
    private static PipelineState.BlendInfo[] targetBlend;
    public static PipelineState currentState = DEFAULT;
    public static VertexFormat drawnFormat;
+   static int drawnTopDown;
    final RenderPass renderPass;
    int assemblyRasterState;
    int blendState_i;
@@ -25,6 +26,7 @@ public class PipelineState {
    int logicOp_i;
    private int[] targetBlendStates;
    VertexFormat vertexFormat;
+   int topDownSamplers;
 
    public static PipelineState getCurrentPipelineState(RenderPass renderPass) {
       int assemblyRasterState = getAssemblyRasterState();
@@ -32,13 +34,14 @@ public class PipelineState {
       int currentColorMask = VRenderSystem.getColorMask();
       int depthState = getDepthState();
       int logicOp = getLogicOpState();
-      if (targetBlend == null && currentState.targetBlendStates == null && currentState.vertexFormat == drawnFormat
+      if (targetBlend == null && currentState.targetBlendStates == null && currentState.vertexFormat == drawnFormat && currentState.topDownSamplers == drawnTopDown
          && currentState.checkEquals(assemblyRasterState, blendState, depthState, logicOp, currentColorMask, renderPass)) {
          return currentState;
       }
 
       currentState = new PipelineState(assemblyRasterState, blendState, depthState, logicOp, currentColorMask, renderPass);
       currentState.vertexFormat = drawnFormat;
+      currentState.topDownSamplers = drawnTopDown;
       if (targetBlend != null) {
          currentState.targetBlendStates = Arrays.stream(targetBlend).mapToInt(PipelineState.BlendInfo::createBlendState).toArray();
       }
@@ -87,7 +90,7 @@ public class PipelineState {
    }
 
    public static int getAssemblyRasterState() {
-      return PipelineState.AssemblyRasterState.encode(VRenderSystem.cull, VRenderSystem.topology, VRenderSystem.polygonMode);
+      return PipelineState.AssemblyRasterState.encode(VRenderSystem.cull ? VRenderSystem.cullMode : 0, VRenderSystem.topology, VRenderSystem.polygonMode, VRenderSystem.currentFrontFace());
    }
 
    public static int getDepthState() {
@@ -133,6 +136,7 @@ public class PipelineState {
             && this.logicOp_i == that.logicOp_i
             && this.assemblyRasterState == that.assemblyRasterState
             && this.colorMask_i == that.colorMask_i
+            && this.topDownSamplers == that.topDownSamplers
             && Objects.equals(this.vertexFormat, that.vertexFormat)
             && Arrays.equals(this.targetBlendStates, that.targetBlendStates);
       } else {
@@ -142,7 +146,7 @@ public class PipelineState {
 
    @Override
    public int hashCode() {
-      return Objects.hash(this.blendState_i, this.depthState_i, this.logicOp_i, this.assemblyRasterState, this.colorMask_i, this.renderPass, this.vertexFormat, Arrays.hashCode(this.targetBlendStates));
+      return Objects.hash(this.blendState_i, this.depthState_i, this.logicOp_i, this.assemblyRasterState, this.colorMask_i, this.renderPass, this.vertexFormat, this.topDownSamplers, Arrays.hashCode(this.targetBlendStates));
    }
 
    public static PipelineState.BlendInfo defaultBlendInfo() {
@@ -153,22 +157,26 @@ public class PipelineState {
       public static final int POLYGON_MODE_MASK = 7;
       public static final int TOPOLOGY_OFFSET = 3;
       public static final int TOPOLOGY_BITS = 4;
-      public static final int TOPOLOGY_MASK = 31;
+      public static final int TOPOLOGY_MASK = 15;
       public static final int CULL_MODE_OFFSET = 7;
       public static final int CULL_MODE_BITS = 2;
       public static final int CULL_MODE_MASK = 3;
 
-      public static int encode(boolean cull, int topology, int polygonMode) {
+      public static int encode(int cullMode, int topology, int polygonMode, int frontFace) {
          int state = polygonMode | topology << 3;
-         return state | (cull ? 2 : 0) << 7;
+         return state | cullMode << 7 | frontFace << 9;
       }
 
       public static int decodeTopology(int state) {
-         return state >>> 3 & 31;
+         return state >>> 3 & 15;
       }
 
       public static int decodePolygonMode(int state) {
          return state & 7;
+      }
+
+      public static int decodeFrontFace(int state) {
+         return state >>> 9 & 1;
       }
 
       public static int decodeCullMode(int state) {

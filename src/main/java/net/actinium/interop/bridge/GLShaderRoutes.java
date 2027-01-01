@@ -401,7 +401,7 @@ final class GLShaderRoutes {
          return 0L;
       }
 
-      mapped.setMapped(true);
+      mapped.setMapped(access);
       return mapped.address() + offset;
    }
 

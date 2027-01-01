@@ -13,7 +13,6 @@ import net.vulkanmod.interfaces.ShaderMixed;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.VRenderSystem;
 import net.vulkanmod.vulkan.shader.GraphicsPipeline;
-import net.vulkanmod.vulkan.shader.Pipeline;
 import net.vulkanmod.vulkan.shader.PipelineState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
@@ -67,7 +66,6 @@ public abstract class BufferUploaderM {
    public static void draw(MeshData meshData) {
       DrawState parameters = meshData.drawState();
       if (parameters.vertexCount() > 0) {
-         Renderer renderer = Renderer.getInstance();
          GlProgramConverter converter = VkGlProgram.getBoundConverter();
          if (converter != null) {
             if (converter.bind(parameters.format(), parameters.mode())) {
@@ -78,9 +76,7 @@ public abstract class BufferUploaderM {
             return;
          }
 
-         Pipeline pipeline = renderer.getDrawPipeline();
-         if (pipeline != null) {
-            renderer.uploadAndBindUBOs(pipeline);
+         if (Renderer.getInstance().bindForDraw(parameters.mode(), parameters.format())) {
             Renderer.getDrawer().draw(meshData.vertexBuffer(), meshData.indexBuffer(), parameters.mode(), parameters.format(), parameters.vertexCount());
          }
       }

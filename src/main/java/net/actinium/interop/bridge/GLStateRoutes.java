@@ -35,6 +35,9 @@ final class GLStateRoutes {
          case 0x0BE2 -> new int[]{GlStateManager.BLEND.mode.enabled ? 1 : 0};
          case 0x0B71 -> new int[]{GlStateManager.DEPTH.mode.enabled ? 1 : 0};
          case 0x0B44 -> new int[]{VRenderSystem.cull ? 1 : 0};
+         case 0x0B45 -> new int[]{VRenderSystem.cullMode == 1 ? 0x0404 : VRenderSystem.cullMode == 3 ? 0x0408 : 0x0405};
+         case 0x0B46 -> new int[]{VRenderSystem.frontFace == 1 ? 0x0900 : 0x0901};
+         case 0x8919 -> new int[]{net.vulkanmod.gl.GlSamplers.bound(net.vulkanmod.gl.VkGlTexture.getActiveTexture())};
          case 0x8CA7 -> new int[]{VkGlRenderbuffer.getBoundId()};
          default -> null;
       };

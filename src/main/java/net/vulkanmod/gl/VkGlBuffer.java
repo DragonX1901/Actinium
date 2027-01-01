@@ -33,6 +33,7 @@ public class VkGlBuffer {
    private GlBufferCopy current;
    private GlBufferCopy pinned;
    private boolean mapped;
+   private int mapAccess;
    private int version;
    private int indexVersion = -1;
    private final Map<IndexRange, Integer> largestIndices = new HashMap<>();
@@ -96,9 +97,11 @@ public class VkGlBuffer {
          case 35052 -> pixelUnpackBufferBound;
          default -> throw new IllegalStateException("Unexpected value: " + target);
       };
-      ByteBuffer mappedBuffer = buffer.data;
-      mappedBuffer.position(0);
-      return mappedBuffer;
+      return buffer.view();
+   }
+
+   public ByteBuffer view() {
+      return this.data == null ? null : MemoryUtil.memByteBuffer(MemoryUtil.memAddress0(this.data), this.data.capacity());
    }
 
    public static boolean glUnmapBuffer(int i) {
@@ -218,6 +221,19 @@ public class VkGlBuffer {
    public void store(long source, long size) {
       this.allocate((int)size);
       this.write(0L, source, size);
+   }
+
+   public boolean isMapped() {
+      return this.mapped;
+   }
+
+   public int mapAccess() {
+      return this.mapAccess;
+   }
+
+   public void setMapped(int access) {
+      this.mapAccess = access;
+      this.setMapped(true);
    }
 
    public void setMapped(boolean mapped) {

@@ -236,7 +236,7 @@ public class DescriptorSets {
          }
 
          long view = imageDescriptor.getImageView(image);
-         long sampler = image.getSampler();
+         long sampler = imageDescriptor.getSampler(image);
          if (imageDescriptor.isReadOnlyLayout) {
             image.readOnlyLayout();
          } else if (imageDescriptor.isStorageImage()) {
@@ -372,7 +372,7 @@ public class DescriptorSets {
             }
 
             long view = imageDescriptor.getImageView(image);
-            long sampler = image.getSampler();
+            long sampler = imageDescriptor.getSampler(image);
             int layout = imageDescriptor.getLayout();
             if (imageDescriptor.isReadOnlyLayout) {
                image.readOnlyLayout();

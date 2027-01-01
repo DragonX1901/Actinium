@@ -1,5 +1,7 @@
 package net.vulkanmod.mixin.render;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.GlStateManager;
@@ -56,7 +58,6 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ShaderInstance.class)
@@ -181,14 +182,14 @@ public abstract class ShaderInstanceM implements ShaderMixed {
       }
    }
 
-   @Redirect(
+   @WrapOperation(
       method = "<init>(Lnet/minecraft/server/packs/resources/ResourceProvider;Lnet/minecraft/resources/ResourceLocation;Lcom/mojang/blaze3d/vertex/VertexFormat;)V",
       at = @At(
          value = "INVOKE",
          target = "Lnet/minecraft/client/renderer/ShaderInstance;getOrCreate(Lnet/minecraft/server/packs/resources/ResourceProvider;Lcom/mojang/blaze3d/shaders/Program$Type;Ljava/lang/String;)Lcom/mojang/blaze3d/shaders/Program;"
       )
    )
-   private Program loadNames(ResourceProvider resourceProvider, Type type, String name) {
+   private Program loadNames(ResourceProvider resourceProvider, Type type, String name, Operation<Program> original) {
       String path;
       if (this.name.contains(String.valueOf(':'))) {
          ResourceLocation location = ResourceLocation.tryParse(name);
@@ -208,8 +209,8 @@ public abstract class ShaderInstanceM implements ShaderMixed {
       return new Program(type, -1, name);
    }
 
-   @Redirect(method = "<init>(Lnet/minecraft/server/packs/resources/ResourceProvider;Lnet/minecraft/resources/ResourceLocation;Lcom/mojang/blaze3d/vertex/VertexFormat;)V", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/shaders/Uniform;glBindAttribLocation(IILjava/lang/CharSequence;)V"))
-   private void bindAttr(int program, int index, CharSequence name) {
+   @WrapOperation(method = "<init>(Lnet/minecraft/server/packs/resources/ResourceProvider;Lnet/minecraft/resources/ResourceLocation;Lcom/mojang/blaze3d/vertex/VertexFormat;)V", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/shaders/Uniform;glBindAttribLocation(IILjava/lang/CharSequence;)V"))
+   private void bindAttr(int program, int index, CharSequence name, Operation<Void> original) {
    }
 
    @Overwrite
@@ -363,8 +364,8 @@ public abstract class ShaderInstanceM implements ShaderMixed {
          return;
       }
 
-      renderer.bindGraphicsPipeline(this.pipeline);
       VTextureSelector.bindShaderTextures(this.pipeline);
+      renderer.bindGraphicsPipeline(this.pipeline);
       renderer.uploadAndBindUBOs(this.pipeline);
    }
 
@@ -468,6 +469,7 @@ public abstract class ShaderInstanceM implements ShaderMixed {
          imageDescriptor.setImageIdx(VTextureSelector.getTextureIdx(imageDescriptor.name));
       }
 
+      builder.orientSamplers();
       this.pipeline = builder.createGraphicsPipeline();
       this.doUniformUpdate = true;
    }
@@ -504,6 +506,7 @@ public abstract class ShaderInstanceM implements ShaderMixed {
          SPIRVUtils.ShaderKind.FRAGMENT_SHADER,
          ShaderLoadUtil.loadShader(path, "%s.fsh".formatted(pipelineConfig.shaderPaths.get(SPIRVUtils.ShaderKind.FRAGMENT_SHADER)))
       );
+      builder.orientSamplers();
       GraphicsPipeline pipeline = builder.createGraphicsPipeline();
       this.pipeline = pipeline;
    }

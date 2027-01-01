@@ -1,5 +1,7 @@
 package net.vulkanmod.mixin.render;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import java.nio.ByteBuffer;
@@ -22,7 +24,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Redirect;
 
 @Mixin(GlStateManager.class)
 public class GlStateManagerM {
@@ -90,8 +91,8 @@ public class GlStateManagerM {
       VRenderSystem.disableCull();
    }
 
-   @Redirect(method = "_viewport", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL11;glViewport(IIII)V"), remap = false)
-   private static void _viewport(int x, int y, int width, int height) {
+   @WrapOperation(method = "_viewport", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL11;glViewport(IIII)V"), remap = false)
+   private static void _viewport(int x, int y, int width, int height, Operation<Void> original) {
       VkGlFramebuffer.viewportChanged(height);
       Renderer.setViewport(x, y, width, height);
    }
@@ -571,37 +572,37 @@ public class GlStateManagerM {
       return VkGlVertexArray.gen();
    }
 
-   @Redirect(method = "_getTexImage", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL11;glGetTexImage(IIIIJ)V"), remap = false)
-   private static void getTexImage(int tex, int level, int format, int type, long pixels) {
+   @WrapOperation(method = "_getTexImage", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL11;glGetTexImage(IIIIJ)V"), remap = false)
+   private static void getTexImage(int tex, int level, int format, int type, long pixels, Operation<Void> original) {
       VkGlTexture.getTexImage(tex, level, format, type, pixels);
    }
 
-   @Redirect(
+   @WrapOperation(
       method = "_upload",
       at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL11;glTexSubImage2D(IIIIIIIILjava/nio/IntBuffer;)V"),
       remap = false
    )
-   private static void upload(int target, int level, int xOffset, int yOffset, int width, int height, int format, int type, IntBuffer pixels) {
+   private static void upload(int target, int level, int xOffset, int yOffset, int width, int height, int format, int type, IntBuffer pixels, Operation<Void> original) {
       VkGlTexture.texSubImage2D(target, level, xOffset, yOffset, width, height, format, type, MemoryUtil.memByteBuffer(pixels));
    }
 
-   @Redirect(method = "glBlendFuncSeparate", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL14;glBlendFuncSeparate(IIII)V"), remap = false)
-   private static void blendFuncSeparate(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+   @WrapOperation(method = "glBlendFuncSeparate", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL14;glBlendFuncSeparate(IIII)V"), remap = false)
+   private static void blendFuncSeparate(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha, Operation<Void> original) {
       VRenderSystem.blendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
    }
 
-   @Redirect(method = "_glBlitFrameBuffer", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL30;glBlitFramebuffer(IIIIIIIIII)V"), remap = false)
-   private static void blitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
+   @WrapOperation(method = "_glBlitFrameBuffer", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL30;glBlitFramebuffer(IIIIIIIIII)V"), remap = false)
+   private static void blitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter, Operation<Void> original) {
       VkGlFramebuffer.glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
    }
 
-   @Redirect(method = "_glDeleteFramebuffers", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL30;glDeleteFramebuffers(I)V"), remap = false)
-   private static void deleteFramebuffer(int framebuffer) {
+   @WrapOperation(method = "_glDeleteFramebuffers", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL30;glDeleteFramebuffers(I)V"), remap = false)
+   private static void deleteFramebuffer(int framebuffer, Operation<Void> original) {
       VkGlFramebuffer.deleteFramebuffer(framebuffer);
    }
 
-   @Redirect(method = "_glDeleteRenderbuffers", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL30;glDeleteRenderbuffers(I)V"), remap = false)
-   private static void deleteRenderbuffer(int renderbuffer) {
+   @WrapOperation(method = "_glDeleteRenderbuffers", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL30;glDeleteRenderbuffers(I)V"), remap = false)
+   private static void deleteRenderbuffer(int renderbuffer, Operation<Void> original) {
       VkGlRenderbuffer.deleteRenderbuffer(renderbuffer);
    }
 }

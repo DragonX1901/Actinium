@@ -1,5 +1,7 @@
 package net.vulkanmod.mixin.render.frame;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.Window;
 import net.minecraft.client.Minecraft;
@@ -9,7 +11,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -26,8 +27,8 @@ public class MinecraftMixin {
       Renderer.getInstance().beginFrame();
    }
 
-   @Redirect(method = "runTick", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;clear(IZ)V"))
-   private void beginRender(int i, boolean bl) {
+   @WrapOperation(method = "runTick", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;clear(IZ)V"))
+   private void beginRender(int i, boolean bl, Operation<Void> original) {
       if (!Renderer.isRecording()) {
          Renderer.getInstance().beginFrame();
       }
@@ -38,22 +39,18 @@ public class MinecraftMixin {
       Renderer.getInstance().beginFrame();
    }
 
-   @Redirect(method = "runTick", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/pipeline/RenderTarget;bindWrite(Z)V"))
-   private void redirectMainTarget1(RenderTarget instance, boolean bl) {
+   @WrapOperation(method = "runTick", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/pipeline/RenderTarget;bindWrite(Z)V"))
+   private void redirectMainTarget1(RenderTarget instance, boolean bl, Operation<Void> original) {
       Renderer.getInstance().getMainPass().mainTargetBindWrite();
    }
 
-   @Redirect(method = "runTick", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/pipeline/RenderTarget;unbindWrite()V"))
-   private void redirectMainTarget2(RenderTarget instance) {
+   @WrapOperation(method = "runTick", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/pipeline/RenderTarget;unbindWrite()V"))
+   private void redirectMainTarget2(RenderTarget instance, Operation<Void> original) {
       Renderer.getInstance().getMainPass().mainTargetUnbindWrite();
    }
 
-   @Redirect(method = "runTick", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/pipeline/RenderTarget;blitToScreen(II)V"))
-   private void removeBlit(RenderTarget instance, int i, int j) {
-   }
-
-   @Redirect(method = "runTick", at = @At(value = "INVOKE", target = "Ljava/lang/Thread;yield()V"))
-   private void removeThreadYield() {
+   @WrapOperation(method = "runTick", at = @At(value = "INVOKE", target = "Ljava/lang/Thread;yield()V"))
+   private void removeThreadYield(Operation<Void> original) {
    }
 
    @Inject(method = "getFramerateLimit", at = @At("HEAD"), cancellable = true)

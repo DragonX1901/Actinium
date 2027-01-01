@@ -1,5 +1,7 @@
 package net.vulkanmod.mixin.debug;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -18,7 +20,6 @@ import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Redirect;
 
 @Mixin(DebugScreenOverlay.class)
 public abstract class DebugScreenOverlayM {
@@ -40,11 +41,11 @@ public abstract class DebugScreenOverlayM {
    @Shadow
    protected abstract List<String> getSystemInformation();
 
-   @Redirect(
+   @WrapOperation(
       method = "getSystemInformation",
       at = @At(value = "INVOKE", target = "Lcom/google/common/collect/Lists;newArrayList([Ljava/lang/Object;)Ljava/util/ArrayList;")
    )
-   private ArrayList<String> redirectList(Object[] elements) {
+   private ArrayList<String> redirectList(Object[] elements, Operation<ArrayList<String>> original) {
       ArrayList<String> strings = new ArrayList<>();
       long maxMemory = Runtime.getRuntime().maxMemory();
       long totalMemory = Runtime.getRuntime().totalMemory();

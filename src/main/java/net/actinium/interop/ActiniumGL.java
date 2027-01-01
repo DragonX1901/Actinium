@@ -718,6 +718,7 @@ public final class ActiniumGL {
             case GLConstants.GL_DELETE_STATUS -> glShader.deleted ? GLConstants.GL_TRUE : GLConstants.GL_FALSE;
             case GLConstants.GL_SHADER_TYPE -> glShader.type;
             case GLConstants.GL_INFO_LOG_LENGTH -> glShader.infoLog.isEmpty() ? 0 : glShader.infoLog.length() + 1;
+            case 0x8B88 -> glShader.source.isEmpty() ? 0 : glShader.source.length() + 1;
             default -> 0;
         };
     }

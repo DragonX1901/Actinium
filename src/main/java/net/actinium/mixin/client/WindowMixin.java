@@ -1,5 +1,7 @@
 package net.actinium.mixin.client;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.platform.Window;
 import net.actinium.ActiniumClient;
 import net.actinium.core.VkContext;
@@ -13,7 +15,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Window.class)
@@ -24,10 +25,10 @@ public abstract class WindowMixin {
 
     private static final Logger ACTINIUM$LOGGER = LoggerFactory.getLogger("Actinium/Window");
 
-    @Redirect(
+    @WrapOperation(
             method = "<init>",
             at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwWindowHint(II)V"))
-    private void actinium$dropGlHints(int hint, int value) {
+    private void actinium$dropGlHints(int hint, int value, Operation<Void> original) {
     }
 
     @Inject(
@@ -40,16 +41,16 @@ public abstract class WindowMixin {
         GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
     }
 
-    @Redirect(
+    @WrapOperation(
             method = "<init>",
             at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwMakeContextCurrent(J)V"))
-    private void actinium$noContextToMakeCurrent(long handle) {
+    private void actinium$noContextToMakeCurrent(long handle, Operation<Void> original) {
     }
 
-    @Redirect(
+    @WrapOperation(
             method = "<init>",
             at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL;createCapabilities()Lorg/lwjgl/opengl/GLCapabilities;"))
-    private GLCapabilities actinium$initVulkanInsteadOfGl() {
+    private GLCapabilities actinium$initVulkanInsteadOfGl(Operation<GLCapabilities> original) {
         boolean validation = Boolean.parseBoolean(System.getProperty("actinium.validation", "false"));
         ACTINIUM$LOGGER.info("Suppressing OpenGL context; initialising Vulkan (validation={})", validation);
 

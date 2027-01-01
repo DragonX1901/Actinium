@@ -336,6 +336,7 @@ public final class ActiniumGLState {
 
         public final List<Integer> attachedShaders = new ArrayList<>();
         public final Map<String, Integer> boundAttributes = new LinkedHashMap<>();
+        public final Map<String, Integer> boundOutputs = new LinkedHashMap<>();
         public final Map<String, Integer> attributeLocations = new LinkedHashMap<>();
         public final Map<String, Integer> samplerBindings = new LinkedHashMap<>();
         public final Map<Integer, String> samplerTypes = new java.util.HashMap<>();

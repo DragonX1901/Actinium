@@ -1,5 +1,6 @@
 package net.vulkanmod.vulkan;
 
+import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.platform.Window;
 import com.mojang.blaze3d.systems.RenderSystem;
 import java.nio.ByteBuffer;
@@ -26,6 +27,8 @@ public abstract class VRenderSystem {
    public static boolean canSetLineWidth = false;
    public static int colorMask = PipelineState.ColorMask.getColorMask(true, true, true, true);
    public static boolean cull = true;
+   public static int cullMode = 2;
+   public static int frontFace = 0;
    public static boolean logicOp = false;
    public static int logicOpFun = 0;
    public static float clearDepthValue = 1.0F;
@@ -223,6 +226,22 @@ public abstract class VRenderSystem {
 
    public static void enableCull() {
       cull = true;
+   }
+
+   public static void cullFace(int face) {
+      cullMode = switch (face) {
+         case 0x0404 -> 1;
+         case 0x0408 -> 3;
+         default -> 2;
+      };
+   }
+
+   public static void frontFace(int order) {
+      frontFace = order == 0x0900 ? 1 : 0;
+   }
+
+   public static int currentFrontFace() {
+      return GlStateManager.Viewport.height() < 0 ? 1 - frontFace : frontFace;
    }
 
    public static void disableCull() {

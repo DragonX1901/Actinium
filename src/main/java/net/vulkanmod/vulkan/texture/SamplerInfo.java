@@ -72,7 +72,7 @@ public class SamplerInfo {
    }
 
    public int getCompareOp() {
-      return this.encodedState >> 8 & 3;
+      return this.encodedState >> 9 & 7;
    }
 
    public boolean hasReductionMode() {

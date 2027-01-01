@@ -1,5 +1,6 @@
 package net.vulkanmod.vulkan;
 
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.platform.GlStateManager;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
@@ -635,10 +636,7 @@ public class Renderer {
    }
 
    public VkCommandBuffer pauseRenderPass() {
-      if (!this.recordingCmds) {
-         this.beginFrame();
-      }
-
+      this.ensureFrame();
       this.rememberRenderPass();
       this.endRenderPass(this.currentCmdBuffer);
       this.resumePending = true;
@@ -731,10 +729,7 @@ public class Renderer {
    }
 
    public boolean beginRenderPass(RenderPass renderPass, Framebuffer framebuffer) {
-      if (!this.recordingCmds) {
-         this.beginFrame();
-         this.recordingCmds = true;
-      }
+      this.ensureFrame();
 
       if (this.boundFramebuffer != framebuffer) {
          this.endRenderPass(this.currentCmdBuffer);
@@ -877,8 +872,16 @@ public class Renderer {
       this.onResizeCallbacks.remove(runnable);
    }
 
+   private void ensureFrame() {
+      if (!this.recordingCmds) {
+         this.beginFrame();
+      }
+   }
+
    public void bindGraphicsPipeline(GraphicsPipeline pipeline) {
+      this.ensureFrame();
       VkCommandBuffer commandBuffer = this.currentCmdBuffer;
+      pipeline.selectOrientation();
       PipelineState currentState = PipelineState.getCurrentPipelineState(this.boundRenderPass);
       long handle = pipeline.getHandle(currentState);
       if (this.boundPipelineHandle != handle) {
@@ -900,12 +903,17 @@ public class Renderer {
       this.lastGraphicsPipeline = null;
    }
 
-   public Pipeline getDrawPipeline() {
-      if (this.boundPipeline == null && this.lastGraphicsPipeline != null && this.recordingCmds) {
-         this.bindGraphicsPipeline(this.lastGraphicsPipeline);
+   public boolean bindForDraw(VertexFormat.Mode mode, VertexFormat format) {
+      GraphicsPipeline pipeline = this.lastGraphicsPipeline;
+      if (pipeline == null || format == null || !pipeline.selectFormat(format)) {
+         return false;
       }
 
-      return this.boundPipeline;
+      VRenderSystem.setPrimitiveTopologyGL(mode.asGLMode);
+      this.bindGraphicsPipeline(pipeline);
+      this.uploadAndBindUBOs(pipeline);
+      PipelineState.drawnFormat = null;
+      return true;
    }
 
    public void uploadAndBindUBOs(Pipeline pipeline) {
@@ -1012,11 +1020,13 @@ public class Renderer {
    public static void setDepthBias(float constant, float slope) {
       depthBiasConstant = constant;
       depthBiasSlope = slope;
-      VkCommandBuffer commandBuffer = INSTANCE.currentCmdBuffer;
-      VK10.vkCmdSetDepthBias(commandBuffer, constant, 0.0F, slope);
+      if (INSTANCE.recordingCmds) {
+         VK10.vkCmdSetDepthBias(INSTANCE.currentCmdBuffer, constant, 0.0F, slope);
+      }
    }
 
    public static void clearColorAttachment(int slot, FloatBuffer colour) {
+      INSTANCE.ensureFrame();
       Framebuffer framebuffer = INSTANCE.boundFramebuffer;
       if (framebuffer == null || slot < 0 || slot >= framebuffer.getColorSlots().length) {
          return;
@@ -1033,6 +1043,7 @@ public class Renderer {
    }
 
    public static void clearAttachments(int attachments) {
+      INSTANCE.ensureFrame();
       clearAttachments(INSTANCE.currentCmdBuffer, attachments);
    }
 
@@ -1044,10 +1055,12 @@ public class Renderer {
    }
 
    public static void clearAttachments(int attachments, int width, int height) {
+      INSTANCE.ensureFrame();
       clearAttachments(INSTANCE.currentCmdBuffer, attachments, width, height);
    }
 
    public static void clearAttachments(int attachments, int x, int y, int width, int height) {
+      INSTANCE.ensureFrame();
       clearAttachments(INSTANCE.currentCmdBuffer, attachments, x, y, width, height);
    }
 

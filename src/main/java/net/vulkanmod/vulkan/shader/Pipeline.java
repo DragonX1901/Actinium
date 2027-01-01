@@ -333,6 +333,7 @@ public abstract class Pipeline {
       int[] rawVertexFormats;
       int[] rawVertexOffsets;
       Map<Integer, VertexInputKind> vertexInputs;
+      boolean orientsSamplers;
 
       public Builder(VertexFormat vertexFormat, String name) {
          this.vertexFormat = vertexFormat;
@@ -371,6 +372,13 @@ public abstract class Pipeline {
 
       public void setVertexInputs(Map<Integer, VertexInputKind> vertexInputs) {
          this.vertexInputs = vertexInputs;
+      }
+
+      public void orientSamplers() {
+         String source = this.shadersSrc.get(SPIRVUtils.ShaderKind.FRAGMENT_SHADER);
+         String patched = SamplerOrientation.patch(source, this.imageDescriptors);
+         this.orientsSamplers = !patched.equals(source);
+         this.shadersSrc.put(SPIRVUtils.ShaderKind.FRAGMENT_SHADER, patched);
       }
 
       public void addUBO(UBO ubo) {

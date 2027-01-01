@@ -12,6 +12,7 @@ import net.actinium.interop.GLPixelConverter;
 import net.actinium.interop.PixelTransfer;
 import net.actinium.interop.GpuQueries;
 import net.actinium.interop.TransformFeedback;
+import net.vulkanmod.gl.GlSamplers;
 import net.vulkanmod.gl.VkGlBuffer;
 import net.vulkanmod.gl.VkGlFramebuffer;
 import net.vulkanmod.gl.VkGlProgram;
@@ -270,6 +271,7 @@ public final class GLRouter {
                 installShaderRoutes(capabilities);
                 installDirectAccessRoutes(capabilities);
                 installStateRoutes(capabilities);
+                installObjectRoutes(capabilities, false);
                 shaderRouting = true;
             }
 
@@ -562,6 +564,7 @@ public final class GLRouter {
         installRendererBufferRoutes(c);
         installRendererStateRoutes(c);
         installRendererDrawRoutes(c);
+        installObjectRoutes(c, true);
         reportUnroutedCalls(c);
     }
 
@@ -1010,6 +1013,68 @@ public final class GLRouter {
         }
         for (int n = 0; n < values.length; n++) {
             MemoryUtil.memPutFloat(out + 4L * n, values[n]);
+        }
+    }
+
+    private static void installObjectRoutes(GLCapabilities c, boolean renderer) throws ReflectiveOperationException {
+        FFIType v = ffi_type_void;
+        FFIType u = ffi_type_uint32;
+        FFIType s = ffi_type_sint32;
+        FFIType p = ffi_type_pointer;
+        FFIType b = ffi_type_uint8;
+        FFIType fl = ffi_type_float;
+        GLObjectRoutes.renderer = renderer;
+        prepare(c, "glGetBufferParameteriv", (ret, a) -> MemoryUtil.memPutInt(p(a, 2), (int) GLObjectRoutes.bufferParameter(GLObjectRoutes.boundBuffer(i(a, 0)), i(a, 1))), v, u, u, p);
+        prepare(c, "glGetBufferParameteri64v", (ret, a) -> MemoryUtil.memPutLong(p(a, 2), GLObjectRoutes.bufferParameter(GLObjectRoutes.boundBuffer(i(a, 0)), i(a, 1))), v, u, u, p);
+        prepare(c, "glGetNamedBufferParameteriv", (ret, a) -> MemoryUtil.memPutInt(p(a, 2), (int) GLObjectRoutes.bufferParameter(i(a, 0), i(a, 1))), v, u, u, p);
+        prepare(c, "glGetNamedBufferParameteri64v", (ret, a) -> MemoryUtil.memPutLong(p(a, 2), GLObjectRoutes.bufferParameter(i(a, 0), i(a, 1))), v, u, u, p);
+        prepare(c, "glGetBufferPointerv", (ret, a) -> MemoryUtil.memPutAddress(p(a, 2), GLObjectRoutes.bufferPointer(GLObjectRoutes.boundBuffer(i(a, 0)))), v, u, u, p);
+        prepare(c, "glIsTexture", (ret, a) -> APIUtil.apiClosureRetP(ret, GLObjectRoutes.isTexture(i(a, 0)) ? 1L : 0L), b, u);
+        prepare(c, "glIsFramebuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, GLObjectRoutes.isFramebuffer(i(a, 0)) ? 1L : 0L), b, u);
+        prepare(c, "glIsRenderbuffer", (ret, a) -> APIUtil.apiClosureRetP(ret, GLObjectRoutes.isRenderbuffer(i(a, 0)) ? 1L : 0L), b, u);
+        prepare(c, "glGetRenderbufferParameteriv", (ret, a) -> MemoryUtil.memPutInt(p(a, 2), GLObjectRoutes.renderbufferParameter(i(a, 1))), v, u, u, p);
+        prepare(c, "glGetFramebufferAttachmentParameteriv", (ret, a) -> MemoryUtil.memPutInt(p(a, 3), GLObjectRoutes.attachmentParameter(i(a, 0), i(a, 1), i(a, 2))), v, u, u, u, p);
+        prepare(c, "glGetTexParameteriv", (ret, a) -> MemoryUtil.memPutInt(p(a, 2), (int) GLObjectRoutes.textureParameter(i(a, 0), i(a, 1))), v, u, u, p);
+        prepare(c, "glGetTexParameterfv", (ret, a) -> MemoryUtil.memPutFloat(p(a, 2), GLObjectRoutes.textureParameter(i(a, 0), i(a, 1))), v, u, u, p);
+        prepare(c, "glBindFragDataLocation", (ret, a) -> GLObjectRoutes.bindFragData(i(a, 0), i(a, 1), p(a, 2)), v, u, u, p);
+        prepare(c, "glGetFragDataLocation", (ret, a) -> APIUtil.apiClosureRet(ret, GLObjectRoutes.fragDataLocation(i(a, 0), p(a, 1))), s, u, p);
+        prepare(c, "glGetAttachedShaders", (ret, a) -> GLObjectRoutes.attachedShaders(i(a, 0), i(a, 1), p(a, 2), p(a, 3)), v, u, s, p, p);
+        prepare(c, "glGetShaderSource", (ret, a) -> GLShaderRoutes.writeLog(GLObjectRoutes.shaderSource(i(a, 0)), i(a, 1), p(a, 2), p(a, 3)), v, u, s, p, p);
+        if (renderer) {
+            return;
+        }
+
+        prepare(c, "glGetUniformuiv", (ret, a) -> GLShaderRoutes.getUniform(i(a, 0), i(a, 1), p(a, 2), false), v, u, s, p);
+        prepare(c, "glTexParameteriv", (ret, a) -> texParameteri(i(a, 0), i(a, 1), MemoryUtil.memGetInt(p(a, 2))), v, u, u, p);
+        prepare(c, "glTexParameterfv", (ret, a) -> texParameterf(i(a, 0), i(a, 1), MemoryUtil.memGetFloat(p(a, 2))), v, u, u, p);
+        prepare(c, "glCullFace", (ret, a) -> VRenderSystem.cullFace(i(a, 0)), v, u);
+        prepare(c, "glFrontFace", (ret, a) -> VRenderSystem.frontFace(i(a, 0)), v, u);
+        for (String name : new String[]{"glClearBufferiv", "glClearBufferuiv"}) {
+            prepare(c, name, (ret, a) -> GLStateRoutes.clearBuffer(i(a, 0), i(a, 1), p(a, 2)), v, u, s, p);
+        }
+
+        for (String name : new String[]{"glGenSamplers", "glCreateSamplers"}) {
+            prepare(c, name, (ret, a) -> {
+                for (int n = 0; n < i(a, 0); n++) {
+                    MemoryUtil.memPutInt(p(a, 1) + n * 4L, GlSamplers.gen());
+                }
+            }, v, s, p);
+        }
+        prepare(c, "glDeleteSamplers", (ret, a) -> {
+            for (int n = 0; n < i(a, 0); n++) {
+                GlSamplers.delete(MemoryUtil.memGetInt(p(a, 1) + n * 4L));
+            }
+        }, v, s, p);
+        prepare(c, "glIsSampler", (ret, a) -> APIUtil.apiClosureRetP(ret, GlSamplers.exists(i(a, 0)) ? 1L : 0L), b, u);
+        prepare(c, "glBindSampler", (ret, a) -> GlSamplers.bind(i(a, 0), i(a, 1)), v, u, u);
+        prepare(c, "glBindSamplers", (ret, a) -> GLObjectRoutes.bindSamplers(i(a, 0), i(a, 1), p(a, 2)), v, u, s, p);
+        prepare(c, "glSamplerParameteri", (ret, a) -> GlSamplers.parameter(i(a, 0), i(a, 1), i(a, 2)), v, u, u, s);
+        prepare(c, "glSamplerParameterf", (ret, a) -> GlSamplers.parameter(i(a, 0), i(a, 1), (int) f(a, 2)), v, u, u, fl);
+        prepare(c, "glSamplerParameterfv", (ret, a) -> GlSamplers.parameter(i(a, 0), i(a, 1), (int) MemoryUtil.memGetFloat(p(a, 2))), v, u, u, p);
+        prepare(c, "glGetSamplerParameterfv", (ret, a) -> MemoryUtil.memPutFloat(p(a, 2), GlSamplers.parameter(i(a, 0), i(a, 1))), v, u, u, p);
+        for (String suffix : new String[]{"iv", "Iiv", "Iuiv"}) {
+            prepare(c, "glSamplerParameter" + suffix, (ret, a) -> GlSamplers.parameter(i(a, 0), i(a, 1), MemoryUtil.memGetInt(p(a, 2))), v, u, u, p);
+            prepare(c, "glGetSamplerParameter" + suffix, (ret, a) -> MemoryUtil.memPutInt(p(a, 2), GlSamplers.parameter(i(a, 0), i(a, 1))), v, u, u, p);
         }
     }
 

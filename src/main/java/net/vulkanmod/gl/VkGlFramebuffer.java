@@ -28,6 +28,7 @@ public class VkGlFramebuffer {
    RenderPass renderPass;
    VulkanImage colorAttachment;
    final VulkanImage[] extraColorAttachments = new VulkanImage[7];
+   private final int[] attachmentNames = new int[9];
    int[] drawBuffers = {36064};
    VulkanImage depthAttachment;
    boolean needsUpdate;
@@ -297,6 +298,7 @@ public class VkGlFramebuffer {
       }
 
       boundFramebuffer.setAttachmentTexture(attachment, texture);
+      boundFramebuffer.attachmentNames[slot(attachment)] = texture;
       boundFramebuffer.create();
       if (boundFramebuffer.framebuffer != null) {
          beginRendering(boundFramebuffer);
@@ -306,11 +308,26 @@ public class VkGlFramebuffer {
    public static void framebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) {
       if (boundFramebuffer != null) {
          boundFramebuffer.setAttachmentRenderbuffer(attachment, renderbuffer);
+         boundFramebuffer.attachmentNames[slot(attachment)] = -renderbuffer;
          boundFramebuffer.create();
          if (boundFramebuffer.framebuffer != null) {
             beginRendering(boundFramebuffer);
          }
       }
+   }
+
+   private static int slot(int attachment) {
+      return attachment >= 36064 && attachment <= 36071 ? attachment - 36064 : 8;
+   }
+
+   public static int attachmentName(int target, int attachment) {
+      VkGlFramebuffer framebuffer = target == 36008 ? readFramebuffer : boundFramebuffer;
+      return framebuffer != null ? framebuffer.attachmentNames[slot(attachment)] : 0;
+   }
+
+   public static VulkanImage attachmentImage(int target, int attachment) {
+      VkGlFramebuffer framebuffer = target == 36008 ? readFramebuffer : boundFramebuffer;
+      return framebuffer == null ? null : slot(attachment) == 8 ? framebuffer.depthAttachment : framebuffer.attachmentFor(attachment);
    }
 
    public static boolean isKnown(int id) {

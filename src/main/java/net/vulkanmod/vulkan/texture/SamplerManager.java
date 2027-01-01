@@ -149,7 +149,7 @@ public abstract class SamplerManager {
       encodedState |= (mipmapMode & 1) << 6;
       encodedState |= ((anisotropy ? 1 : 0) & 1) << 7;
       encodedState |= ((compare ? 1 : 0) & 1) << 8;
-      encodedState |= (compareOp & 3) << 9;
+      encodedState |= (compareOp & 7) << 9;
       encodedState |= (reductionMode != -1 ? 1 : 0) << 12;
       return encodedState | (reductionMode & 2) << 13;
    }

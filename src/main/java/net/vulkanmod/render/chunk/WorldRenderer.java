@@ -18,9 +18,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.SortedSet;
 import net.minecraft.client.Camera;
-import com.mojang.blaze3d.pipeline.MainTarget;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
+import net.vulkanmod.interfaces.ScreenTarget;
 import net.vulkanmod.interfaces.WorldRendererHolder;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -474,7 +474,7 @@ public class WorldRenderer {
    }
 
    private boolean drawsToScreen() {
-      return this.minecraft.getMainRenderTarget() instanceof MainTarget;
+      return ScreenTarget.isScreen(this.minecraft.getMainRenderTarget());
    }
 
    private void sortTranslucentSections(double camX, double camY, double camZ) {

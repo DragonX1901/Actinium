@@ -22,7 +22,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientLevel.class)
@@ -63,7 +62,7 @@ public abstract class ClientLevelM implements ClientLevelExtended {
 
    @Unique
    private static boolean hasAmbientParticle(Holder<Biome> biome) {
-      return biome.value().getAmbientParticle().isPresent();
+      return !biome.isBound() || biome.value().getAmbientParticle().isPresent();
    }
 
    @WrapOperation(
@@ -77,11 +76,11 @@ public abstract class ClientLevelM implements ClientLevelExtended {
       return !this.ambientParticleBiomes || original.call(state, level, pos);
    }
 
-   @Redirect(
+   @WrapOperation(
       method = "animateTick",
       at = @At(value = "INVOKE", target = "Lnet/minecraft/util/RandomSource;create()Lnet/minecraft/util/RandomSource;")
    )
-   private RandomSource localAnimateRandom() {
+   private RandomSource localAnimateRandom(Operation<RandomSource> original) {
       return new SingleThreadedRandomSource(RandomSupport.generateUniqueSeed());
    }
 }

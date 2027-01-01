@@ -83,20 +83,7 @@ public final class VkBuffers {
     }
 
     public static java.nio.ByteBuffer mapped(int target) {
-        Object buffer = bound(target);
-        if (buffer == null) {
-            return null;
-        }
-        try {
-            Object data = dataField.get(buffer);
-            if (data instanceof java.nio.ByteBuffer bytes) {
-                bytes.position(0);
-                return bytes;
-            }
-            return null;
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            return null;
-        }
+        return bound(target) instanceof net.vulkanmod.gl.VkGlBuffer buffer ? buffer.view() : null;
     }
 
     public static void forget(int name) {

@@ -1,5 +1,7 @@
 package net.vulkanmod.mixin.render;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.blaze3d.systems.TimerQuery;
 import java.util.Optional;
@@ -17,7 +19,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Minecraft.class)
@@ -43,8 +44,8 @@ public class MinecraftMixin {
       }
    }
 
-   @Redirect(method = "runTick", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/TimerQuery;getInstance()Ljava/util/Optional;"))
-   private Optional<TimerQuery> removeTimer() {
+   @WrapOperation(method = "runTick", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/TimerQuery;getInstance()Ljava/util/Optional;"))
+   private Optional<TimerQuery> removeTimer(Operation<Optional<TimerQuery>> original) {
       return Optional.empty();
    }
 
@@ -70,7 +71,7 @@ public class MinecraftMixin {
       Renderer.scheduleSwapChainUpdate();
    }
 
-   @Redirect(method = "setScreen", at = @At(value = "FIELD", target = "Lnet/minecraft/client/Minecraft;noRender:Z", opcode = 181))
-   private void keepVar(Minecraft instance, boolean value) {
+   @WrapOperation(method = "setScreen", at = @At(value = "FIELD", target = "Lnet/minecraft/client/Minecraft;noRender:Z", opcode = 181))
+   private void keepVar(Minecraft instance, boolean value, Operation<Void> original) {
    }
 }

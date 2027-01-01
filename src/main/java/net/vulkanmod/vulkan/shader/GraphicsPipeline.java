@@ -33,11 +33,14 @@ import org.lwjgl.vulkan.VkPipelineVertexInputStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineViewportStateCreateInfo;
 import org.lwjgl.vulkan.VkVertexInputAttributeDescription;
 import org.lwjgl.vulkan.VkVertexInputBindingDescription;
+import org.lwjgl.vulkan.VkSpecializationInfo;
+import org.lwjgl.vulkan.VkSpecializationMapEntry;
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo.Buffer;
 
 public class GraphicsPipeline extends Pipeline {
    private final Object2LongMap<PipelineState> graphicsPipelines = new Object2LongOpenHashMap();
    private int fragmentOutputs;
+   private final boolean orientsSamplers;
    private final VertexFormat vertexFormat;
    private final GraphicsPipeline.VertexInputDescription vertexInputDescription;
    private final Map<Integer, VertexInputKind> vertexInputs;
@@ -53,6 +56,7 @@ public class GraphicsPipeline extends Pipeline {
       this.pushConstants = builder.pushConstants;
       this.vertexFormat = builder.vertexFormat;
       this.vertexInputs = builder.vertexInputs;
+      this.orientsSamplers = builder.orientsSamplers;
       this.vertexInputDescription = builder.rawVertexLocations != null
          ? new GraphicsPipeline.VertexInputDescription(builder)
          : new GraphicsPipeline.VertexInputDescription(this.vertexFormat);
@@ -90,6 +94,10 @@ public class GraphicsPipeline extends Pipeline {
       return readable;
    }
 
+   public void selectOrientation() {
+      PipelineState.drawnTopDown = this.orientsSamplers ? SamplerOrientation.current(this.imageDescriptors) : 0;
+   }
+
    public long getHandle(PipelineState state) {
       return this.graphicsPipelines.computeIfAbsent(state, this::createGraphicsPipeline);
    }
@@ -124,6 +132,11 @@ public class GraphicsPipeline extends Pipeline {
          fragShaderStageInfo.stage(16);
          fragShaderStageInfo.module(this.fragShaderModule);
          fragShaderStageInfo.pName(entryPoint);
+         if (state.topDownSamplers != 0) {
+            fragShaderStageInfo.pSpecializationInfo(VkSpecializationInfo.calloc(stack)
+               .pMapEntries(VkSpecializationMapEntry.calloc(1, stack).constantID(SamplerOrientation.CONSTANT_ID).offset(0).size(4))
+               .pData(stack.malloc(4).putInt(0, state.topDownSamplers)));
+         }
          if (this.geomShaderModule != 0L) {
             VkPipelineShaderStageCreateInfo geomShaderStageInfo = (VkPipelineShaderStageCreateInfo)shaderStages.get(2);
             geomShaderStageInfo.sType(18);
@@ -156,7 +169,7 @@ public class GraphicsPipeline extends Pipeline {
          rasterizer.polygonMode(polygonMode);
          rasterizer.lineWidth(1.0F);
          rasterizer.cullMode(cullMode);
-         rasterizer.frontFace(0);
+         rasterizer.frontFace(PipelineState.AssemblyRasterState.decodeFrontFace(state.assemblyRasterState));
          rasterizer.depthBiasEnable(true);
          VkPipelineMultisampleStateCreateInfo multisampling = VkPipelineMultisampleStateCreateInfo.calloc(stack);
          multisampling.sType(24);

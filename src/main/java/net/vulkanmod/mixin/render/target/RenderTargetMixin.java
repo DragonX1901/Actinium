@@ -132,6 +132,14 @@ public abstract class RenderTargetMixin {
       if (!this.needClear && this.frameBufferId != 0) {
          Framebuffer framebuffer = VkGlFramebuffer.getFramebuffer(this.frameBufferId).getFramebuffer();
          VulkanImage image = framebuffer.getColorAttachment();
+         GlStateManager._colorMask(true, true, true, false);
+         GlStateManager._disableDepthTest();
+         GlStateManager._depthMask(false);
+         GlStateManager._viewport(0, 0, width, height);
+         if (disableBlend) {
+            GlStateManager._disableBlend();
+         }
+
          VTextureSelector.bindTexture(0, image);
          if (image.topDown) {
             Renderer.setInvertedViewport(0, 0, width, height);
@@ -140,6 +148,9 @@ public abstract class RenderTargetMixin {
          } else {
             DrawUtil.blitToScreen();
          }
+
+         GlStateManager._depthMask(true);
+         GlStateManager._colorMask(true, true, true, true);
       }
 
       ci.cancel();
