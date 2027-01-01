@@ -182,7 +182,7 @@ public class TaskDispatcher {
       ChunkArea renderArea = section.getChunkArea();
       DrawBuffers drawBuffers = renderArea.getDrawBuffers();
       ChunkAreaManager chunkAreaManager = this.areas.get();
-      if (chunkAreaManager == null || chunkAreaManager.getChunkArea(renderArea.index) != renderArea) {
+      if (chunkAreaManager == null || compileResult.isOutdated() || chunkAreaManager.getChunkArea(renderArea.index) != renderArea) {
          compileResult.renderedLayers.values().forEach(UploadBuffer::release);
          return false;
       } else {

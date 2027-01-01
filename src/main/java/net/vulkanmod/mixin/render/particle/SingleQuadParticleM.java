@@ -121,7 +121,7 @@ public abstract class SingleQuadParticleM extends Particle {
 
    private boolean cull(WorldRenderer worldRenderer, double x, double y, double z) {
       RenderSection section = worldRenderer.getSectionGrid().getSectionAtBlockPos(Mth.floor(x), Mth.floor(y), Mth.floor(z));
-      return section != null && section.getLastFrame() != worldRenderer.getLastFrame();
+      return section != null && !worldRenderer.isVisible(section);
    }
 
    public ParticleRenderType getRenderType() {

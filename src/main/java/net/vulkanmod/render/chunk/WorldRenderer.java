@@ -32,6 +32,7 @@ import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.client.resources.model.ModelBakery;
+import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.BlockDestructionProgress;
@@ -74,7 +75,7 @@ public class WorldRenderer {
    private static final TerrainRenderType[] OPAQUE_LAYERS = {TerrainRenderType.SOLID, TerrainRenderType.CUTOUT_MIPPED, TerrainRenderType.CUTOUT};
    private static final List<WorldRenderer> ALL = new ObjectArrayList<>();
    private static WorldRenderer PRIMARY;
-   private ChunkStatusMap chunkStatusMap = new ChunkStatusMap(0);
+   private ChunkStatusMap chunkStatusMap = new ChunkStatusMap(0, this::columnReady);
    private final Runnable resizeCallback = this::onResize;
    private final Minecraft minecraft;
    private ClientLevel level;
@@ -242,10 +243,8 @@ public class WorldRenderer {
          return;
       }
 
-      ResettableQueue<RenderSection> sections = this.sectionGraph.getAnimatedSections();
-
-      for (int i = 0, size = sections.size(); i < size; i++) {
-         SpriteActivity.markVisible(sections.get(i).getAnimatedSprites());
+      for (SpriteContents[] sprites : this.sectionGraph.getVisibleSprites()) {
+         SpriteActivity.markVisible(sprites);
       }
    }
 
@@ -290,7 +289,7 @@ public class WorldRenderer {
          }
 
          this.sectionGrid = new SectionGrid(this.level, this.renderDistance);
-         this.sectionGraph = new SectionGraph(this.level, this.sectionGrid, this.taskDispatcher);
+         this.sectionGraph = new SectionGraph(this.level, this.sectionGrid, this.taskDispatcher, this.chunkStatusMap);
          this.onAllChangedCallbacks.forEach(Runnable::run);
          Entity entity = this.minecraft.getCameraEntity();
          if (entity != null) {
@@ -307,7 +306,7 @@ public class WorldRenderer {
       this.lastCameraSectionY = Integer.MIN_VALUE;
       this.lastCameraSectionZ = Integer.MIN_VALUE;
       this.level = level;
-      this.chunkStatusMap = new ChunkStatusMap(this.renderDistance);
+      this.chunkStatusMap = new ChunkStatusMap(this.renderDistance, this::columnReady);
       if (level != null) {
          this.allChanged();
       } else {
@@ -579,6 +578,21 @@ public class WorldRenderer {
 
    public TaskDispatcher getTaskDispatcher() {
       return this.taskDispatcher;
+   }
+
+   private void columnReady(int x, int z) {
+      if (this.sectionGrid != null) {
+         this.sectionGrid.columnReady(x, z);
+         this.scheduleDeferredGraphUpdate();
+      }
+   }
+
+   public boolean isVisible(RenderSection section) {
+      return this.sectionGraph.isVisible(section);
+   }
+
+   public boolean isBeyondSearch(RenderSection section) {
+      return this.sectionGraph.isBeyondSearch(section);
    }
 
    public int getLastFrame() {

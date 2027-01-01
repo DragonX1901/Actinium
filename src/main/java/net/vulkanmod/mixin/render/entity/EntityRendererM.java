@@ -29,7 +29,7 @@ public class EntityRendererM<T extends Entity> {
             return frustum.isVisible(aABB);
          }
 
-         if (worldRenderer.getLastFrame() != section.getLastFrame()) {
+         if (!worldRenderer.isVisible(section) || worldRenderer.isBeyondSearch(section) && !frustum.isVisible(aABB)) {
             return false;
          }
 

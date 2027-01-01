@@ -72,7 +72,7 @@ public class BuildTask extends ChunkTask {
    }
 
    private CompileResult compile(float camX, float camY, float camZ, BuilderResources builderResources) {
-      CompileResult compileResult = new CompileResult(this.section, true);
+      CompileResult compileResult = new CompileResult(this, true);
       BlockPos startBlockPos = new BlockPos(this.section.xOffset(), this.section.yOffset(), this.section.zOffset()).immutable();
       VisGraph visGraph = new VisGraph();
       if (this.region == null) {

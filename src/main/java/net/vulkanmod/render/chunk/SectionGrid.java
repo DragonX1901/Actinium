@@ -253,6 +253,10 @@ public class SectionGrid {
       renderSection.setDirty(playerChanged);
    }
 
+   public void columnReady(int sectionX, int sectionZ) {
+      this.nodes.columnChanged(this.getChunkIndex(Math.floorMod(sectionX, this.gridWidth), 0, Math.floorMod(sectionZ, this.gridWidth)));
+   }
+
    @Nullable
    public RenderSection getSectionAtBlockPos(BlockPos blockPos) {
       return this.getSectionAtBlockPos(blockPos.getX(), blockPos.getY(), blockPos.getZ());
@@ -289,6 +293,22 @@ public class SectionGrid {
 
    public void updateFrustumVisibility(VFrustum frustum) {
       this.chunkAreaManager.updateFrustumVisibility(frustum);
+   }
+
+   public int getWestColumn() {
+      return Math.floorMod(this.prevSecX - this.gridWidth / 2, this.gridWidth);
+   }
+
+   public int getNorthColumn() {
+      return Math.floorMod(this.prevSecZ - this.gridWidth / 2, this.gridWidth);
+   }
+
+   public int getWidth() {
+      return this.gridWidth;
+   }
+
+   public int getHeight() {
+      return this.gridHeight;
    }
 
    public SectionNodes getNodes() {

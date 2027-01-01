@@ -5,8 +5,15 @@
 **Faster**
 - Terrain is lighter on the graphics card. The far sides of plants and other diagonal faces, and the undersides of water, ice and glass, are no longer sent to it when you can't see them. That is about 10 to 18% fewer triangles at render distance 32 and 3 to 11% less graphics card time per frame on an RTX 3050 Ti laptop, with exactly the same picture
 - The lists of what to draw need 45 MB less memory at render distance 32
+- Finding the visible chunks skips the empty sky above everything that can be seen. At render distance 32 it looks at about a third of the chunk sections it did before, and turning the camera takes about 11% less work per frame, with the same chunks drawn
+- Chunk sections that are only air no longer wait for a builder thread. That is about 80% fewer build jobs when joining a world or flying at render distance 32
 
 **Fixed**
+- Immersive Portals: terrain is drawn in every dimension, and memory no longer fills up with buffers nobody uses. Seeing through a portal is not supported yet (#10, thanks jamez-an)
+- Lights of Veil, which Create Aeronautics uses, are drawn instead of crashing the game, and Create's shafts and cogwheels stay solid under them (#8, #9, thanks jamez-an)
+- The game could hang while loading when two mods set up their render types at the same moment (#5, thanks jamez-an)
+- Images that FancyMenu smooths, such as a menu logo, were missing or upside down (#6, thanks jamez-an)
+- Blocks placed or removed on a physics object of Sable show at once (#7, thanks jamez-an)
 - Graphics memory of chunk sections was not given back when their last block of a kind was removed, or when chunks at the edge of the view were reused. Building and clearing the same spot 8 times left 36 MB behind. In rare cases the memory of a wrong section could be freed, which would show as broken terrain
 
 ## 0.5.9-alpha

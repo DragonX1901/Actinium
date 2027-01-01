@@ -40,7 +40,7 @@ public class SortTransparencyTask extends ChunkTask {
             bufferBuilder.restoreSortState(transparencyState);
             bufferBuilder.setupQuadSorting(x - this.section.xOffset(), y - this.section.yOffset(), z - this.section.zOffset());
             TerrainBuilder.DrawState drawState = bufferBuilder.endDrawing();
-            CompileResult compileResult = new CompileResult(this.section, false);
+            CompileResult compileResult = new CompileResult(this, false);
             UploadBuffer uploadBuffer = new UploadBuffer(bufferBuilder, drawState);
             compileResult.renderedLayers.put(TerrainRenderType.TRANSLUCENT, uploadBuffer);
             bufferBuilder.reset();

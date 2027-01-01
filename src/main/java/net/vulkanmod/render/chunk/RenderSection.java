@@ -6,6 +6,7 @@ import net.minecraft.client.renderer.texture.SpriteContents;
 import com.google.common.collect.Sets;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Set;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -41,7 +42,6 @@ public class RenderSection {
    public byte layerMask;
    public boolean occluded;
    public int occlusionStamp;
-   private SpriteContents[] animatedSprites = SpriteActivity.NONE;
 
    public RenderSection(SectionNodes nodes, int index, int x, int y, int z) {
       this.nodes = nodes;
@@ -193,6 +193,29 @@ public class RenderSection {
       return this.compileStatus.buildTask;
    }
 
+   public void buildApplied(ChunkTask task) {
+      if (this.compileStatus.buildTask == task) {
+         this.compileStatus.buildTask = null;
+      }
+   }
+
+   public boolean isBuilding() {
+      return this.compileStatus.buildTask != null;
+   }
+
+   public void finishAir() {
+      if (this.isBuilding() || this.layerMask != 0) {
+         return;
+      }
+
+      this.cancelTasks();
+      this.updateGlobalBlockEntities(Collections.emptyList());
+      this.setCompiledSection(CompiledSection.AIR);
+      this.setVisibility(CompiledSection.AIR_VISIBILITY);
+      this.nodes.finish(this.index);
+      this.playerChanged = false;
+   }
+
    protected boolean cancelTasks() {
       boolean flag = false;
       if (this.compileStatus.buildTask != null) {
@@ -329,12 +352,11 @@ public class RenderSection {
    }
 
    private void setAnimatedSprites(SpriteContents[] sprites) {
-      this.animatedSprites = sprites;
-      this.nodes.setAnimated(this.index, sprites.length > 0);
+      this.nodes.setAnimatedSprites(this.index, sprites);
    }
 
-   public SpriteContents[] getAnimatedSprites() {
-      return this.animatedSprites;
+   public int getSpriteSet() {
+      return this.nodes.getSpriteSet(this.index);
    }
 
    public int getLastFrame() {

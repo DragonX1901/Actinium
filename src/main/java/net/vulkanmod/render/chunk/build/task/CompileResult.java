@@ -15,6 +15,7 @@ import net.vulkanmod.render.vertex.QuadSorter;
 import net.vulkanmod.render.vertex.TerrainRenderType;
 
 public class CompileResult {
+   private final ChunkTask task;
    public final RenderSection renderSection;
    public final boolean fullUpdate;
    final List<BlockEntity> globalBlockEntities = new ArrayList<>();
@@ -25,9 +26,14 @@ public class CompileResult {
    CompiledSection compiledSection;
    SpriteContents[] animatedSprites = SpriteActivity.NONE;
 
-   CompileResult(RenderSection renderSection, boolean fullUpdate) {
-      this.renderSection = renderSection;
+   CompileResult(ChunkTask task, boolean fullUpdate) {
+      this.task = task;
+      this.renderSection = task.section;
       this.fullUpdate = fullUpdate;
+   }
+
+   public boolean isOutdated() {
+      return this.task.cancelled.get() && (this.fullUpdate ? !this.renderSection.isBuilding() : this.renderSection.layerMask == 0);
    }
 
    public boolean updateSection() {
@@ -37,13 +43,14 @@ public class CompileResult {
       boolean blockEntities = !this.blockEntities.isEmpty();
       boolean graphChanged = section.getVisibility() != visibility
          || section.isCompletelyEmpty() != empty
-         || section.containsBlockEntities() != blockEntities
-         || (section.getAnimatedSprites().length > 0) != (this.compiledSection.getAnimatedSprites().length > 0);
+         || section.containsBlockEntities() != blockEntities;
+      int spriteSet = section.getSpriteSet();
+      section.buildApplied(this.task);
       section.updateGlobalBlockEntities(this.globalBlockEntities);
       section.setCompiledSection(this.compiledSection);
       section.setVisibility(visibility);
       section.setCompletelyEmpty(empty);
       section.setContainsBlockEntities(blockEntities);
-      return graphChanged;
+      return graphChanged || section.getSpriteSet() != spriteSet;
    }
 }

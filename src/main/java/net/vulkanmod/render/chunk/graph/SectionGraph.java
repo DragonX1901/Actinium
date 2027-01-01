@@ -1,8 +1,10 @@
 package net.vulkanmod.render.chunk.graph;
 
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.culling.Frustum;
+import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.util.Mth;
@@ -14,6 +16,7 @@ import net.vulkanmod.Initializer;
 import net.vulkanmod.interfaces.FrustumMixed;
 import net.vulkanmod.render.chunk.ChunkArea;
 import net.vulkanmod.render.chunk.ChunkAreaManager;
+import net.vulkanmod.render.chunk.ChunkStatusMap;
 import net.vulkanmod.render.chunk.RenderSection;
 import net.vulkanmod.render.chunk.SectionGrid;
 import net.vulkanmod.render.chunk.WorldRenderer;
@@ -40,6 +43,8 @@ public class SectionGraph {
    private final ChunkAreaManager chunkAreaManager;
    private final TaskDispatcher taskDispatcher;
    private final SectionNodes nodes;
+   private final SearchBounds bounds;
+   private boolean reachedBounds;
    private final int[] visible;
    private int visibleCount;
    private AreaSetQueue chunkAreaQueue;
@@ -47,15 +52,16 @@ public class SectionGraph {
    private final ResettableQueue<RenderSection> blockEntitiesSections = new ResettableQueue<>();
    private final ResettableQueue<RenderSection> rebuildQueue = new ResettableQueue<>();
    private int rebuildCursor;
-   private final ResettableQueue<RenderSection> animatedSections = new ResettableQueue<>();
+   private final ObjectArrayList<SpriteContents[]> visibleSprites = new ObjectArrayList<>();
    private VFrustum frustum;
    public RenderRegionBuilder renderRegionCache;
    int nonEmptyChunks;
 
-   public SectionGraph(Level level, SectionGrid sectionGrid, TaskDispatcher taskDispatcher) {
+   public SectionGraph(Level level, SectionGrid sectionGrid, TaskDispatcher taskDispatcher, ChunkStatusMap chunkStatusMap) {
       this.level = level;
       this.sectionGrid = sectionGrid;
       this.nodes = sectionGrid.getNodes();
+      this.bounds = new SearchBounds(level, sectionGrid, chunkStatusMap);
       this.visible = new int[sectionGrid.getSectionCount()];
       this.chunkAreaManager = sectionGrid.getChunkAreaManager();
       this.taskDispatcher = taskDispatcher;
@@ -92,6 +98,7 @@ public class SectionGraph {
       BlockPos blockpos = camera.getBlockPosition();
       RenderSection renderSection = this.sectionGrid.getSectionAtBlockPos(blockpos);
       if (renderSection == null) {
+         this.bounds.clear();
          boolean flag = blockpos.getY() > this.level.getMinBuildHeight();
          int y = flag ? this.level.getMaxBuildHeight() - 8 : this.level.getMinBuildHeight() + 8;
          int x = Mth.floor(vec3.x / 16.0) * 16;
@@ -108,6 +115,7 @@ public class SectionGraph {
             }
          }
       } else {
+         this.bounds.update(renderSection.index, this.sectionGrid.getWestColumn(), this.sectionGrid.getNorthColumn());
          this.addFirstNode(renderSection);
       }
    }
@@ -130,7 +138,7 @@ public class SectionGraph {
       this.blockEntitiesSections.clear();
       this.rebuildQueue.clear();
       this.rebuildCursor = 0;
-      this.animatedSections.clear();
+      this.visibleSprites.clear();
    }
 
    private void findVisibleSections(boolean cullHidden) {
@@ -143,6 +151,7 @@ public class SectionGraph {
       int[] queue = this.visible;
       int frame = this.lastFrame;
       int tail = this.visibleCount;
+      boolean reachedBounds = false;
 
       for (int head = 0; head < tail; head++) {
          int index = queue[head];
@@ -165,7 +174,11 @@ public class SectionGraph {
             this.nonEmptyChunks++;
          }
 
-         if ((flags & (SectionNodes.ANIMATED | SectionNodes.BLOCK_ENTITIES)) != 0 || data.dirty[index]) {
+         if ((flags & SectionNodes.ANIMATED) != 0 && notEmpty) {
+            data.collectSprites(index, frame, this.visibleSprites);
+         }
+
+         if ((flags & SectionNodes.BLOCK_ENTITIES) != 0 || data.dirty[index]) {
             this.collect(sections[index], flags, data.dirty[index]);
          }
 
@@ -181,6 +194,11 @@ public class SectionGraph {
             int direction = Integer.numberOfTrailingZeros(open);
             int source = 1 << direction + SOURCE_SHIFT;
             int next = data.neighbour(index, direction);
+            if ((data.flags[next] & SectionNodes.OUT_OF_REACH) != 0) {
+               reachedBounds = true;
+               continue;
+            }
+
             long nextNode = nodes[next];
             int state = (int)nextNode;
             if ((int)(nextNode >>> 32) != frame) {
@@ -202,14 +220,10 @@ public class SectionGraph {
       }
 
       this.visibleCount = tail;
+      this.reachedBounds = reachedBounds;
    }
 
    private void collect(RenderSection section, int flags, boolean dirty) {
-      if ((flags & SectionNodes.ANIMATED) != 0 && (flags & SectionNodes.NOT_EMPTY) != 0) {
-         this.animatedSections.ensureCapacity(1);
-         this.animatedSections.add(section);
-      }
-
       if ((flags & SectionNodes.BLOCK_ENTITIES) != 0) {
          this.blockEntitiesSections.ensureCapacity(1);
          this.blockEntitiesSections.add(section);
@@ -267,8 +281,8 @@ public class SectionGraph {
       return this.chunkAreaQueue;
    }
 
-   public ResettableQueue<RenderSection> getAnimatedSections() {
-      return this.animatedSections;
+   public ObjectArrayList<SpriteContents[]> getVisibleSprites() {
+      return this.visibleSprites;
    }
 
    public int getVisibleCount() {
@@ -281,6 +295,14 @@ public class SectionGraph {
 
    public ResettableQueue<RenderSection> getBlockEntitiesSections() {
       return this.blockEntitiesSections;
+   }
+
+   public boolean isVisible(RenderSection section) {
+      return section.getLastFrame() == this.lastFrame || this.isBeyondSearch(section);
+   }
+
+   public boolean isBeyondSearch(RenderSection section) {
+      return this.reachedBounds && this.nodes.isOutOfReach(section.index);
    }
 
    public int getLastFrame() {

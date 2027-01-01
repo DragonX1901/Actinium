@@ -297,7 +297,12 @@ public class OcclusionCuller {
 
          int ownerIndex = slotOwners[i];
          RenderSection owner = ownerIndex >= 0 && ownerIndex < ownerCount ? owners[ownerIndex] : null;
-         if (owner != null && owner.occlusionStamp != stamp) {
+         if (owner == null) {
+            continue;
+         }
+
+         owners[ownerIndex] = null;
+         if (owner.occlusionStamp != stamp) {
             owner.occlusionStamp = stamp;
             owner.occluded = !visible;
             tested++;

@@ -10,8 +10,10 @@ public class ChunkStatusMap {
    public static final byte CHUNK_READY = 3;
    public static final byte ALL_FLAGS = 7;
    private final Long2ByteOpenHashMap map;
+   private final ReadyListener listener;
 
-   public ChunkStatusMap(int renderDistance) {
+   public ChunkStatusMap(int renderDistance, ReadyListener listener) {
+      this.listener = listener;
       int diameter = renderDistance * 2 + 1;
       this.map = new Long2ByteOpenHashMap(diameter * diameter);
       this.map.defaultReturnValue((byte)0);
@@ -44,7 +46,9 @@ public class ChunkStatusMap {
       for (int x1 = x - 1; x1 <= x + 1; x1++) {
          for (int z1 = z - 1; z1 <= z + 1; z1++) {
             if (this.checkNeighbours(x1, z1)) {
-               this.map.put(ChunkPos.asLong(x1, z1), (byte)7);
+               if (this.map.put(ChunkPos.asLong(x1, z1), ALL_FLAGS) != ALL_FLAGS) {
+                  this.listener.columnReady(x1, z1);
+               }
             } else {
                long l = ChunkPos.asLong(x1, z1);
                byte current = this.map.get(l);
@@ -80,5 +84,9 @@ public class ChunkStatusMap {
    }
 
    public void reset() {
+   }
+
+   public interface ReadyListener {
+      void columnReady(int x, int z);
    }
 }
