@@ -39,7 +39,6 @@ public abstract class ClientLevelM implements ClientLevelExtended {
          .ifPresent(plains -> this.ambientParticleBiomes |= hasAmbientParticle(plains));
    }
 
-   // Here and not in ClientChunkCache: mods with their own chunk cache call this too.
    @Inject(method = "onChunkLoaded", at = @At("HEAD"))
    private void markChunkDataReady(ChunkPos chunkPos, CallbackInfo ci) {
       WorldRenderer renderer = WorldRenderer.forLevel((ClientLevel)(Object)this);

@@ -54,6 +54,7 @@ import net.vulkanmod.render.profiling.Profiler;
 import net.vulkanmod.render.shader.PipelineManager;
 import net.vulkanmod.render.vertex.TerrainRenderType;
 import net.vulkanmod.vulkan.Renderer;
+import net.vulkanmod.vulkan.Vulkan;
 import net.vulkanmod.vulkan.VRenderSystem;
 import net.vulkanmod.vulkan.memory.MemoryTypes;
 import net.vulkanmod.vulkan.memory.buffer.Buffer;
@@ -71,11 +72,10 @@ import org.lwjgl.vulkan.VkCommandBuffer;
 
 public class WorldRenderer {
    private static final TerrainRenderType[] OPAQUE_LAYERS = {TerrainRenderType.SOLID, TerrainRenderType.CUTOUT_MIPPED, TerrainRenderType.CUTOUT};
-   // One per LevelRenderer. A mod that keeps a world per dimension, such as Immersive Portals, has several.
    private static final List<WorldRenderer> ALL = new ObjectArrayList<>();
    private static WorldRenderer PRIMARY;
    private ChunkStatusMap chunkStatusMap = new ChunkStatusMap(0);
-   private boolean released;
+   private final Runnable resizeCallback = this::onResize;
    private final Minecraft minecraft;
    private ClientLevel level;
    private int renderDistance;
@@ -127,19 +127,17 @@ public class WorldRenderer {
       this.occlusionCuller = OcclusionCuller.create();
       this.allocateIndirectBuffers();
       TerrainRenderType.updateMapping();
-      Renderer.getInstance().addOnResizeCallback(() -> {
-         if (this.released) {
-            return;
-         }
+      Renderer.getInstance().addOnResizeCallback(this.resizeCallback);
+   }
 
-         if (this.indirectBuffers.length != Renderer.getFramesNum()) {
-            this.allocateIndirectBuffers();
-         }
+   private void onResize() {
+      if (this.indirectBuffers.length != Renderer.getFramesNum()) {
+         this.allocateIndirectBuffers();
+      }
 
-         if (this.occlusionCuller != null) {
-            this.occlusionCuller.onResize();
-         }
-      });
+      if (this.occlusionCuller != null) {
+         this.occlusionCuller.onResize();
+      }
    }
 
    private void allocateIndirectBuffers() {
@@ -332,7 +330,6 @@ public class WorldRenderer {
    }
 
    public void renderSectionLayer(TerrainRenderType renderType, double camX, double camY, double camZ, Matrix4f modelView, Matrix4f projection) {
-      // The screen, or a mod's canvas standing in for it. Other mods hook the rebind call here.
       if (this.drawsToScreen()) {
          Renderer.getInstance().getMainPass().rebindMainTarget();
       } else {
@@ -344,7 +341,6 @@ public class WorldRenderer {
       this.minecraft.getProfiler().popPush(() -> "render_" + renderType);
       boolean isTranslucent = renderType == TerrainRenderType.TRANSLUCENT;
       boolean indirectDraw = Initializer.CONFIG.indirectDraw;
-      // The culler reads the screen's depth, so it has nothing to say about another view.
       OcclusionCuller culler = this.occlusionActive && this.drawsToScreen() ? this.occlusionCuller : null;
       if (culler != null && isTranslucent && !culler.isResolved()) {
          this.resolveOcclusion(culler, camX, camY, camZ, modelView, projection);
@@ -570,7 +566,6 @@ public class WorldRenderer {
       }
 
       this.sectionGrid.setDirty(x, y, z, flag);
-      // The section asks the renderer being drawn for a graph update; this one needs it when its turn comes.
       this.sectionsChanged = true;
    }
 
@@ -646,19 +641,19 @@ public class WorldRenderer {
       return this.chunkStatusMap;
    }
 
-   /** Frees what this renderer holds, once its LevelRenderer is closed. */
    public void release() {
       if (this == PRIMARY || !ALL.remove(this)) {
          return;
       }
 
-      this.released = true;
+      Vulkan.waitIdle();
+      Renderer.getInstance().removeOnResizeCallback(this.resizeCallback);
       this.setLevel(null);
+      this.sectionGraph = null;
       this.taskDispatcher.free();
       this.cleanUp();
    }
 
-   /** The renderer of the LevelRenderer the game is using right now. */
    public static WorldRenderer getInstance() {
       LevelRenderer levelRenderer = Minecraft.getInstance().levelRenderer;
       if (levelRenderer != null) {

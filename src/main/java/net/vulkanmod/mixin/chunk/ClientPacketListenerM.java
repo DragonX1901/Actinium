@@ -28,7 +28,6 @@ public class ClientPacketListenerM {
    @Inject(method = "handleForgetLevelChunk", at = @At("RETURN"))
    private void resetChunkStatus(ClientboundForgetLevelChunkPacket clientboundForgetLevelChunkPacket, CallbackInfo ci) {
       ChunkPos chunkPos = clientboundForgetLevelChunkPacket.pos();
-      // A mod with its own chunk cache may not go through ClientChunkCache.drop, so both flags go here.
       WorldRenderer renderer = WorldRenderer.forLevel(this.level);
       if (renderer != null) {
          renderer.getChunkStatusMap().resetChunkStatus(chunkPos.x, chunkPos.z, (byte)3);

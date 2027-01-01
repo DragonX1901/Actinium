@@ -35,9 +35,6 @@ public class VertexBufferM {
       this.releaseUnusedNames();
    }
 
-   // The redirects below create no GL names, but a mod that wraps those calls still does: Immersive
-   // Portals hands real ones to every VertexBuffer. Nothing here uses or deletes them, so they piled
-   // up by the hundred thousand until the memory ran out.
    @Unique
    private void releaseUnusedNames() {
       if (this.vertexBufferId > 0) {

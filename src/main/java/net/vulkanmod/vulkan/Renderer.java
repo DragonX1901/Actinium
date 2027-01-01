@@ -873,6 +873,10 @@ public class Renderer {
       this.onResizeCallbacks.add(runnable);
    }
 
+   public void removeOnResizeCallback(Runnable runnable) {
+      this.onResizeCallbacks.remove(runnable);
+   }
+
    public void bindGraphicsPipeline(GraphicsPipeline pipeline) {
       VkCommandBuffer commandBuffer = this.currentCmdBuffer;
       PipelineState currentState = PipelineState.getCurrentPipelineState(this.boundRenderPass);

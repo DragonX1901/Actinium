@@ -8,7 +8,6 @@ import org.joml.Vector3d;
 
 public abstract class ChunkTask {
    public static final boolean BENCH = true;
-   // Set by the dispatcher that runs the task: each world renderer has its own.
    TaskDispatcher taskDispatcher;
    protected final RenderSection section;
    protected final Vector3d cameraPos;
