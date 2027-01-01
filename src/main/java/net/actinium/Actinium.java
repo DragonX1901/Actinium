@@ -41,6 +41,10 @@ public class Actinium {
                     DeviceManager.device != null ? DeviceManager.device.deviceName : "an unknown device");
         }
 
+        if (net.actinium.compat.CompatFeature.FLYWHEEL_LIGHTING.active()) {
+            event.enqueueWork(net.actinium.compat.flywheel.FlywheelBuffers::init);
+        }
+
         if (!ActiniumClient.isActive()) {
             return;
         }

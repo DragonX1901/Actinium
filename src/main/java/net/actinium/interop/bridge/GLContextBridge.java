@@ -34,7 +34,8 @@ public final class GLContextBridge {
 
     private static boolean veilLoaded() {
         try {
-            return net.neoforged.fml.loading.FMLLoader.getLoadingModList().getModFileById("veil") != null;
+            return net.neoforged.fml.loading.FMLLoader.getLoadingModList().getModFileById("veil") != null
+                    || net.neoforged.fml.loading.FMLLoader.getLoadingModList().getModFileById("flywheel") != null;
         } catch (Throwable t) {
             return false;
         }

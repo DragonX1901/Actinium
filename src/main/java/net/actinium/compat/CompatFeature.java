@@ -2,7 +2,9 @@ package net.actinium.compat;
 
 /** A part of the mod support that switches itself off for the session if it fails. */
 public enum CompatFeature {
-    VEIL;
+    VEIL,
+    FLYWHEEL,
+    FLYWHEEL_LIGHTING;
 
     private volatile boolean failed;
 
@@ -13,7 +15,11 @@ public enum CompatFeature {
         if (Boolean.getBoolean("actinium.renderer")) {
             return false;
         }
-        return loaded("veil") && !Boolean.getBoolean("actinium.noPreflight");
+        return switch (this) {
+            case VEIL -> loaded("veil") && !Boolean.getBoolean("actinium.noPreflight");
+            case FLYWHEEL -> loaded("flywheel");
+            case FLYWHEEL_LIGHTING -> loaded("flywheel") && VEIL.active();
+        };
     }
 
     public void degrade(String problem) {
