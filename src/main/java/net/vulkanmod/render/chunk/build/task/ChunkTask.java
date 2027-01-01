@@ -8,7 +8,8 @@ import org.joml.Vector3d;
 
 public abstract class ChunkTask {
    public static final boolean BENCH = true;
-   protected static TaskDispatcher taskDispatcher;
+   // Set by the dispatcher that runs the task: each world renderer has its own.
+   TaskDispatcher taskDispatcher;
    protected final RenderSection section;
    protected final Vector3d cameraPos;
    protected AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -33,10 +34,6 @@ public abstract class ChunkTask {
 
    public void cancel() {
       this.cancelled.set(true);
-   }
-
-   public static void setTaskDispatcher(TaskDispatcher dispatcher) {
-      taskDispatcher = dispatcher;
    }
 
    public enum Result {

@@ -22,10 +22,10 @@ public class FrustumMixin implements FrustumMixed {
    @Unique
    private final VFrustum vFrustum = new VFrustum();
 
-   @Inject(method = "calculateFrustum", at = @At("HEAD"), cancellable = true)
+   // Vanilla's own calculation still runs: other mods read the view vector it fills in.
+   @Inject(method = "calculateFrustum", at = @At("HEAD"))
    private void calculateFrustum(Matrix4f modelView, Matrix4f projection, CallbackInfo ci) {
       this.vFrustum.calculateFrustum(modelView, projection);
-      ci.cancel();
    }
 
    @Inject(method = "prepare", at = @At("RETURN"))

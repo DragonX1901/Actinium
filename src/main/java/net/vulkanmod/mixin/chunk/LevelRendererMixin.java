@@ -24,6 +24,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.BlockDestructionProgress;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.Vec3;
+import net.vulkanmod.interfaces.WorldRendererHolder;
 import net.vulkanmod.render.chunk.WorldRenderer;
 import net.vulkanmod.render.particle.ParticleQuads;
 import net.vulkanmod.render.vertex.TerrainRenderType;
@@ -38,7 +39,7 @@ import org.spongepowered.asm.mixin.injection.At.Shift;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(LevelRenderer.class)
-public abstract class LevelRendererMixin {
+public abstract class LevelRendererMixin implements WorldRendererHolder {
    @Shadow
    @Final
    private RenderBuffers renderBuffers;
@@ -58,6 +59,16 @@ public abstract class LevelRendererMixin {
       CallbackInfo ci
    ) {
       this.worldRenderer = WorldRenderer.init(this.renderBuffers);
+   }
+
+   @Override
+   public WorldRenderer actinium$worldRenderer() {
+      return this.worldRenderer;
+   }
+
+   @Inject(method = "close", at = @At("RETURN"))
+   private void releaseRenderer(CallbackInfo ci) {
+      this.worldRenderer.release();
    }
 
    @Inject(method = "tick", at = @At("HEAD"))

@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
@@ -16,6 +17,7 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.RandomSupport;
 import net.minecraft.world.level.levelgen.SingleThreadedRandomSource;
 import net.vulkanmod.interfaces.biome.ClientLevelExtended;
+import net.vulkanmod.render.chunk.WorldRenderer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -35,6 +37,15 @@ public abstract class ClientLevelM implements ClientLevelExtended {
          .registry(Registries.BIOME)
          .flatMap(registry -> registry.getHolder(Biomes.PLAINS))
          .ifPresent(plains -> this.ambientParticleBiomes |= hasAmbientParticle(plains));
+   }
+
+   // Here and not in ClientChunkCache: mods with their own chunk cache call this too.
+   @Inject(method = "onChunkLoaded", at = @At("HEAD"))
+   private void markChunkDataReady(ChunkPos chunkPos, CallbackInfo ci) {
+      WorldRenderer renderer = WorldRenderer.forLevel((ClientLevel)(Object)this);
+      if (renderer != null) {
+         renderer.getChunkStatusMap().setChunkStatus(chunkPos.x, chunkPos.z, (byte)1);
+      }
    }
 
    @Override
