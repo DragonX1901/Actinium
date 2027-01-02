@@ -18,6 +18,7 @@
     "compat.ImmediatelyFastWindowCloseMixin",
     "compat.FlywheelBackendMixin",
     "compat.ImmPtlRenderSectionAccessor",
+    "compat.ImmPtlRenderSectionMixin",
     "compat.ImmPtlViewAreaMixin",
     "compat.FlywheelBridgeMixin",
     "compat.FlywheelLightingCompilationHarnessMixin",
