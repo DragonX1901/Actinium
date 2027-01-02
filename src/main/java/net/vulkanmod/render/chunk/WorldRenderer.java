@@ -399,10 +399,12 @@ public class WorldRenderer {
       DrawBuffers drawBuffers, StaticQueue<RenderSection> queue, GraphicsPipeline pipeline, TerrainRenderType renderType, OcclusionCuller culler, double camX, double camY, double camZ
    ) {
       drawBuffers.bindBuffers(Renderer.getCommandBuffer(), pipeline, renderType, camX, camY, camZ);
+      // Faces are chosen for the camera being drawn, which in a mod's extra view is not this.cameraPos.
+      Vector3d viewPos = new Vector3d(camX, camY, camZ);
       if (Initializer.CONFIG.indirectDraw) {
-         drawBuffers.buildDrawBatchesIndirect(this.cameraPos, this.indirectBuffers[Renderer.getCurrentFrame()], queue, renderType, culler);
+         drawBuffers.buildDrawBatchesIndirect(viewPos, this.indirectBuffers[Renderer.getCurrentFrame()], queue, renderType, culler);
       } else {
-         drawBuffers.buildDrawBatchesDirect(this.cameraPos, queue, renderType);
+         drawBuffers.buildDrawBatchesDirect(viewPos, queue, renderType);
       }
    }
 
