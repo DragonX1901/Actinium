@@ -17,10 +17,9 @@ import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.world.TickRateManager;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.Vec3;
 import net.vulkanmod.Initializer;
-import net.vulkanmod.render.chunk.WorldRenderer;
 import org.joml.Matrix4f;
-import org.joml.Vector3d;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -117,7 +116,8 @@ public class LevelRendererM {
       CallbackInfo ci
    ) {
       if (Initializer.CONFIG.entityCulling) {
-         Vector3d cameraPos = WorldRenderer.getCameraPos();
+         // This pass's camera. Vista skips setupRender, so the terrain renderer still holds the player's.
+         Vec3 cameraPos = camera.getPosition();
          TickRateManager tickRateManager = this.minecraft.level.tickRateManager();
          PoseStack poseStack = new PoseStack();
          ObjectIterator var12 = this.bufferSourceMap.keySet().iterator();

@@ -8,8 +8,10 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import net.actinium.interop.PixelTransfer;
 import net.minecraft.client.Minecraft;
+import net.vulkanmod.interfaces.ScreenTarget;
 import net.vulkanmod.vulkan.Renderer;
 import net.vulkanmod.vulkan.framebuffer.Framebuffer;
 import net.vulkanmod.vulkan.framebuffer.RenderPass;
@@ -135,7 +137,12 @@ public class VkGlFramebuffer {
    }
 
    private static boolean isMain(VkGlFramebuffer framebuffer) {
-      return framebuffer == null || framebuffer.id == Minecraft.getInstance().getMainRenderTarget().frameBufferId;
+      if (framebuffer == null) {
+         return true;
+      }
+      // Mods such as Vista swap the main render target for a canvas of their own, which is not the screen.
+      RenderTarget main = Minecraft.getInstance().getMainRenderTarget();
+      return framebuffer.id == main.frameBufferId && ScreenTarget.isScreen(main);
    }
 
    private boolean holdsTopDownImage() {
@@ -517,6 +524,43 @@ public class VkGlFramebuffer {
       }
 
       return new Target(framebuffer, builder.build());
+   }
+
+   /**
+    * GL attaches the texture, not its storage: when a texture is given new storage,
+    * every framebuffer holding it draws into the new one from then on.
+    */
+   static void textureReallocated(VulkanImage previous, VulkanImage replacement) {
+      if (previous == null || replacement == null || previous == replacement) {
+         return;
+      }
+
+      for (VkGlFramebuffer glFramebuffer : map.values()) {
+         boolean changed = false;
+         if (glFramebuffer.colorAttachment == previous) {
+            glFramebuffer.colorAttachment = replacement;
+            changed = true;
+         }
+
+         if (glFramebuffer.depthAttachment == previous) {
+            glFramebuffer.depthAttachment = replacement;
+            changed = true;
+         }
+
+         for (int i = 0; i < glFramebuffer.extraColorAttachments.length; i++) {
+            if (glFramebuffer.extraColorAttachments[i] == previous) {
+               glFramebuffer.extraColorAttachments[i] = replacement;
+               changed = true;
+            }
+         }
+
+         if (changed) {
+            glFramebuffer.forget(previous, replacement);
+            glFramebuffer.framebuffer = null;
+            glFramebuffer.renderPass = null;
+            glFramebuffer.create();
+         }
+      }
    }
 
    private void forget(VulkanImage previous, VulkanImage replacement) {

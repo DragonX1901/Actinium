@@ -528,7 +528,8 @@ public abstract class ShaderInstanceM implements ShaderMixed {
          vshSrc = String.join("", glslPreprocessor.process(vshSrc));
          glslPreprocessor = ShaderLoadUtil.createPreprocessor(resourceProvider, ResourceLocation.tryParse("shaders/include/"), fsPath);
          fshSrc = String.join("", glslPreprocessor.process(fshSrc));
-         if (format == DefaultVertexFormat.BLIT_SCREEN || STORAGE_BLOCK.matcher(vshSrc).find() || STORAGE_BLOCK.matcher(fshSrc).find()) {
+         // Only the full converter counts gl_FragCoord from the bottom, as GL does.
+         if (format == DefaultVertexFormat.BLIT_SCREEN || fshSrc.contains("gl_FragCoord") || STORAGE_BLOCK.matcher(vshSrc).find() || STORAGE_BLOCK.matcher(fshSrc).find()) {
             this.linkGlProgram(vshSrc, fshSrc);
             return;
          }

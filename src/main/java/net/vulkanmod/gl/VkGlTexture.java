@@ -336,6 +336,7 @@ public class VkGlTexture {
    }
 
    void allocateImage(int width, int height, int vkFormat) {
+      VulkanImage previous = this.vulkanImage;
       if (this.vulkanImage != null) {
          this.vulkanImage.free();
       }
@@ -351,6 +352,8 @@ public class VkGlTexture {
             .createVulkanImage();
          clearNewImage(this.vulkanImage);
       }
+
+      VkGlFramebuffer.textureReallocated(previous, this.vulkanImage);
    }
 
    private static void clearNewImage(VulkanImage image) {
@@ -522,6 +525,7 @@ public class VkGlTexture {
    }
 
    public void setVulkanImage(VulkanImage vulkanImage) {
+      VkGlFramebuffer.textureReallocated(this.vulkanImage, vulkanImage);
       this.vulkanImage = vulkanImage;
       this.width = vulkanImage.width;
       this.height = vulkanImage.height;
