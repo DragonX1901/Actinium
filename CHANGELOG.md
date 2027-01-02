@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.15-alpha
+
+**Fixed**
+- Televisions and projectors of Vista show the live camera feed instead of staying black, the right way up and without the inside of your own head in it (#12, thanks jamez-an)
+- The game could crash near a physics object of Sable when Immersive Portals was installed too (#11, thanks jamez-an)
+- Shaders of mods that use the position of a pixel on the screen no longer draw upside down (#12, thanks jamez-an)
+- Mods that draw with OpenGL into an image of their own kept getting the back sides of their shapes drawn too, because the setting that hides them was lost. It now stays on like in OpenGL, which looks right and is less work for the graphics card
+
 ## 0.1.14-alpha
 
 Actinium is still young, so its versions are now numbered 0.1.x. Older versions were renumbered too, the files are the same. The game still shows the old number for those.
